@@ -1,0 +1,90 @@
+// ═══════════════════════════════════════════════════════════════
+// std.gui — 简易图形窗口 (Windows GDI 双缓冲)
+// 用法: load std.gui;
+// 注意: 仅 Windows 平台可用
+// ═══════════════════════════════════════════════════════════════
+
+class GuiWindow {
+
+    // ═══════════════════════════════════════════
+    // 窗口生命周期
+    // ═══════════════════════════════════════════
+
+    /// 创建并显示窗口
+    /// @param title  标题栏文字 (默认 "Candle GUI")
+    /// @param width  宽度像素 (默认 800)
+    /// @param height 高度像素 (默认 600)
+    /// @return 成功返回 true（同一进程只能有一个窗口）
+    static bool create(string title, int width, int height);
+
+    /// 窗口是否仍打开
+    static bool isOpen();
+
+    /// 关闭窗口
+    static void close();
+
+    // ═══════════════════════════════════════════
+    // 绘制属性
+    // ═══════════════════════════════════════════
+
+    /// 设置画笔颜色 (RGB, 0~255)
+    static void setColor(int r, int g, int b);
+
+    /// 设置画笔线宽 (1~20, 默认 2)
+    static void setPenWidth(int w);
+
+    /// 清空画布为指定颜色 (默认白色 255,255,255)
+    static void clear(int r, int g, int b);
+
+    // ═══════════════════════════════════════════
+    // 绘制原语
+    // ═══════════════════════════════════════════
+
+    /// 填充矩形 (x, y, 宽度, 高度)
+    static void fillRect(int x, int y, int w, int h);
+
+    /// 画线段 (x1, y1) → (x2, y2)
+    static void drawLine(int x1, int y1, int x2, int y2);
+
+    /// 绘制文字（使用当前画笔颜色，透明背景）
+    static void drawText(int x, int y, string text);
+
+    // ═══════════════════════════════════════════
+    // 扩展绘制
+    // ═══════════════════════════════════════════
+
+    /// 画空心矩形
+    static void drawRect(int x, int y, int w, int h);
+
+    /// 画空心椭圆
+    static void drawEllipse(int x, int y, int w, int h);
+
+    /// 填充椭圆
+    static void fillEllipse(int x, int y, int w, int h);
+
+    // ═══════════════════════════════════════════
+    // 刷新与输入
+    // ═══════════════════════════════════════════
+
+    /// 刷新画面（将缓冲区绘制到窗口），同时轮询输入事件
+    static void refresh();
+
+    /// 鼠标 X 坐标（相对窗口客户区）
+    static int getMouseX();
+
+    /// 鼠标 Y 坐标
+    static int getMouseY();
+
+    /// 鼠标左键是否按下
+    static bool isMouseDown();
+
+    /// 指定虚拟键是否按下
+    /// 如 VK_LEFT=0x25, VK_SPACE=0x20, VK_ESCAPE=0x1B
+    static bool isKeyDown(int virtualKey);
+
+    /// 窗口画布宽度
+    static int getWidth();
+
+    /// 窗口画布高度
+    static int getHeight();
+}

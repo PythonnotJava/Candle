@@ -1,6 +1,6 @@
 {
   "embeddings": false,
-  "long_term_store": false,
-  "long_term_recall": false,
+  "long_term_store": true,
+  "long_term_recall": true,
   "mode": "auto"
 }

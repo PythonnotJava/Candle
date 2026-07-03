@@ -1,0 +1,409 @@
+// ═══════════════════════════════════════════════════════════════
+// core.candle — Candle 内建类型方法接口
+//
+// 此文件无需 load，所有方法始终可用。
+// 内建类型的方法由 C 运行时直接提供，此处仅为接口文档。
+//
+// 用法示例:
+//   42.isEven()          → true
+//   "hello".toUpperCase() → "HELLO"
+//   [1,2,3].sum()        → 6
+//
+// 类型判断请使用 Type 系统（见 builtins.candle）:
+//   typeOf(42) == Type.int     → true
+//   is("hello", Type.string)   → true
+// ═══════════════════════════════════════════════════════════════
+
+// ═══════════════════════════════════════════════════════════════
+// int — 64 位有符号整数
+// ═══════════════════════════════════════════════════════════════
+
+class int {
+
+    // ── 谓词 ──────────────────────────────────────────────────
+
+    /// 是否为偶数
+    bool isEven();
+
+    /// 是否为奇数
+    bool isOdd();
+
+    /// 是否 < 0
+    bool isNegative();
+
+    /// 是否 == 0
+    bool isZero();
+
+    /// 是否 > 0
+    bool isPositive();
+
+    // ── 运算 ──────────────────────────────────────────────────
+
+    /// 符号: 正数→1, 零→0, 负数→-1
+    int sign();
+
+    /// 绝对值
+    int abs();
+
+    /// 限制在 [lo, hi] 范围内
+    /// 5.clamp(0, 3) → 3
+    int clamp(int lo, int hi);
+
+    // ── 转换 ──────────────────────────────────────────────────
+
+    /// 转为 double
+    double toDouble();
+
+    /// 转为十进制字符串
+    string toString();
+
+    /// 转为二进制字符串 (如 "1010")
+    string toBinary();
+
+    /// 转为十六进制字符串 (如 "ff")
+    string toHex();
+
+    // ── 区间 ──────────────────────────────────────────────────
+
+    /// 生成 [0, n) 的整数列表
+    /// 5.range() → [0, 1, 2, 3, 4]
+    list range();
+
+    /// 生成 [start, n) 的整数列表
+    /// 10.range(5) → [5, 6, 7, 8, 9]
+    list range(int start);
+}
+
+// ═══════════════════════════════════════════════════════════════
+// double — 64 位 IEEE 浮点数
+// ═══════════════════════════════════════════════════════════════
+
+class double {
+
+    // ── 谓词 ──────────────────────────────────────────────────
+
+    /// 是否 > 0
+    bool isPositive();
+
+    /// 是否 < 0
+    bool isNegative();
+
+    /// 是否 ≈ 0.0
+    bool isZero();
+
+    /// 是否没有小数部分
+    bool isInteger();
+
+    // ── 运算 ──────────────────────────────────────────────────
+
+    /// 符号
+    int sign();
+
+    /// 绝对值
+    double abs();
+
+    /// 限制在 [lo, hi]
+    double clamp(double lo, double hi);
+
+    /// 平方
+    double squared();
+
+    /// 平方根（近似）
+    double sqrt();
+
+    // ── 转换 ──────────────────────────────────────────────────
+
+    /// 截断为 int
+    int toInt();
+
+    /// 四舍五入到最近整数
+    int round();
+
+    /// 向下取整
+    int floor();
+
+    /// 向上取整
+    int ceil();
+
+    /// 转为字符串
+    string toString();
+}
+
+// ═══════════════════════════════════════════════════════════════
+// string — UTF-8 字符串
+// ═══════════════════════════════════════════════════════════════
+
+class string {
+
+    // ── 查询 ──────────────────────────────────────────────────
+
+    /// 字节长度
+    int length();
+
+    /// 是否为空串 ("")
+    bool isEmpty();
+
+    /// 是否非空
+    bool isNotEmpty();
+
+    /// 是否包含子串
+    /// "hello".contains("ell") → true
+    bool contains(string sub);
+
+    /// 是否以 prefix 开头
+    bool startsWith(string prefix);
+
+    /// 是否以 suffix 结尾
+    bool endsWith(string suffix);
+
+    /// 子串首次出现位置，未找到返回 -1
+    /// "hello".indexOf("l") → 2
+    int indexOf(string sub);
+
+    /// 子串最后一次出现位置
+    int lastIndexOf(string sub);
+
+    // ── 切片 ──────────────────────────────────────────────────
+
+    /// 取子串 [start, end)，end 可超出自动截断
+    /// "hello".substring(1, 4) → "ell"
+    string substring(int start, int end);
+
+    /// 取前 n 个字符
+    string take(int n);
+
+    /// 丢弃前 n 个字符
+    string drop(int n);
+
+    // ── 变换 ──────────────────────────────────────────────────
+
+    /// 全大写
+    string toUpperCase();
+
+    /// 全小写
+    string toLowerCase();
+
+    /// 去除首尾空白
+    string trim();
+
+    /// 去除头部空白
+    string trimStart();
+
+    /// 去除尾部空白
+    string trimEnd();
+
+    /// 替换第一个匹配
+    string replace(string from, string to);
+
+    /// 替换所有匹配
+    string replaceAll(string from, string to);
+
+    // ── 分割/连接 ────────────────────────────────────────────
+
+    /// 按分隔符分割为列表
+    /// "a,b,c".split(",") → ["a", "b", "c"]
+    list split(string separator);
+
+    /// 按分隔符分割，最多 max 段
+    list split(string separator, int max);
+
+    /// 按行分割
+    list lines();
+
+    // ── 转换 ──────────────────────────────────────────────────
+
+    /// 自身（恒等）
+    string toString();
+
+    /// 转为小写字节列表 (ASCII/Latin-1 范围)
+    list toBytes();
+}
+
+// ═══════════════════════════════════════════════════════════════
+// bool — 布尔值
+// ═══════════════════════════════════════════════════════════════
+
+class bool {
+
+    /// 取反
+    bool toggle();
+
+    /// true → 1, false → 0
+    int toInt();
+
+    /// true → "true", false → "false"
+    string toString();
+}
+
+// ═══════════════════════════════════════════════════════════════
+// list — 动态列表（可包含任意类型元素）
+// ═══════════════════════════════════════════════════════════════
+
+class list {
+
+    // ── 大小 ──────────────────────────────────────────────────
+
+    /// 元素个数
+    int size();
+
+    /// 同 size()
+    int length();
+
+    /// 是否为空
+    bool isEmpty();
+
+    /// 是否非空
+    bool isNotEmpty();
+
+    // ── 增删 ──────────────────────────────────────────────────
+
+    /// 末尾追加元素
+    void add(value item);
+
+    /// 末尾追加另一个列表的所有元素
+    void addAll(list other);
+
+    /// 在指定位置插入元素
+    void insert(int index, value item);
+
+    /// 删除并返回最后一个元素
+    value pop();
+
+    /// 删除指定位置元素并返回
+    value removeAt(int index);
+
+    /// 删除第一个匹配元素
+    bool remove(value item);
+
+    /// 清空列表
+    void clear();
+
+    // ── 查询 ──────────────────────────────────────────────────
+
+    /// 第一个元素
+    value first();
+
+    /// 最后一个元素
+    value last();
+
+    /// 是否包含某值
+    bool contains(value v);
+
+    /// 某值首次出现的索引，未找到返回 -1
+    int indexOf(value v);
+
+    /// 某值最后一次出现的索引
+    int lastIndexOf(value v);
+
+    // ── 切片 ──────────────────────────────────────────────────
+
+    /// 取 [start, end) 的子列表
+    list slice(int start, int end);
+
+    /// 取前 n 个元素
+    list take(int n);
+
+    /// 丢弃前 n 个元素
+    list drop(int n);
+
+    // ── 变换 ──────────────────────────────────────────────────
+
+    /// 翻转顺序
+    list reversed();
+
+    /// 拼接另一个列表
+    list concat(list other);
+
+    /// 排序（升序）
+    list sorted();
+
+    // ── 聚合 ──────────────────────────────────────────────────
+
+    /// 求和（元素须为 int/double）
+    value sum();
+
+    /// 用分隔符连接为字符串
+    string join(string separator);
+
+    // ── 高阶函数 ──────────────────────────────────────────────
+
+    /// 映射: 对每个元素应用 fn，返回新列表
+    /// [1,2,3].map(x => x * 2) → [2, 4, 6]
+    list map(fn);
+
+    /// 过滤: 保留 fn 返回 true 的元素
+    /// [1,2,3,4].filter(x => x % 2 == 0) → [2, 4]
+    list filter(fn);
+
+    /// 归约: fn(accum, item) → accum
+    /// [1,2,3].reduce((a,b) => a + b, 0) → 6
+    value reduce(fn, value init);
+
+    /// 遍历每个元素
+    void forEach(fn);
+
+    /// 是否存在任意元素满足条件
+    bool any(fn);
+
+    /// 是否所有元素都满足条件
+    bool every(fn);
+
+    // ── 转换 ──────────────────────────────────────────────────
+
+    /// 转为字符串表示
+    string toString();
+}
+
+// ═══════════════════════════════════════════════════════════════
+// map — 键值映射 (string → value)
+// ═══════════════════════════════════════════════════════════════
+
+class map {
+
+    // ── 大小 ──────────────────────────────────────────────────
+
+    /// 键值对数量
+    int size();
+
+    /// 同 size()
+    int length();
+
+    /// 是否为空
+    bool isEmpty();
+
+    /// 是否非空
+    bool isNotEmpty();
+
+    // ── 存取 ──────────────────────────────────────────────────
+
+    /// 按 key 取值，不存在返回 null
+    value get(string key);
+
+    /// 设置 key → value
+    void set(string key, value val);
+
+    /// 删除 key 及其值
+    void remove(string key);
+
+    /// 清空所有键值对
+    void clear();
+
+    // ── 查询 ──────────────────────────────────────────────────
+
+    /// 是否包含 key
+    bool containsKey(string key);
+
+    /// 是否包含 value
+    bool containsValue(value val);
+
+    /// 所有 key 的列表
+    list keys();
+
+    /// 所有 value 的列表
+    list values();
+
+    // ── 转换 ──────────────────────────────────────────────────
+
+    /// 转为字符串表示
+    string toString();
+}

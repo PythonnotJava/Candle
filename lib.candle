@@ -1,5 +1,194 @@
-export { factorial }
-int factorial(int n) {
-    if (n <= 1) return 1;
-    return n * factorial(n - 1);
-}
+// ═══════════════════════════════════════════════════════════════
+// lib.candle — Candle 标准库总索引
+//
+// 此文件列出所有标准库模块及其导出类，供开发者查阅。
+// 导入方式: load std.xxx;
+//           load std.xxx alias xxx;
+// ═══════════════════════════════════════════════════════════════
+
+// ── 内建（无需 load，始终可用）────────────────────────────────
+
+//   core.candle       — 内建类型方法 (int, string, list, map, bool, double)
+//   builtins.candle   — 全局函数 + Type 系统 (print, len, type, typeOf, is, ...)
+//   Type              — 运行时类型单例 (Type.int, Type.string, ...)
+//   Exception         — 异常类层次 (内建于 C 运行时)
+//
+//   类型判断:
+//     typeOf(42) == Type.int      → true  (推荐)
+//     is("hi", Type.string)       → true  (推荐)
+//     is(42, "int")               → true  (向后兼容)
+//     type(42)                    → "int" (向后兼容)
+
+// ═══════════════════════════════════════════════════════════════
+// Type 系统
+// ═══════════════════════════════════════════════════════════════
+
+// std.Type.candle    — Type 类完整接口（始终可用，此处为文档）
+//
+//   全局函数:
+//     Type typeOf(value x)        — 返回值的 Type 对象
+//     string type(value x)         — 返回值的类型名字符串（向后兼容）
+//     bool is(value x, Type t)     — Type 对象形式（推荐）
+//     bool is(value x, string s)   — 字符串形式（向后兼容）
+//     bool is(value x, Class c)    — 用户类形式
+//
+//   Type 单例:
+//     Type.int, Type.double, Type.string, Type.bool,
+//     Type.list, Type.map, Type.object, Type.null,
+//     Type.function, Type.tuple
+
+// ═══════════════════════════════════════════════════════════════
+// 类型扩展 (reflect 实现，需 load)
+// ═══════════════════════════════════════════════════════════════
+
+// load std.Int;
+//   reflect int — 纯 Candle 实现的 int 方法 (isEven, isOdd, range, ...)
+
+// load std.Double;
+//   reflect double — 纯 Candle 实现的 double 方法 (reciprocal, cubed, ...)
+
+// load std.Bool;
+//   reflect bool — 纯 Candle 实现的 bool 方法 (and, or, ...)
+
+// load std.List;
+//   reflect list — 纯 Candle 实现的 list 方法 (slice, sorted, concat, ...)
+
+// load std.Map;
+//   reflect map — 纯 Candle 实现的 map 高阶方法 (putAll, mapValues, ...)
+
+// load std.Byte;
+//   reflect int — 字节位运算扩展 (byteAnd, byteOr, toHex, toBin, ...)
+
+// load std.Iterable;
+//   class Iterable — 迭代器基类接口 (forEach, isEmpty, toList)
+
+// load std.Object;
+//   class Object — 所有类的隐式基类 (toString, equals, hashCode, type)
+
+// load std.Set;
+//   reflect map — 基于 map 的集合 (setAdd, setRemove, setContains)
+
+// ═══════════════════════════════════════════════════════════════
+// 基础库
+// ═══════════════════════════════════════════════════════════════
+
+// load std.io;
+//   class Io          — 控制台 I/O (readline, write, writeln, ewrite, ewriteln)
+
+// load std.math;
+//   class Math        — 数学函数 + 常量 + 三角函数
+
+// load std.random;
+//   class Random      — 随机数生成
+
+// load std.time;
+//   class Time         — 单调时钟 + sleep
+
+// load std.Complex;
+//   class Complex     — 复数类型 (add, multiply, abs, conjugate, ...)
+
+// ═══════════════════════════════════════════════════════════════
+// 文件与系统
+// ═══════════════════════════════════════════════════════════════
+
+// load std.fs;
+//   class FileSystem  — 文件系统操作 (读/写/目录/删除/移动/复制)
+
+// load std.file;
+//   class File        — 文件句柄 OOP 设计 (open → 操作 → close)
+
+// load std.path;
+//   class Path        — 路径工具 (basename, dirname, join, stem, normalize)
+
+// load std.process;
+//   class Process     — 进程执行 (exec, execCapture, execFull, pid, 环境变量)
+
+// ═══════════════════════════════════════════════════════════════
+// 数据结构
+// ═══════════════════════════════════════════════════════════════
+
+// load std.collections;
+//   class Queue           — 先进先出队列
+//   class Stack           — 后进先出栈
+//   class PriorityQueue   — 最小堆优先队列
+//   class Counter         — 频次统计
+
+// load std.json;
+//   class Json            — JSON 解析/序列化 (基于 cJSON)
+
+// load std.json_pure;
+//   纯 Candle 实现的 JSON tokenizer + parser + stringify (教学/离线用)
+
+// ═══════════════════════════════════════════════════════════════
+// 编码与加密
+// ═══════════════════════════════════════════════════════════════
+
+// load std.encoding;
+//   class Encoding    — 字符编码 (UTF-8/ASCII/Latin-1) + Hex + Base64 + URL
+
+// load std.crypto;
+//   class Crypto      — SHA-256 / HMAC / UUID v4 / CRC32 / Base64
+
+// ═══════════════════════════════════════════════════════════════
+// 日期时间
+// ═══════════════════════════════════════════════════════════════
+
+// load std.datetime;
+//   class DateTime    — 日期时间对象 (now, utc, format, epoch, ...)
+//   顶层函数: now(), utc(), epoch(), epochMs(), timestamp(), sleep(), bench()
+
+// ═══════════════════════════════════════════════════════════════
+// 网络
+// ═══════════════════════════════════════════════════════════════
+
+// load std.http;
+//   class HttpClient  — HTTP 客户端 (GET/POST/PUT/DELETE/PATCH/HEAD/OPTIONS)
+//   class HttpResponse — HTTP 响应 (ellipsis)
+
+// ═══════════════════════════════════════════════════════════════
+// 图形 (仅 Windows)
+// ═══════════════════════════════════════════════════════════════
+
+// load std.gui;
+//   class GuiWindow   — 简易 GUI (创建窗口/绘制/鼠标键盘)
+
+// ═══════════════════════════════════════════════════════════════
+// 内建辅助
+// ═══════════════════════════════════════════════════════════════
+
+// load std.annotations;
+//   @operator / @override / @implement / @deprecated 注解定义
+
+// load std.builtins_extras;
+//   zip(list, list) → list — 并行迭代
+//   enumerate(list) → list — 带索引迭代
+
+// load std.Exceptions;
+//   异常类体系完整定义 (含构造函数)
+
+// ═══════════════════════════════════════════════════════════════
+// 快速参考
+// ═══════════════════════════════════════════════════════════════
+
+// 类型判断:      typeOf(x) == Type.int     (见上 Type 系统)
+// 读取文件:      load std.fs;            FileSystem.readFile("data.txt")
+// 逐行读取:      load std.file;          alias f = File.open("data.txt","r"); f.readLine()
+// HTTP 请求:     load std.http;          HttpClient.get("https://api.example.com")
+// JSON 解析:     load std.json;          Json.parse(response)
+// 控制台输出:    load std.io;            Io.writeln("Hello")
+// 数学计算:      load std.math;          Math.sqrt(2.0)
+// 复数运算:      load std.Complex;       alias z = Complex(3,4); z.abs()
+// 随机数:        load std.random;        Random.nextInt(1, 100)
+// 计时:          load std.time;          alias t = Time.now()
+// 路径处理:      load std.path;          Path.join(dir, file)
+// 进程:          load std.process;       Process.execCapture("git --version")
+// 数据结构:      load std.collections;   alias q = Queue(); q.push(item)
+// 编码转换:      load std.encoding;      Encoding.encode(text, Encoding.UTF8)
+// 哈希/UUID:     load std.crypto;        Crypto.sha256("data")
+// 日期时间:      load std.datetime;      alias dt = DateTime.now(); dt.format("%Y-%m-%d")
+// GUI 窗口:      load std.gui;           GuiWindow.create("My App", 800, 600)
+// 纯 JSON:       load std.json_pure;     json_pure.parse("{\"a\":1}")
+// 类型扩展:      load std.Int;           load std.List;  5.range(); [1,2,3].sorted()
+// Map 高阶:      load std.Map;           m.mapValues(x => x*2)
+// 集合操作:      load std.Set;           s.setAdd("key"); s.setContains("key")
+// 并行迭代:      load std.builtins_extras;  zip([1,2],["a","b"]) → [[1,"a"],[2,"b"]]

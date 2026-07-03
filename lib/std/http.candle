@@ -1,0 +1,61 @@
+// ═══════════════════════════════════════════════════════════════
+// std.http — HTTP 客户端
+// 用法: load std.http;
+//
+// HttpClient — 静态 HTTP 客户端
+// ═══════════════════════════════════════════════════════════════
+
+class HttpClient {
+
+    /// GET 请求
+    /// @return 响应体字符串
+    static string get(string url);
+
+    /// POST 请求
+    /// @param url   目标地址
+    /// @param body  请求体 (通常为 JSON)
+    /// @param token 可选 Bearer 令牌（传空串 "" 表示不需要）
+    static string post(string url, string body, string token);
+
+    /// PUT 请求
+    /// @param headers 附加头（如 "Content-Type: text/plain"）
+    static string put(string url, string body, string headers);
+
+    /// DELETE 请求
+    static string delete(string url, string headers);
+
+    /// PATCH 请求
+    static string patch(string url, string body, string headers);
+
+    /// HEAD 请求（仅返回头信息）
+    static string head(string url, string headers);
+
+    /// OPTIONS 请求
+    static string options(string url, string headers);
+
+    /// 通用 HTTP 请求
+    /// @param method  "GET"/"POST"/"PUT"/"DELETE"/"PATCH"/"HEAD"/"OPTIONS"
+    /// @param body    请求体（GET/HEAD 可忽略）
+    /// @param headers 附加头（多行用 \r\n 分隔）
+    static string request(string method, string url, string body, string headers);
+
+    /// JSON POST 便捷方法
+    /// 自动设置 Content-Type: application/json 和 Bearer 头
+    static string postJson(string url, string jsonBody, string authToken);
+
+    /// 对 JSON 字符串值进行转义（用于手动拼接请求体）
+    static string jsonEscape(string raw);
+
+    /// 从简单 JSON 字符串按 key 取值（仅一层）
+    static string jsonGet(string json, string key);
+}
+
+// ═══════════════════════════════════════════════════════════════
+// HttpResponse — HTTP 响应对象（未来扩展）
+// ═══════════════════════════════════════════════════════════════
+
+ellipsis class HttpResponse {
+    int statusCode;
+    map headers;
+    string body;
+}

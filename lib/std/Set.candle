@@ -1,0 +1,27 @@
+/// Set.candle — 集合类型（基于 map 的 reflect 扩展）
+///
+/// 用法:
+///   load std.Set;
+///   map s = {};
+///   s.setAdd("apple");
+///   s.setAdd("banana");
+///   s.setContains("apple");  // true
+
+export { };
+
+reflect map {
+    /// 向集合添加元素
+    void setAdd(string key) { self.set(key, true); }
+
+    /// 从集合移除元素
+    void setRemove(string key) { self.remove(key); }
+
+    /// 检查元素是否存在
+    bool setContains(string key) { return self.containsKey(key); }
+
+    /// 集合大小
+    int setSize() {
+        alias ks = self.keys();
+        return len(ks);
+    }
+}

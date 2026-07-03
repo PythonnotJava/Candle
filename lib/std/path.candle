@@ -1,0 +1,33 @@
+// ═══════════════════════════════════════════════════════════════
+// std.path — 路径工具
+// 用法: load std.path;
+// ═══════════════════════════════════════════════════════════════
+
+class Path {
+
+    /// 取路径最后一段（文件名）
+    /// Path.basename("/a/b/c.txt") → "c.txt"
+    static string basename(string p);
+
+    /// 取目录部分
+    /// Path.dirname("/a/b/c.txt") → "/a/b"
+    static string dirname(string p);
+
+    /// 取扩展名（不含点，最后一个点之后）
+    /// Path.extension("file.tar.gz") → "gz"
+    static string extension(string p);
+
+    /// 取不带扩展名的文件名
+    /// Path.stem("/a/b/c.txt") → "c"
+    static string stem(string p);
+
+    /// 拼接路径（用 '/' 连接）
+    /// Path.join("/a/b", "c.txt") → "/a/b/c.txt"
+    static string join(string a, string b);
+
+    /// 是否为绝对路径
+    static bool isAbsolute(string p);
+
+    /// 规范化路径（消除 . 和 .., 统一分隔符）
+    static string normalize(string p);
+}
