@@ -1,0 +1,30 @@
+class IndexedBox {
+    int value;
+
+    IndexedBox(this.value);
+
+    @operator
+    int __get__(int index) {
+        return this.value + index;
+    }
+
+    @operator
+    void __set__(int index, int value) {
+        this.value = value - index;
+    }
+}
+
+int main() {
+    IndexedBox box = IndexedBox(40);
+    if (box[2] != 42) {
+        return 1;
+    }
+    box[2] = 44;
+    if (box.value != 42) {
+        return 2;
+    }
+    if (box[0] != 42) {
+        return 3;
+    }
+    return 0;
+}

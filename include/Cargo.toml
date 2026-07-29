@@ -1,0 +1,42 @@
+[package]
+name = "candle"
+version = "1.0.0"
+edition = "2021"
+authors = ["Candle Team"]
+description = "Rust bindings for the Candle programming language"
+license = "MIT"
+repository = "https://github.com/candle-lang/candle"
+documentation = "https://docs.rs/candle"
+readme = "README.md"
+keywords = ["candle", "scripting", "embedding", "language"]
+categories = ["api-bindings", "development-tools"]
+
+[lib]
+name = "candle"
+path = "src/lib.rs"
+
+[dependencies]
+# 无外部依赖，直接链接 candle-runtime
+
+[build-dependencies]
+# 可选：自动查找 libcandle_runtime
+
+[dev-dependencies]
+# 测试依赖
+
+[[example]]
+name = "hello"
+path = "examples/hello.rs"
+
+[[example]]
+name = "eval"
+path = "examples/eval.rs"
+
+[[example]]
+name = "embedding"
+path = "examples/embedding.rs"
+
+[package.metadata.docs.rs]
+# 文档生成配置
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]

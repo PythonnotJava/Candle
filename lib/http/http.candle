@@ -1,0 +1,131 @@
+/// 表示 HTTP 请求方法。
+final class HttpMethod inherit Object {
+    /// GET 方法，用于读取资源。
+    static final HttpMethod get;
+
+    /// POST 方法，用于提交资源或执行服务器操作。
+    static final HttpMethod post;
+
+    /// PUT 方法，用于创建或完整替换资源。
+    static final HttpMethod put;
+
+    /// PATCH 方法，用于部分更新资源。
+    static final HttpMethod patch;
+
+    /// DELETE 方法，用于删除资源。
+    static final HttpMethod delete;
+
+    /// HEAD 方法，用于仅请求响应头。
+    static final HttpMethod head;
+
+    /// OPTIONS 方法，用于查询服务器支持的通信选项。
+    static final HttpMethod options;
+}
+
+/// 表示一个不可变的 HTTP 请求。
+final class HttpRequest inherit Object {
+    /// 请求使用的方法。
+    final HttpMethod method;
+
+    /// 请求目标的绝对 HTTP 或 HTTPS URL。
+    final String url;
+
+    /// 请求头；键比较不区分 ASCII 大小写。
+    final Map<String, String> headers;
+
+    /// 请求正文；没有正文时为 null。
+    final List<int>? body;
+
+    /// 创建一个 HTTP 请求。
+    ///
+    /// [url] 必须是有效的绝对 HTTP 或 HTTPS URL。header 名称和值必须符合 HTTP 语法。
+    HttpRequest(
+        this.method,
+        this.url, {
+        Map<String, String> headers = const {},
+        List<int>? body = null
+    });
+}
+
+/// 表示一个完整接收的 HTTP 响应。
+final class HttpResponse inherit Object {
+    /// HTTP 状态码，例如 200 或 404。
+    final int statusCode;
+
+    /// 响应头；重复 header 的值由实现按逗号连接。
+    final Map<String, String> headers;
+
+    /// 原始响应正文字节。
+    final List<int> body;
+
+    /// 创建一个 HTTP 响应值。
+    HttpResponse(this.statusCode, this.headers, this.body);
+
+    /// 将响应正文按 UTF-8 解码并返回文本。
+    ///
+    /// 正文不是有效 UTF-8 时抛出 HttpFormatException。
+    String text() { ellipsis; }
+}
+
+/// 发送 HTTP 请求的异步客户端。
+final class HttpClient inherit Object {
+    /// 创建一个客户端。
+    HttpClient();
+
+    /// 异步发送 [request] 并返回完整响应。
+    ///
+    /// DNS、连接、TLS 或传输失败时 Future 以 HttpException 失败。
+    /// 第一版自动处理 Content-Length，不自动跟随重定向。
+    Future<HttpResponse> send(HttpRequest request) async { ellipsis; }
+
+    /// 异步发送 GET 请求。
+    Future<HttpResponse> get(
+        String url, {
+        Map<String, String> headers = const {}
+    }) async { ellipsis; }
+
+    /// 异步发送 POST 请求。
+    Future<HttpResponse> post(
+        String url,
+        List<int> body, {
+        Map<String, String> headers = const {}
+    }) async { ellipsis; }
+
+    /// 关闭客户端并释放连接资源。
+    ///
+    /// 关闭后发送新请求会返回以 StateError 失败的 Future。
+    void close() { ellipsis; }
+}
+
+/// 表示 DNS、连接、TLS 或 HTTP 传输失败。
+class HttpException inherit Exception {
+    /// 创建带有诊断信息 [message] 的 HTTP 异常。
+    HttpException(String message) : super(message);
+}
+
+/// 表示 URL、header 或 HTTP 消息格式无效。
+class HttpFormatException inherit HttpException {
+    /// 创建带有格式错误说明 [message] 的异常。
+    HttpFormatException(String message) : super(message);
+}
+
+/// 异步发送 GET 请求并将响应正文按 UTF-8 返回。
+///
+/// 这是第一版 HTTP Runtime 的便捷入口。当前仅接受 `http://` URL；
+/// DNS、连接、传输或无效 UTF-8 失败时 Future 以 HttpException 失败。
+Future<String> httpGet(String url) async { ellipsis; }
+
+/// 异步发送 GET 请求并返回包含状态、headers 和正文的响应对象。
+///
+/// 当前第一版仅接受 `http://` URL，不自动跟随重定向。
+Future<HttpResponse> httpGetResponse(String url) async { ellipsis; }
+
+/// 异步发送 UTF-8 POST 请求并返回完整响应。
+///
+/// [contentType] 作为 Content-Type header 发送。HTTP 或 HTTPS 传输失败时
+/// Future 以 HttpException 失败。
+Future<HttpResponse> httpPost(
+    String url,
+    String body, {
+    String contentType = "text/plain; charset=utf-8"
+}) async { ellipsis; }

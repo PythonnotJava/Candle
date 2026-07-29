@@ -1,0 +1,81 @@
+/// 文件打开模式的枚举类型。
+final class FileMode inherit Object {
+    /// 模式的唯一标识符。
+    final int id;
+    private FileMode(this.id);
+
+    /// 只读模式：允许读取但不允许写入。
+    static final FileMode ReadOnly = FileMode(1);
+
+    /// 只写模式：允许写入但不允许读取，文件存在时截断内容。
+    static final FileMode WriteOnly = FileMode(2);
+
+    /// 追加模式：允许写入但不允许读取，写入内容追加到文件末尾。
+    static final FileMode AppendOnly = FileMode(3);
+
+    /// 创建新文件模式：文件不存在时创建，存在时失败。
+    static final FileMode CreateNew = FileMode(4);
+
+    /// 读写模式：允许读取和写入，文件存在时截断内容。
+    static final FileMode ReadWrite = FileMode(5);
+
+    /// 写读模式：允许写入和读取，文件存在时截断内容。
+    static final FileMode WriteRead = FileMode(6);
+
+    /// 追加读模式：允许读取和追加写入，写入内容追加到文件末尾。
+    static final FileMode AppendRead = FileMode(7);
+}
+
+/// 文件内容类型的枚举类型。
+final class FileContentType inherit Object {
+    /// 内容类型的唯一标识符。
+    final int id;
+    private FileContentType(this.id);
+
+    /// 文本内容类型：按字符编码处理内容。
+    static final FileContentType text = FileContentType(1);
+
+    /// 二进制内容类型：按字节流处理内容。
+    static final FileContentType binary = FileContentType(2);
+}
+
+/// 字符编码方式的枚举类型。
+final class Encoding inherit Object {
+    /// 编码的唯一标识符。
+    final int id;
+
+    /// 编码的标准名称。
+    final String name;
+    private Encoding(this.id, this.name);
+
+    /// UTF-8 编码：兼容 ASCII 的可变长度 Unicode 编码。
+    static final Encoding utf8 = Encoding(1, "utf-8");
+
+    /// UTF-16 小端序编码。
+    static final Encoding utf16Le = Encoding(2, "utf-16le");
+
+    /// UTF-16 大端序编码。
+    static final Encoding utf16Be = Encoding(3, "utf-16be");
+
+    /// Latin-1 编码：ISO-8859-1 单字节编码。
+    static final Encoding latin1 = Encoding(4, "latin-1");
+
+    /// ASCII 编码：7 位美国标准编码。
+    static final Encoding ascii = Encoding(5, "ascii");
+}
+
+/// 文件定位操作的起始位置枚举类型。
+final class SeekOrigin inherit Object {
+    /// 起始位置的唯一标识符。
+    final int id;
+    private SeekOrigin(this.id);
+
+    /// 从文件起始位置开始定位。
+    static final SeekOrigin start = SeekOrigin(1);
+
+    /// 从当前文件位置开始定位。
+    static final SeekOrigin current = SeekOrigin(2);
+
+    /// 从文件末尾位置开始定位。
+    static final SeekOrigin end = SeekOrigin(3);
+}

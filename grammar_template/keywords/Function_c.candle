@@ -1,0 +1,11 @@
+/// Function是内置类型关键字，表示函数本身
+
+typedef VoidFuntion = void Function();
+
+
+
+int main() {
+    alias lambdaDemo = lambda () {return;};
+    print(type(lambdaDemo));  // Function
+    return 0;
+}

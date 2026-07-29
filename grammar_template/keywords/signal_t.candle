@@ -1,0 +1,1 @@
+/// signal配合delay在parallel中规划并行任务调度顺序，具体见parallel_t.candle

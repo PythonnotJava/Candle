@@ -1,0 +1,33 @@
+int main() {
+    String path = "build/e2e/file_complete.txt";
+    String copiedPath = "build/e2e/file_complete_copy.txt";
+    String renamedPath = "build/e2e/file_complete_renamed.txt";
+
+    File file = File(path, mode: FileMode.WriteRead, encoding: Encoding.utf16Le);
+    print(file.seekable);
+    file.writeLine("Candle");
+    file.write("烛光");
+    file.seek(0);
+    print(file.readLine());
+    print(file.read());
+    print(file.length > 0);
+    print(file.lastModified > 0);
+    file.flush();
+    file.copy(copiedPath);
+    file.close();
+
+    File copied = File(copiedPath, encoding: Encoding.utf16Le);
+    print(copied.read());
+    copied.close();
+    copied.rename(renamedPath);
+
+    File renamed = File(renamedPath, encoding: Encoding.utf16Le);
+    print(renamed.exists);
+    renamed.close();
+    renamed.delete();
+
+    File original = File(path, encoding: Encoding.utf16Le);
+    original.close();
+    original.delete();
+    return 0;
+}

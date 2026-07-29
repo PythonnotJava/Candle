@@ -1,0 +1,28 @@
+/// final修饰的类不能被继承(见class_t.candle)
+/// final修饰的值赋值后不能被修改
+/// final可以选择作为异常捕捉总会触发的语句
+
+int main() {
+    final dict = {
+        "duck" : "鸭子",
+        "book" : "书"
+    }; 
+    final dict2 = {
+        "ducks" : "鸭子(复数)",
+        "books" : "书(复数)"
+    }; 
+    // dict = dict2; 错误，引用不能变
+    // dict["new"] = "新的"; 正确
+    try {
+      throw Exception("error");
+    } catch (ValueError e) {
+      print(String(e));
+    } catch (TypeError e) {
+      print(String(e));
+    } catch (e) {  // 表示其他的异常
+      print(String(e));
+    } final {
+      print("总会执行");
+    }
+    return 0;
+}

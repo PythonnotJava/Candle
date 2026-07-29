@@ -1,0 +1,23 @@
+int main() {
+    try {
+        List<int> values = [1, 2];
+        print(values[5]);
+    } catch (error) {
+        print(error);
+    }
+
+    try {
+        Map<int, String> values = Map<int, String>();
+        print(values[5]);
+    } catch (error) {
+        print(error);
+    }
+
+    try {
+        String value = "hi";
+        print(value[5]);
+    } catch (error) {
+        print(error);
+    }
+    return 0;
+}

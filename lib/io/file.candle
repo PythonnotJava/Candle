@@ -1,0 +1,132 @@
+/// 表示文件系统中的文件，提供读写和管理操作。
+final class File inherit Object {
+    /// 文件的完整路径。
+    final String path;
+
+    /// 文件的打开模式。
+    final FileMode mode;
+
+    /// 文件内容类型（文本或二进制）。
+    final FileContentType contentType;
+
+    /// 文本文件的字符编码方式。
+    final Encoding encoding;
+
+    /// 创建文件对象并打开指定路径的文件。
+    ///
+    /// [path] 是文件路径；[mode] 指定打开模式，默认为只读；
+    /// [contentType] 指定内容类型，默认为文本；
+    /// [encoding] 指定文本编码，默认为 UTF-8。
+    /// 文件不存在或权限不足时抛出相应 I/O 异常。
+    File(
+        this.path, {
+        FileMode mode = FileMode.ReadOnly,
+        FileContentType contentType = FileContentType.text,
+        Encoding encoding = Encoding.utf8
+    });
+
+    /// 返回文件在文件系统中是否存在。
+    bool exists;
+
+    /// 返回文件是否已关闭。
+    bool closed;
+
+    /// 返回文件是否可读。
+    bool readable;
+
+    /// 返回文件是否可写。
+    bool writable;
+
+    /// 返回文件是否支持定位操作。
+    bool seekable;
+
+    /// 返回文件的字节长度。
+    int length;
+
+    /// 返回文件的最后修改时间（自 Unix 纪元以来的微秒数）。
+    int lastModified;
+
+    /// 读取并返回文件的全部内容。
+    ///
+    /// 文本模式下返回解码后的字符串；二进制模式下需使用 [readBytes]。
+    /// 文件不可读或读取失败时抛出 I/O 异常。
+    String read() { ellipsis; }
+
+    /// 读取并返回下一行内容（不含行结束符）。
+    ///
+    /// 到达文件末尾时返回 null。仅适用于文本模式。
+    String? readLine() { ellipsis; }
+
+    /// 读取并返回文件的所有行（不含行结束符）。
+    ///
+    /// 仅适用于文本模式。
+    List<String> readLines() { ellipsis; }
+
+    /// 读取并返回指定数量的字节。
+    ///
+    /// [count] 为 -1 时读取全部剩余内容。仅适用于二进制模式。
+    List<int> readBytes(int count = -1) { ellipsis; }
+
+    /// 将字符串 [value] 写入文件。
+    ///
+    /// 仅适用于文本模式。
+    void write(String value) { ellipsis; }
+
+    /// 将字节列表 [bytes] 写入文件。
+    ///
+    /// 仅适用于二进制模式。
+    void writeBytes(List<int> bytes) { ellipsis; }
+
+    /// 将字符串 [value] 和行结束符写入文件。
+    ///
+    /// 仅适用于文本模式。
+    void writeLine(String value) { ellipsis; }
+
+    /// 将缓冲区内容刷新到磁盘。
+    void flush() { ellipsis; }
+
+    /// 关闭文件并释放系统资源。
+    ///
+    /// 关闭后的文件对象不可再进行读写操作。
+    void close() { ellipsis; }
+
+    /// 返回当前文件位置（从文件起始位置的字节偏移量）。
+    int tell() { ellipsis; }
+
+    /// 将文件位置移动到指定偏移量，并返回新的位置。
+    ///
+    /// [offset] 是相对于 [origin] 的字节偏移量；
+    /// [origin] 指定起始位置，默认为文件开头。
+    int seek(int offset, SeekOrigin origin = SeekOrigin.start) { ellipsis; }
+
+    /// 将文件截断或扩展到指定 [length] 字节。
+    void truncate(int length) { ellipsis; }
+
+    /// 将当前文件复制到 [destination] 路径。
+    ///
+    /// 目标文件已存在时抛出异常。
+    void copy(String destination) { ellipsis; }
+
+    /// 将当前文件重命名或移动到 [destination] 路径。
+    void rename(String destination) { ellipsis; }
+
+    /// 以文本模式读取文件的全部内容并返回字符串。
+    ///
+    /// 这是便捷方法，等价于以只读文本模式打开文件并调用 [read]。
+    String readText() { ellipsis; }
+
+    /// 以文本模式将 [value] 写入文件，覆盖原有内容。
+    ///
+    /// 这是便捷方法，等价于以只写文本模式打开文件并调用 [write]。
+    void writeText(String value) { ellipsis; }
+
+    /// 以追加模式将 [value] 写入文件末尾。
+    ///
+    /// 这是便捷方法，等价于以追加文本模式打开文件并调用 [write]。
+    void appendText(String value) { ellipsis; }
+
+    /// 从文件系统中删除此文件。
+    ///
+    /// 文件不存在或权限不足时抛出 I/O 异常。
+    void delete() { ellipsis; }
+}

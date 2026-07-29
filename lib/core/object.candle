@@ -1,0 +1,15 @@
+/// 所有 Candle 引用类型的根类。
+class Object {
+    /// 返回对象的实际运行时类型。
+    Type runtimeType;
+
+    /// 返回对象的哈希值。
+    ///
+    /// 默认实现基于对象身份；重写相等语义的类型必须同时提供一致的哈希语义。
+    int hashCode;
+
+    /// 返回对象面向用户的字符串表示。
+    String toString() {
+        return runtimeType.name;
+    }
+}

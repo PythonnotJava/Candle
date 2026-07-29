@@ -1,0 +1,28 @@
+/// Implemented by `rust_lib/src/lib.rs` with the Rust ABI.
+ellipsis int rust_add(int left, int right);
+
+/// Floating-point Rust ABI call.
+ellipsis double rust_hypotenuse_squared(double x, double y);
+
+/// Boolean Rust ABI call.
+ellipsis bool rust_is_even(int value);
+
+/// Character Rust ABI call. Candle `char` maps to a Unicode scalar (`u32`).
+ellipsis char rust_next_char(char value);
+
+/// Void Rust ABI call with a visible stderr side effect.
+ellipsis void rust_record(int value);
+
+int main() {
+    int answer = rust_add(20, 22);
+    double square = rust_hypotenuse_squared(3.0, 4.0);
+    bool even = rust_is_even(answer);
+    char next = rust_next_char('A');
+    rust_record(answer);
+
+    print(answer);
+    print(square);
+    print(even);
+    print(next);
+    return 0;
+}

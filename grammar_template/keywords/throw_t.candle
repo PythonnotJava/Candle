@@ -1,0 +1,9 @@
+/// throw抛出错误，一个多抛出案例见final_t.candle
+
+
+ellipsis class A {
+    void p();
+}
+
+class B implement A {} /// 会throw UnimplementedError，因为没实现p
+

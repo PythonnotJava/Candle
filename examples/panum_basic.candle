@@ -1,0 +1,163 @@
+/// Panum 示例 1: 基础数组操作
+///
+/// 演示 Panum 的基本功能：创建数组、数学运算、统计分析
+
+int main() {
+    print("=== Panum 基础示例 ===\n");
+
+    // ==================== 创建数组 ====================
+    print("--- 创建数组 ---");
+
+    // 从列表创建
+    List<int> data = List<int>();
+    data.add(1); data.add(2); data.add(3); data.add(4); data.add(5);
+    Array<int> arr1 = Array<int>.from_list(data);
+    print("从列表创建: ", arr1);
+
+    // 创建等差数列
+    Array<float> arr2 = Array<float>.arange(0.0, 10.0, 1.0);
+    print("等差数列: ", arr2);
+
+    // 创建全零数组
+    Array<float> zeros = Array<float>.zeros([3, 4]);
+    print("全零数组 [3x4]: ", zeros);
+
+    // 创建全一数组
+    Array<float> ones = Array<float>.ones([2, 3]);
+    print("全一数组 [2x3]: ", ones);
+
+    // 创建单位矩阵
+    Array<float> eye = Array<float>.eye(3);
+    print("单位矩阵 [3x3]: ", eye);
+
+    // 创建等间隔数列
+    Array<float> linspace = Array<float>.linspace(0.0, 1.0, 11);
+    print("等间隔数列: ", linspace);
+
+    // ==================== 数组属性 ====================
+    print("\n--- 数组属性 ---");
+
+    Array<float> a = Array<float>.arange(0.0, 24.0, 1.0).reshape([4, 6]);
+    print("形状: ", a.shape);
+    print("维度: ", a.ndim);
+    print("大小: ", a.size);
+    print("数据类型: ", a.dtype);
+
+    // ==================== 数学运算（并行）====================
+    print("\n--- 数学运算（并行）---");
+
+    Array<float> x = Array<float>.arange(1.0, 6.0, 1.0);
+    Array<float> y = Array<float>.arange(10.0, 15.0, 1.0);
+
+    print("x: ", x);
+    print("y: ", y);
+
+    // 并行加法
+    Array<float> sum = x.add(y);
+    print("x + y: ", sum);
+
+    // 并行乘法
+    Array<float> prod = x.mul(y);
+    print("x * y: ", prod);
+
+    // 并行幂运算
+    Array<float> squared = x.pow(2.0);
+    print("x^2: ", squared);
+
+    // 并行平方根
+    Array<float> sqrt_x = x.sqrt();
+    print("sqrt(x): ", sqrt_x);
+
+    // 并行指数
+    Array<float> exp_x = x.exp();
+    print("exp(x): ", exp_x);
+
+    // ==================== 统计函数（并行）====================
+    print("\n--- 统计函数（并行）---");
+
+    Array<float> data_arr = Array<float>.arange(1.0, 101.0, 1.0);
+
+    // 并行求和
+    float total = data_arr.sum();
+    print("总和: ", total);  // 5050
+
+    // 并行均值
+    float avg = data_arr.mean();
+    print("均值: ", avg);  // 50.5
+
+    // 并行标准差
+    float stdev = data_arr.std();
+    print("标准差: ", stdev);
+
+    // 并行最大值和最小值
+    float max_val = data_arr.max();
+    float min_val = data_arr.min();
+    print("最大值: ", max_val);
+    print("最小值: ", min_val);
+
+    // ==================== 索引和切片 ====================
+    print("\n--- 索引和切片 ---");
+
+    Array<int> arr = Array<int>.arange(0, 10, 1);
+    print("原数组: ", arr);
+
+    // 获取单个元素
+    int val = arr.get([5]);
+    print("arr[5]: ", val);
+
+    // 切片（零拷贝）
+    Array<int> slice1 = arr.slice([Slice(2, 8, 2)]);
+    print("arr[2:8:2]: ", slice1);  // [2, 4, 6]
+
+    Array<int> slice2 = arr.slice([Slice(0, 5, 1)]);
+    print("arr[0:5]: ", slice2);  // [0, 1, 2, 3, 4]
+
+    // ==================== 形状操作 ====================
+    print("\n--- 形状操作 ---");
+
+    Array<int> arr_1d = Array<int>.arange(0, 12, 1);
+    print("1D 数组: ", arr_1d);
+
+    // 重塑为 2D
+    Array<int> arr_2d = arr_1d.reshape([3, 4]);
+    print("重塑为 [3x4]: ", arr_2d);
+
+    // 转置
+    Array<int> arr_t = arr_2d.transpose();
+    print("转置: ", arr_t);
+
+    // 展平
+    Array<int> arr_flat = arr_2d.flatten();
+    print("展平: ", arr_flat);
+
+    // ==================== 布尔索引 ====================
+    print("\n--- 布尔索引 ---");
+
+    Array<int> nums = Array<int>.arange(0, 10, 1);
+    print("原数组: ", nums);
+
+    // 创建布尔掩码
+    Array<bool> mask = nums.greater(5);
+    print("nums > 5: ", mask);
+
+    // 布尔索引
+    Array<int> filtered = nums.boolean_index(mask);
+    print("筛选结果: ", filtered);  // [6, 7, 8, 9]
+
+    // ==================== 并行 map/reduce ====================
+    print("\n--- 并行 map/reduce ---");
+
+    Array<float> arr_map = Array<float>.arange(1.0, 11.0, 1.0);
+    print("原数组: ", arr_map);
+
+    // 并行 map（平方）
+    Array<float> squared_map = arr_map.map(x => x * x);
+    print("平方: ", squared_map);
+
+    // 并行 reduce（求积）
+    float product = arr_map.reduce((a, b) => a * b);
+    print("乘积: ", product);
+
+    print("\n=== 基础示例完成 ===");
+    return 0;
+}

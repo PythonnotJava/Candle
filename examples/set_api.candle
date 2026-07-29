@@ -1,0 +1,13 @@
+int main() {
+    Set<int> values = Set<int>();
+
+    print(values.add(10));
+    print(values.add(10));
+    print(values.add(20));
+    print(values.contains(10));
+    print(values.remove(10));
+    print(values.contains(10));
+    print(values.length);
+    print(values.isEmpty);
+    return 0;
+}

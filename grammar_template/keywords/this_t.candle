@@ -1,0 +1,13 @@
+/// this指向类实例对自己的访问
+
+reflect List<int> {
+    int getLen() => this.length;
+}
+
+class A {
+    final int a;
+    A(int a) {
+        this.a = a;
+    }
+}
+

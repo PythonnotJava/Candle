@@ -1,0 +1,6 @@
+Future<int> main() async {
+    print("before");
+    await Future.delayed(Duration(0, 0, 0, 0, 10, 0));
+    print("after");
+    return 42;
+}

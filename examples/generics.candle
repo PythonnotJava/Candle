@@ -1,0 +1,23 @@
+class Box<T> {
+    T value;
+
+    Box(this.value);
+
+    T get() {
+        return this.value;
+    }
+}
+
+T identity<T>(T value) {
+    return value;
+}
+
+int main() {
+    Box<int> number = Box<int>(42);
+    Box<String> text = Box<String>("Candle");
+
+    print(number.get());
+    print(text.get());
+    print(identity<int>(7));
+    return 0;
+}

@@ -1,0 +1,23 @@
+/// 将 [value] 的文本表示写入标准输出并换行。
+ellipsis void print(Object value);
+
+/// 返回 Unicode 标量值 [codePoint] 对应的字符。
+///
+/// 当 [codePoint] 不是有效 Unicode 标量值时抛出参数异常。
+ellipsis char chr(int codePoint);
+
+/// 返回字符 [value] 对应的 Unicode 标量值。
+ellipsis int ord(char value);
+
+/// 返回 [value] 的实际运行时类型。
+ellipsis Type typeOf(Object value);
+
+/// 返回 [child] 是否等于或派生自 [parent]。
+///
+/// 接口元数据完成后，实现接口也计入运行时子类型关系。
+ellipsis bool isSubClass(Type child, Type parent);
+
+/// 返回 [left] 与 [right] 是否引用同一个对象。
+///
+/// 此函数不调用可重载的相等操作符；两个 null 引用视为相同。
+ellipsis bool identical(Object? left, Object? right);

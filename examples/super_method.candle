@@ -1,0 +1,16 @@
+class Animal {
+    String speak() => "animal";
+}
+
+class Dog inherit Animal {
+    @override
+    String speak() {
+        return super.speak() + " woof";
+    }
+}
+
+int main() {
+    Dog dog = Dog();
+    print(dog.speak());
+    return 0;
+}

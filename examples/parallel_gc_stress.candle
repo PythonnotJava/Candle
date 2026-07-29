@@ -1,0 +1,30 @@
+void allocateStrings(int seed) {
+    String current = "seed";
+    for (int i = 0; i < 200; i++) {
+        current = current + "-item";
+        List<String> values = [current, "copy"];
+        if (values.length != 2) {
+            throw "parallel GC list length mismatch";
+        }
+        if (!values[0].contains("seed")) {
+            throw "parallel GC string content mismatch";
+        }
+    }
+    if (seed < 0) {
+        throw "parallel GC invalid seed";
+    }
+}
+
+int main() {
+    parallel {
+        section { allocateStrings(1); }
+        section { allocateStrings(2); }
+        section { allocateStrings(3); }
+        section { allocateStrings(4); }
+    }
+    parallel for (int i = 0; i < 32; i++) {
+        allocateStrings(i + 10);
+    }
+    print("parallel-gc-ok");
+    return 0;
+}

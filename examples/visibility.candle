@@ -1,0 +1,19 @@
+class Vault {
+    private int secret;
+    public int visible;
+
+    public Vault(this.secret, this.visible);
+
+    private int doubleSecret() => this.secret * 2;
+
+    public int reveal() {
+        return this.doubleSecret();
+    }
+}
+
+int main() {
+    Vault vault = Vault(21, 7);
+    print(vault.visible);
+    print(vault.reveal());
+    return 0;
+}

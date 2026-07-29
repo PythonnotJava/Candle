@@ -1,0 +1,43 @@
+/// 表示从唯一键到值的可变映射。
+///
+/// `K` 是键类型，`V` 是值类型。键的次序不属于公开语义。
+final class Map<K, V> inherit Object {
+    /// 创建一个空映射。
+    Map();
+
+    /// 返回映射中的键值对数量。
+    int length;
+
+    /// 返回映射是否不包含任何键值对。
+    bool isEmpty;
+
+    /// 返回 [key] 当前关联的值。
+    ///
+    /// 当映射中不存在 [key] 时抛出键缺失异常。
+    @operator
+    V __get__(K key) {
+        ellipsis;
+    }
+
+    /// 将 [key] 与 [value] 关联；若键已存在则替换旧值。
+    @operator
+    void __set__(K key, V value) {
+        ellipsis;
+    }
+
+    /// 返回映射中是否包含与 [key] 相等的键。
+    bool containsKey(K key) {
+        ellipsis;
+    }
+
+    /// 删除 [key] 及其关联值，并返回是否找到该键。
+    bool remove(K key) {
+        ellipsis;
+    }
+
+    /// 返回映射中全部键的可迭代视图。
+    List<K> keys;
+
+    /// 返回映射中全部值的可迭代视图。
+    List<V> values;
+}

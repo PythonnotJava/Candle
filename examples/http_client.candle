@@ -1,0 +1,8 @@
+Future<int> main() async {
+    Future<HttpResponse> pending = httpGetResponse("http://127.0.0.1:18081/hello");
+    HttpResponse response = await pending;
+    print(response.statusCode);
+    print(response.header("content-type"));
+    print(response.text());
+    return response.statusCode - 158;
+}

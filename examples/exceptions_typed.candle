@@ -1,0 +1,31 @@
+class BaseError {
+    String message;
+    BaseError(this.message);
+}
+
+class DemoRangeError inherit BaseError {
+    DemoRangeError(String message) : super(message);
+}
+
+class TypeError inherit BaseError {
+    TypeError(String message) : super(message);
+}
+
+void fail() {
+    throw DemoRangeError("index out of range");
+}
+
+int main() {
+    try {
+        fail();
+    } catch (TypeError error) {
+        print("wrong");
+    } catch (DemoRangeError error) {
+        print(error.message);
+    } catch (error) {
+        print("other");
+    } final {
+        print("cleanup");
+    }
+    return 0;
+}

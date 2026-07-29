@@ -1,0 +1,15 @@
+[package]
+name = "candle-generics"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+candle-ast.workspace = true
+candle-source.workspace = true
+
+[dev-dependencies]
+candle-lexer.workspace = true
+candle-parser.workspace = true
+candle-source.workspace = true

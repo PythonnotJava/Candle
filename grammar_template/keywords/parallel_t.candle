@@ -1,0 +1,64 @@
+/// parallel关键字表示开启一个并行任务
+/// parallel可以配合for并行，见for_t.candle
+/// parallel可以配合section（可以省略）实现多块并行
+/// parallel中的无section块默认是一项参与并行的section任务
+/// 任意section抛异常，整个parallel会崩溃退出
+
+int main(){
+
+    int sum = 0;
+    List<int> gets = [0, 0, 0];
+
+    parallel {
+        section {
+            for (int i = 0;i < 1000000;i++) {
+                gets[0] += i;
+            }
+        }
+        section {
+            for (int i = 1000000;i < 2000000;i++) {
+                gets[1] += i;
+            }
+        }
+        /// 无section隐式写法
+        {
+            for (int i = 2000000;i < 3000000;i++) {
+                gets[2] += i;
+            }
+        }
+    }
+    
+    sum = gets.sum();
+    print(sum);
+
+    /// 普通块
+    {
+        print("Common section");
+    }
+
+    /// 使用signal和delay在并行块中实现任务优先顺序
+    parallel {
+        section {
+            print("producer: doing work");
+            // 发射信号 ready，body 内是发射前后的逻辑，ready是任意起的受支持字面量
+            signal(ready) {  
+                print("producer: signal sent");
+            }
+            print("producer: continue after signal");
+        }
+        // 等待 ready 信号才开始这块任务
+        delay(ready) section {
+            print("consumer1: triggered by ready");
+        }
+        // 这块也在等待
+        delay(ready) section {
+            print("consumer2: triggered by ready");
+        }
+        // 这块不受影响
+        section {
+            print("consumer3: no-ban!");
+        }
+    }
+
+    return 0;
+} 

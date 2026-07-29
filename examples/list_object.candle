@@ -1,0 +1,12 @@
+int main() {
+    List<Object> values = List<Object>();
+    values.add(1);
+    values.add(true);
+    values.add("hello");
+
+    print(typeOf(values[0]).name);
+    print(typeOf(values[1]).name);
+    print(typeOf(values[2]).name);
+    print(values.length);
+    return 0;
+}

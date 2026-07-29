@@ -1,0 +1,36 @@
+/// 表示不可变的时间长度。
+///
+/// 各构造参数会相加，内部规范单位为微秒。总时长超出有符号 64 位范围时
+/// 抛出 ArgumentError。
+final class Duration inherit Object {
+    /// 一微秒包含的微秒数。
+    static final int microsecondsPerMicrosecond;
+
+    /// 一毫秒包含的微秒数。
+    static final int microsecondsPerMillisecond;
+
+    /// 一秒包含的微秒数。
+    static final int microsecondsPerSecond;
+
+    /// 一分钟包含的微秒数。
+    static final int microsecondsPerMinute;
+
+    /// 一小时包含的微秒数。
+    static final int microsecondsPerHour;
+
+    /// 一天包含的微秒数。
+    static final int microsecondsPerDay;
+
+    /// 返回该时长包含的总微秒数。
+    final int inMicroseconds;
+
+    /// 创建由各时间分量相加得到的时长。
+    Duration({
+        int days = 0,
+        int hours = 0,
+        int minutes = 0,
+        int seconds = 0,
+        int milliseconds = 0,
+        int microseconds = 0
+    });
+}

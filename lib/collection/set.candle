@@ -1,0 +1,33 @@
+/// 表示不包含重复元素的可变集合。
+///
+/// `T` 是集合中的元素类型。元素次序不属于公开语义。
+final class Set<T> inherit Object implement Collection<T> {
+    /// 创建一个空集合。
+    Set();
+
+    /// 返回集合中的元素数量。
+    int length;
+
+    /// 返回集合是否不包含任何元素。
+    bool isEmpty;
+
+    /// 添加 [value]，并返回集合是否发生改变。
+    bool add(T value) {
+        ellipsis;
+    }
+
+    /// 删除与 [value] 相等的元素，并返回是否找到该元素。
+    bool remove(T value) {
+        ellipsis;
+    }
+
+    /// 返回集合中是否包含与 [value] 相等的元素。
+    bool contains(T value) {
+        ellipsis;
+    }
+
+    /// 返回遍历集合当前元素的迭代器。
+    Iterator<T> iterator() {
+        ellipsis;
+    }
+}

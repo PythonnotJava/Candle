@@ -1,0 +1,18 @@
+[package]
+name = "candle-semantic"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+candle-source.workspace = true
+candle-diagnostics.workspace = true
+candle-ast.workspace = true
+
+[dev-dependencies]
+candle-lexer.workspace = true
+candle-parser.workspace = true
+
+[lib]
+path = "src/lib.rs"

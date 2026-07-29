@@ -1,0 +1,12 @@
+typedef VoidFunction = void Function();
+typedef IntFunction = int Function(int);
+typedef IntList = List<int>;
+
+int outer({required int Function(int) func}) {
+    return func(5);
+}
+
+int main() {
+    alias result = outer(func: lambda (int value) => value * 2);
+    return result;
+}

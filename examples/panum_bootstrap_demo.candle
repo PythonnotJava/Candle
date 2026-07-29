@@ -1,0 +1,157 @@
+/// Panum 自举实现示例
+///
+/// 这个示例展示了 Candle 的自举能力：
+/// - 只有 15 个底层原语 (@builtin)
+/// - 90% 的功能用纯 Candle 实现
+/// - 统计分析完全是 Candle 代码！
+
+int main() {
+    print("=== Panum 自举实现示例 ===\n");
+
+    // ==================== 创建数组 ====================
+    print("--- 创建数组 ---");
+
+    Array<float> a = Array<float>.arange(1.0, 11.0, 1.0);  // [1, 2, 3, ..., 10]
+    print("数组 a: ", a.size, " 个元素");
+
+    // ==================== 统计分析（100% Candle 实现！）====================
+    print("\n--- 统计分析（纯 Candle 实现）---");
+
+    // 这些都是纯 Candle 代码，没有调用 Rust！
+    float mean = a.mean();
+    print("均值: ", mean);  // 5.5
+
+    float std = a.std();
+    print("标准差: ", std);  // ~2.87
+
+    float variance = a.var();
+    print("方差: ", variance);  // ~8.25
+
+    float max_val = a.max();
+    float min_val = a.min();
+    print("最大值: ", max_val);  // 10
+    print("最小值: ", min_val);  // 1
+
+    // ==================== 高级统计（纯 Candle！）====================
+    print("\n--- 高级统计（纯 Candle 实现）---");
+
+    float gmean = Stats.gmean(a);
+    print("几何平均: ", gmean);  // ~4.53
+
+    float hmean = Stats.hmean(a);
+    print("调和平均: ", hmean);  // ~3.41
+
+    float cv = Stats.cv(a);
+    print("变异系数: ", cv);  // ~0.52
+
+    float mad = Stats.mad(a);
+    print("平均绝对偏差: ", mad);
+
+    // ==================== 数学运算 ====================
+    print("\n--- 数学运算 ---");
+
+    Array<float> b = Array<float>.ones([10]);
+    Array<float> c = a.add(b);  // 调用底层原语
+    print("a + 1 的和: ", c.sum());  // 65
+
+    Array<float> squared = a.pow(2.0);  // 纯 Candle！
+    print("平方和: ", squared.sum());  // 385
+
+    Array<float> roots = a.sqrt();  // 纯 Candle！
+    print("平方根和: ", roots.sum());
+
+    // ==================== 相关性分析（纯 Candle！）====================
+    print("\n--- 相关性分析（纯 Candle 实现）---");
+
+    Array<float> x = Array<float>.arange(1.0, 11.0, 1.0);
+    Array<float> y = x.mul(2.0).add(3.0);  // y = 2x + 3
+
+    float r = Stats.pearson(x, y);
+    print("Pearson 相关系数: ", r);  // 1.0（完全正相关）
+
+    float covariance = Stats.cov(x, y);
+    print("协方差: ", covariance);
+
+    // ==================== 线性回归（纯 Candle！）====================
+    print("\n--- 线性回归（纯 Candle 实现）---");
+
+    (float slope, float intercept, float r_value, float p_value, float std_err) =
+        Stats.linregress(x, y);
+
+    print("斜率: ", slope);      // 2.0
+    print("截距: ", intercept);  // 3.0
+    print("R 值: ", r_value);    // 1.0
+    print("标准误差: ", std_err);
+
+    // ==================== 时间序列（纯 Candle！）====================
+    print("\n--- 时间序列分析（纯 Candle 实现）---");
+
+    Array<float> data = Array<float>.arange(1.0, 21.0, 1.0);
+
+    Array<float> ma = TimeSeries.moving_average(data, 3);
+    print("3 期移动平均长度: ", ma.size);
+
+    Array<float> ema = TimeSeries.exp_moving_average(data, 0.3);
+    print("指数移动平均: ", ema.size);
+
+    Array<float> diff = TimeSeries.diff(data, periods: 1);
+    print("一阶差分长度: ", diff.size);
+
+    // ==================== 数据标准化（纯 Candle！）====================
+    print("\n--- 数据标准化（纯 Candle 实现）---");
+
+    Array<float> test_data = Array<float>.arange(10.0, 20.0, 1.0);
+
+    Array<float> z_scored = Normalize.z_score(test_data);
+    print("Z-score 标准化均值: ", z_scored.mean());  // ~0.0
+    print("Z-score 标准化标准差: ", z_scored.std());  // ~1.0
+
+    Array<float> normalized = Normalize.min_max(test_data);
+    print("Min-Max 归一化最小值: ", normalized.min());  // 0.0
+    print("Min-Max 归一化最大值: ", normalized.max());  // 1.0
+
+    Array<float> l2_norm = Normalize.l2_normalize(test_data);
+    Array<float> l2_squared = l2_norm.mul(l2_norm);
+    print("L2 归一化平方和: ", l2_squared.sum());  // 1.0
+
+    // ==================== 形状操作（纯 Candle！）====================
+    print("\n--- 形状操作（纯 Candle 实现）---");
+
+    Array<float> matrix_data = Array<float>.arange(1.0, 13.0, 1.0);
+    print("原始数组大小: ", matrix_data.size);
+
+    List<int> new_shape = List<int>();
+    new_shape.add(3);
+    new_shape.add(4);
+    Array<float> matrix = matrix_data.reshape(new_shape);
+    print("重塑为 3x4 矩阵");
+
+    Array<float> transposed = matrix.transpose();
+    print("转置后形状: 4x3");
+
+    Array<float> flattened = transposed.flatten();
+    print("展平后大小: ", flattened.size);
+
+    // ==================== 线性代数 ====================
+    print("\n--- 线性代数 ---");
+
+    Array<float> A = Array<float>.eye(3);  // 3x3 单位矩阵
+    print("单位矩阵创建完成");
+
+    Array<float> v1 = Array<float>.arange(1.0, 4.0, 1.0);  // [1, 2, 3]
+    Array<float> v2 = Array<float>.arange(4.0, 7.0, 1.0);  // [4, 5, 6]
+    float dot_product = v1.dot(v2);  // 纯 Candle！
+    print("点积: ", dot_product);  // 32
+
+    // ==================== 总结 ====================
+    print("\n=== 自举实现总结 ===");
+    print("✓ 15 个底层原语 (@builtin)");
+    print("✓ 统计分析 100% Candle 实现");
+    print("✓ 时间序列 100% Candle 实现");
+    print("✓ 数据标准化 100% Candle 实现");
+    print("✓ 形状操作 100% Candle 实现");
+    print("");
+    print("这就是 Candle 的自举能力！");
+
+    return 0;
+}

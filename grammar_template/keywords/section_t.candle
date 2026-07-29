@@ -1,0 +1,1 @@
+/// section配合parallel声明一个可并行的块，见parallel_t.candle

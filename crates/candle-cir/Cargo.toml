@@ -1,0 +1,22 @@
+[package]
+name = "candle-cir"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+candle-ast.workspace = true
+candle-source.workspace = true
+
+[dev-dependencies]
+candle-source.workspace = true
+candle-lexer.workspace = true
+candle-parser.workspace = true
+candle-semantic.workspace = true
+candle-generics.workspace = true
+candle-lambda.workspace = true
+candle-bind.workspace = true
+
+[lib]
+path = "src/lib.rs"

@@ -1,0 +1,44 @@
+[workspace]
+members = [
+    "crates/candle-source",
+    "crates/candle-diagnostics",
+    "crates/candle-lexer",
+    "crates/candle-ast",
+    "crates/candle-parser",
+    "crates/candle-modules",
+    "crates/candle-semantic",
+    "crates/candle-generics",
+    "crates/candle-types",
+    "crates/candle-bind",
+    "crates/candle-lambda",
+    "crates/candle-interpreter",
+    "crates/candle-cir",
+    "crates/candle-codegen-llvm",
+    "crates/candle-runtime",
+    "crates/candle-toolchain",
+    "crates/candle-cli",
+]
+resolver = "2"
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+license = "MIT"
+rust-version = "1.85"
+
+[workspace.dependencies]
+candle-source = { path = "crates/candle-source" }
+candle-diagnostics = { path = "crates/candle-diagnostics" }
+candle-lexer = { path = "crates/candle-lexer" }
+candle-ast = { path = "crates/candle-ast" }
+candle-parser = { path = "crates/candle-parser" }
+candle-modules = { path = "crates/candle-modules" }
+candle-semantic = { path = "crates/candle-semantic" }
+candle-generics = { path = "crates/candle-generics" }
+candle-types = { path = "crates/candle-types" }
+candle-bind = { path = "crates/candle-bind" }
+candle-lambda = { path = "crates/candle-lambda" }
+candle-interpreter = { path = "crates/candle-interpreter" }
+candle-cir = { path = "crates/candle-cir" }
+candle-codegen-llvm = { path = "crates/candle-codegen-llvm" }
+candle-toolchain = { path = "crates/candle-toolchain" }

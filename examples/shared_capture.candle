@@ -1,0 +1,18 @@
+int main() {
+    int value = 0;
+
+    int increment() {
+        value += 1;
+        return value;
+    }
+
+    int read() {
+        return value;
+    }
+
+    print(increment());
+    print(read());
+    print(increment());
+    print(value);
+    return 0;
+}

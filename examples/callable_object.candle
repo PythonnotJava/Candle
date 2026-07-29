@@ -1,0 +1,29 @@
+class Adder {
+    final int amount;
+
+    Adder(this.amount);
+
+    int call(int value) => value + this.amount;
+}
+
+class DoubleAdder inherit Adder {
+    DoubleAdder(int amount) : super(amount);
+
+    @override
+    int call(int value) => value + this.amount + this.amount;
+}
+
+int invoke(Adder operation, int value) {
+    return operation(value);
+}
+
+int main() {
+    Adder addFive = Adder(5);
+    print(addFive(10));
+    print(addFive.call(10));
+
+    Adder addTwice = DoubleAdder(3);
+    print(addTwice(10));
+    print(invoke(addTwice, 20));
+    return 0;
+}

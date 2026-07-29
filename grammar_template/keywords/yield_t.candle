@@ -1,0 +1,4 @@
+/// yield 只能用于 sync* 或 async* 生成器。
+/// yield 将一个元素交给消费者，并暂停生成器；
+/// 消费者请求下一个元素时，生成器从 yield 之后恢复。
+/// 见sync_t.candle和await_t.candle

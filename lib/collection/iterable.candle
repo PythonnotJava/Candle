@@ -1,0 +1,7 @@
+/// 表示能够按顺序提供 `T` 元素的对象。
+///
+/// `T` 是迭代过程中产生的元素类型。
+ellipsis class Iterable<T> {
+    /// 返回一个从头开始遍历当前对象的迭代器。
+    Iterator<T> iterator();
+}

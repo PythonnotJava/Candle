@@ -1,0 +1,14 @@
+int main() {
+    String text = "烛光🕯";
+    Iterator<char> iterator = text.iterator();
+
+    when (iterator.moveNext()) {
+        print(iterator.current);
+    }
+
+    print(text.startsWith("烛"));
+    print(text.endsWith("🕯"));
+    print(text.contains("光"));
+    print(text.length);
+    return 0;
+}

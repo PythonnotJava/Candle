@@ -1,0 +1,26 @@
+/// const修饰一个不可变的对象
+
+import std.random;
+import std.random export Random;
+
+class ColorTuple {
+    final int r;
+    final int g;
+    final int b;
+}
+
+int getRandomNumber() {
+    return std.random.Random().randint(0, 100) + Random().randint(101, 200);
+}
+
+
+int main() {
+    const pi = 3.14;
+    const white = ColorTuple(0, 0, 0);
+    const aNumber = getRandomNumber();
+    const getSquare = lambda (int x) => x * x;
+    const getCube = lambda (int x) {
+        return x * x * x;
+    };
+    return 0;
+}

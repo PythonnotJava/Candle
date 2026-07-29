@@ -1,0 +1,56 @@
+/// in 用于 for 和 await for 遍历，表示“从可迭代对象中依次取得元素”。
+///
+/// 同步遍历语法：
+///     for (元素类型 变量名 in Iterable对象) { ... }
+///
+/// 异步遍历语法：
+///     await for (元素类型 变量名 in Stream对象) { ... }
+///
+/// in 当前只用于遍历语法，不作为集合成员判断运算符。
+
+/// 返回一个同步惰性序列。
+Iterable<int> getValues(int count) sync* {
+    for (int i = 0; i < count; i++) {
+        yield i;
+    }
+}
+
+/// 使用 for-in 遍历 Iterable<int>。
+void printValues(Iterable<int> values) {
+    for (int value in values) {
+        print(value);
+    }
+}
+
+/// 返回一个异步流。
+Stream<int> getValuesAsync(int count) async* {
+    for (int i = 0; i < count; i++) {
+        await Future.delayed(
+            Duration(milliseconds: 100)
+        );
+        yield i;
+    }
+}
+
+/// await for 只能用于 async 函数或 async* 生成器。
+/// 每次循环只请求一个元素；循环体完成后才请求下一个元素，
+/// 因而能够为异步流提供背压。
+Future<void> printValuesAsync(Stream<int> values) async {
+    await for (int value in values) {
+        print(value);
+    }
+}
+
+Future<int> main() async {
+    /// 同步遍历 Iterable<int>。
+    for (int value in getValues(5)) {
+        print(f"sync: {value}");
+    }
+
+    /// 异步遍历 Stream<int>。
+    await for (int value in getValuesAsync(5)) {
+        print(f"async: {value}");
+    }
+
+    return 0;
+}

@@ -1,0 +1,49 @@
+/// 表示有序、可变且允许重复元素的集合。
+///
+/// `T` 是列表中的元素类型。
+final class List<T> inherit Object implement Collection<T> {
+    /// 创建一个空列表。
+    List();
+
+    /// 返回列表中的元素数量。
+    int length;
+
+    /// 返回列表是否不包含任何元素。
+    bool isEmpty;
+
+    /// 返回索引 [index] 处的元素。
+    ///
+    /// 索引从零开始；索引越界时抛出范围异常。
+    @operator
+    T __get__(int index) {
+        ellipsis;
+    }
+
+    /// 将索引 [index] 处的元素替换为 [value]。
+    ///
+    /// 索引从零开始；索引越界时抛出范围异常。
+    @operator
+    void __set__(int index, T value) {
+        ellipsis;
+    }
+
+    /// 将 [value] 添加到列表末尾。
+    void add(T value) {
+        ellipsis;
+    }
+
+    /// 删除首个与 [value] 相等的元素，并返回是否找到该元素。
+    bool remove(T value) {
+        ellipsis;
+    }
+
+    /// 返回列表中是否包含与 [value] 相等的元素。
+    bool contains(T value) {
+        ellipsis;
+    }
+
+    /// 返回按索引升序遍历列表当前元素的迭代器。
+    Iterator<T> iterator() {
+        ellipsis;
+    }
+}

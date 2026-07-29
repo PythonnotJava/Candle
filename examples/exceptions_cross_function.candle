@@ -1,0 +1,15 @@
+void fail() {
+    throw "failure";
+}
+
+int main() {
+    try {
+        fail();
+    } catch (error) {
+        print(error);
+    } final {
+        print("cleanup");
+    }
+
+    return 0;
+}

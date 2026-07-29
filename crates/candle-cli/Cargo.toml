@@ -1,0 +1,27 @@
+[package]
+name = "candle-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+candle-source.workspace = true
+candle-diagnostics.workspace = true
+candle-lexer.workspace = true
+candle-ast.workspace = true
+candle-parser.workspace = true
+candle-modules.workspace = true
+candle-semantic.workspace = true
+candle-interpreter.workspace = true
+candle-cir.workspace = true
+candle-codegen-llvm.workspace = true
+candle-toolchain.workspace = true
+candle-generics.workspace = true
+candle-types.workspace = true
+candle-bind.workspace = true
+candle-lambda.workspace = true
+
+[[bin]]
+name = "candlec"
+path = "src/main.rs"

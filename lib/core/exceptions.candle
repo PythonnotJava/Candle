@@ -1,0 +1,65 @@
+/// 所有可捕获异常对象的根类。
+class Exception inherit Object {
+    /// 描述异常原因的消息文本。
+    final String message;
+
+    /// 创建携带指定 [message] 的异常对象。
+    Exception(this.message);
+
+    @override
+    String toString() => message;
+}
+
+/// 表示程序状态或运行环境中的错误。
+class Error inherit Exception {
+    /// 创建携带指定 [message] 的错误对象。
+    Error(String message) : super(message);
+}
+
+/// 当函数接收到无效参数时抛出。
+class ArgumentError inherit Error {
+    /// 创建携带指定 [message] 的参数错误对象。
+    ArgumentError(String message) : super(message);
+}
+
+/// 当值超出有效范围时抛出。
+class RangeError inherit Error {
+    /// 创建携带指定 [message] 的范围错误对象。
+    RangeError(String message) : super(message);
+}
+
+/// 当对象状态不允许操作时抛出。
+class StateError inherit Error {
+    /// 创建携带指定 [message] 的状态错误对象。
+    StateError(String message) : super(message);
+}
+
+/// 当类型断言失败时抛出。
+class TypeAssertionError inherit Error {
+    /// 创建携带指定 [message] 的类型断言错误对象。
+    TypeAssertionError(String message) : super(message);
+}
+
+/// 当对空值使用非空断言运算符时抛出。
+class NullAssertionError inherit Error {
+    /// 创建携带指定 [message] 的空值断言错误对象。
+    NullAssertionError(String message) : super(message);
+}
+
+/// 当调用尚未实现的功能时抛出。
+class UnimplementedError inherit Error {
+    /// 创建携带指定 [message] 的未实现错误对象。
+    UnimplementedError(String message) : super(message);
+}
+
+/// 当映射中不存在所请求的键时抛出。
+class KeyError inherit Error {
+    /// 创建携带指定 [message] 的键错误对象。
+    KeyError(String message) : super(message);
+}
+
+/// 当迭代期间集合被修改时抛出。
+class ConcurrentModificationError inherit Error {
+    /// 创建携带指定 [message] 的并发修改错误对象。
+    ConcurrentModificationError(String message) : super(message);
+}

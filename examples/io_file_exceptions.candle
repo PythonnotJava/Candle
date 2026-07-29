@@ -1,0 +1,18 @@
+int main() {
+    String path = "build/e2e/file_exists_error.txt";
+    File first = File(path, mode: FileMode.WriteOnly);
+    first.close();
+
+    try {
+        File duplicate = File(path, mode: FileMode.CreateNew);
+        duplicate.close();
+        print("missing-error");
+    } catch (FileExistsError error) {
+        print("exists-error");
+    }
+
+    File cleanup = File(path);
+    cleanup.close();
+    cleanup.delete();
+    return 0;
+}

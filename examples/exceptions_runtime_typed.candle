@@ -1,0 +1,42 @@
+int divide(int left, int right) {
+    return left / right;
+}
+
+int main() {
+    try {
+        String? value = null;
+        print(value!);
+    } catch (NullAssertionError error) {
+        print(error);
+    }
+
+    try {
+        List<int> values = [1];
+        print(values[5]);
+    } catch (RangeError error) {
+        print(error);
+    }
+
+    try {
+        Map<int, String> values = Map<int, String>();
+        print(values[5]);
+    } catch (KeyError error) {
+        print(error);
+    }
+
+    try {
+        Object value = "text";
+        int number = value assert int;
+        print(number);
+    } catch (TypeAssertionError error) {
+        print(error);
+    }
+
+    try {
+        print(divide(1, 0));
+    } catch (IntegerDivisionByZeroError error) {
+        print(error);
+    }
+
+    return 0;
+}

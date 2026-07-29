@@ -1,0 +1,21 @@
+ellipsis class Shape {
+    double area();
+}
+
+ellipsis int nativeValue(int input);
+
+int todo() {
+    ellipsis;
+    return 0;
+}
+
+int main() {
+    try {
+        throw "failure";
+    } catch (error) {
+        print(error);
+    } final {
+        print("cleanup");
+    }
+    return todo();
+}

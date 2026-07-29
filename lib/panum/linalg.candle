@@ -1,0 +1,291 @@
+/// Panum 线性代数模块
+///
+/// 提供高性能矩阵和向量运算，底层使用 BLAS/LAPACK。
+
+/// 线性代数工具类
+final class LinAlg inherit Object {
+    // ==================== 矩阵乘法 ====================
+
+    /// 矩阵乘法（优化的 BLAS）
+    ///
+    /// C = A @ B
+    @parallel
+    static Array<float> matmul(Array<float> A, Array<float> B) {
+        ellipsis;
+    }
+
+    /// 向量点积
+    @parallel
+    static float dot(Array<float> a, Array<float> b) {
+        ellipsis;
+    }
+
+    /// 向量外积
+    @parallel
+    static Array<float> outer(Array<float> a, Array<float> b) {
+        ellipsis;
+    }
+
+    /// 向量内积
+    @parallel
+    static float inner(Array<float> a, Array<float> b) {
+        ellipsis;
+    }
+
+    /// 张量缩并
+    @parallel
+    static Array<float> tensordot(Array<float> a, Array<float> b, List<int> axes) {
+        ellipsis;
+    }
+
+    /// Einstein 求和约定
+    @parallel
+    static Array<float> einsum(String subscripts, List<Array<float>> operands) {
+        ellipsis;
+    }
+
+    // ==================== 矩阵分解 ====================
+
+    /// Cholesky 分解
+    ///
+    /// 将正定矩阵分解为 A = L @ L.T
+    @parallel
+    static Array<float> cholesky(Array<float> A) {
+        ellipsis;
+    }
+
+    /// QR 分解
+    ///
+    /// 将矩阵分解为 A = Q @ R
+    ///
+    /// # 返回
+    /// - Q: 正交矩阵
+    /// - R: 上三角矩阵
+    @parallel
+    static (Array<float>, Array<float>) qr(Array<float> A) {
+        ellipsis;
+    }
+
+    /// LU 分解
+    ///
+    /// 将矩阵分解为 A = P @ L @ U
+    ///
+    /// # 返回
+    /// - P: 置换矩阵
+    /// - L: 下三角矩阵
+    /// - U: 上三角矩阵
+    @parallel
+    static (Array<float>, Array<float>, Array<float>) lu(Array<float> A) {
+        ellipsis;
+    }
+
+    /// 奇异值分解（SVD）
+    ///
+    /// 将矩阵分解为 A = U @ Sigma @ V.T
+    ///
+    /// # 返回
+    /// - U: 左奇异向量
+    /// - Sigma: 奇异值（对角矩阵）
+    /// - V: 右奇异向量
+    @parallel
+    static (Array<float>, Array<float>, Array<float>) svd(
+        Array<float> A,
+        {bool full_matrices = true}
+    ) {
+        ellipsis;
+    }
+
+    /// 特征值分解
+    ///
+    /// # 返回
+    /// - eigenvalues: 特征值数组
+    /// - eigenvectors: 特征向量矩阵（列向量）
+    @parallel
+    static (Array<float>, Array<float>) eig(Array<float> A) {
+        ellipsis;
+    }
+
+    /// 对称矩阵特征值分解
+    @parallel
+    static (Array<float>, Array<float>) eigh(Array<float> A) {
+        ellipsis;
+    }
+
+    // ==================== 矩阵求解 ====================
+
+    /// 求解线性方程组 Ax = b
+    ///
+    /// 使用 LU 分解求解。
+    @parallel
+    static Array<float> solve(Array<float> A, Array<float> b) {
+        ellipsis;
+    }
+
+    /// 求解三角形方程组
+    @parallel
+    static Array<float> solve_triangular(
+        Array<float> A,
+        Array<float> b,
+        {bool lower = true}
+    ) {
+        ellipsis;
+    }
+
+    /// 最小二乘法求解 Ax ≈ b
+    ///
+    /// 求 ||Ax - b||^2 的最小值
+    @parallel
+    static Array<float> lstsq(Array<float> A, Array<float> b) {
+        ellipsis;
+    }
+
+    // ==================== 矩阵性质 ====================
+
+    /// 矩阵的迹（对角线元素之和）
+    static float trace(Array<float> A) {
+        ellipsis;
+    }
+
+    /// 行列式
+    @parallel
+    static float det(Array<float> A) {
+        ellipsis;
+    }
+
+    /// 矩阵的秩
+    @parallel
+    static int rank(Array<float> A, {float tol = 1e-10}) {
+        ellipsis;
+    }
+
+    /// 条件数
+    @parallel
+    static float cond(Array<float> A, {String ord = "2"}) {
+        ellipsis;
+    }
+
+    /// 矩阵的 Frobenius 范数
+    static float norm_fro(Array<float> A) {
+        ellipsis;
+    }
+
+    /// 矩阵/向量范数
+    ///
+    /// # 参数
+    /// - `ord` - 范数类型：
+    ///   - "fro": Frobenius 范数
+    ///   - "1": 1-范数（列和最大值）
+    ///   - "2": 2-范数（最大奇异值）
+    ///   - "inf": 无穷范数（行和最大值）
+    @parallel
+    static float norm(Array<float> A, {String ord = "2"}) {
+        ellipsis;
+    }
+
+    // ==================== 矩阵变换 ====================
+
+    /// 矩阵求逆
+    @parallel
+    static Array<float> inv(Array<float> A) {
+        ellipsis;
+    }
+
+    /// Moore-Penrose 伪逆
+    @parallel
+    static Array<float> pinv(Array<float> A, {float rcond = 1e-15}) {
+        ellipsis;
+    }
+
+    /// 矩阵幂运算 A^n
+    @parallel
+    static Array<float> matrix_power(Array<float> A, int n) {
+        ellipsis;
+    }
+
+    /// 矩阵指数 exp(A)
+    @parallel
+    static Array<float> expm(Array<float> A) {
+        ellipsis;
+    }
+
+    /// 矩阵对数 log(A)
+    @parallel
+    static Array<float> logm(Array<float> A) {
+        ellipsis;
+    }
+
+    // ==================== 向量运算 ====================
+
+    /// 向量的 L2 范数（欧几里得范数）
+    static float vector_norm(Array<float> v) {
+        ellipsis;
+    }
+
+    /// 向量归一化
+    static Array<float> normalize(Array<float> v) {
+        ellipsis;
+    }
+
+    /// 叉积（3D 向量）
+    static Array<float> cross(Array<float> a, Array<float> b) {
+        ellipsis;
+    }
+
+    // ==================== 特殊矩阵 ====================
+
+    /// 创建对角矩阵
+    static Array<float> diag(Array<float> v, {int k = 0}) {
+        ellipsis;
+    }
+
+    /// 提取对角线
+    static Array<float> diagonal(Array<float> A, {int offset = 0}) {
+        ellipsis;
+    }
+
+    /// 创建三对角矩阵
+    static Array<float> tri_diag(
+        Array<float> lower,
+        Array<float> diag,
+        Array<float> upper
+    ) {
+        ellipsis;
+    }
+
+    /// 创建 Toeplitz 矩阵
+    static Array<float> toeplitz(Array<float> c, {Array<float> r = null}) {
+        ellipsis;
+    }
+
+    /// 创建 Hankel 矩阵
+    static Array<float> hankel(Array<float> c, {Array<float> r = null}) {
+        ellipsis;
+    }
+
+    /// 创建 Vandermonde 矩阵
+    static Array<float> vandermonde(Array<float> x, {int n = -1}) {
+        ellipsis;
+    }
+
+    // ==================== 矩阵判定 ====================
+
+    /// 判断是否为对称矩阵
+    static bool is_symmetric(Array<float> A, {float tol = 1e-10}) {
+        ellipsis;
+    }
+
+    /// 判断是否为正定矩阵
+    static bool is_positive_definite(Array<float> A) {
+        ellipsis;
+    }
+
+    /// 判断是否为奇异矩阵
+    static bool is_singular(Array<float> A, {float tol = 1e-10}) {
+        ellipsis;
+    }
+
+    /// 判断是否为正交矩阵
+    static bool is_orthogonal(Array<float> A, {float tol = 1e-10}) {
+        ellipsis;
+    }
+}

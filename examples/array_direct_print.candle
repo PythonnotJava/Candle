@@ -1,0 +1,34 @@
+/// Direct print test
+
+class ArrayFloat inherit Object {
+    @builtin
+    static ArrayFloat _allocate(List<int> shape, int dtype);
+
+    @builtin
+    double _get_flat(int index);
+
+    @builtin
+    void _set_flat(int index, double value);
+}
+
+int main() {
+    print("=== Direct Print Test ===\n");
+
+    List<int> shape = List<int>();
+    shape.add(2);
+
+    ArrayFloat arr = ArrayFloat._allocate(shape, 2);
+
+    arr._set_flat(0, 42.5);
+    arr._set_flat(1, 99.9);
+
+    print("Direct print arr._get_flat(0): ");
+    print(arr._get_flat(0));
+    print("\n");
+
+    print("Direct print arr._get_flat(1): ");
+    print(arr._get_flat(1));
+    print("\n");
+
+    return 0;
+}

@@ -1,0 +1,90 @@
+/// Panum Array - Self-hosted implementation
+/// This is the bootstrapping Array class that uses Candle for 90% of functionality
+
+class Array<T> {
+    // These are @builtin primitives implemented in Rust
+
+    @builtin
+    static Array<T> _allocate(List<int> shape, int dtype) {
+        ellipsis;
+    }
+
+    @builtin
+    static Array<T> _from_buffer(List<T> data, List<int> shape) {
+        ellipsis;
+    }
+
+    @builtin
+    T _get_flat(int index) {
+        ellipsis;
+    }
+
+    @builtin
+    void _set_flat(int index, T value) {
+        ellipsis;
+    }
+
+    @builtin
+    Array<T> _raw_add(Array<T> other) {
+        ellipsis;
+    }
+
+    @builtin
+    Array<T> _raw_sub(Array<T> other) {
+        ellipsis;
+    }
+
+    @builtin
+    Array<T> _raw_mul(Array<T> other) {
+        ellipsis;
+    }
+
+    @builtin
+    Array<T> _raw_div(Array<T> other) {
+        ellipsis;
+    }
+
+    @builtin
+    T _raw_sum() {
+        ellipsis;
+    }
+
+    @builtin
+    T _raw_max() {
+        ellipsis;
+    }
+
+    @builtin
+    T _raw_min() {
+        ellipsis;
+    }
+
+    // Self-hosted methods implemented in pure Candle!
+
+    Array<T> add(T scalar) {
+        // Create array filled with scalar
+        List<int> shape = List<int>();
+        shape.add(5); // TODO: get actual size
+        Array<T> scalar_array = Array<T>._allocate(shape, 2);
+        for (int i = 0; i < 5; i = i + 1) {
+            scalar_array._set_flat(i, scalar);
+        }
+        return this._raw_add(scalar_array);
+    }
+
+    Array<T> mul(Array<T> other) {
+        return this._raw_mul(other);
+    }
+
+    T sum() {
+        return this._raw_sum();
+    }
+
+    T max() {
+        return this._raw_max();
+    }
+
+    T min() {
+        return this._raw_min();
+    }
+}

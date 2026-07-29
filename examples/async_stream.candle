@@ -1,0 +1,22 @@
+Future<int> twenty() async {
+    return 20;
+}
+
+Stream<int> values() async* {
+    try {
+        int first = await twenty();
+        yield first;
+        yield 99;
+    } final {
+        print("cleanup");
+    }
+}
+
+Future<int> main() async {
+    int sum = 0;
+    await for (int value in values()) {
+        sum += value;
+        break;
+    }
+    return sum + 22;
+}

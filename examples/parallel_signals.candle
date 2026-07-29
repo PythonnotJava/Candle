@@ -1,0 +1,21 @@
+int main() {
+    parallel {
+        delay(ready) section {
+            print("consumer");
+        }
+
+        section {
+            print("producer");
+            signal(ready) {
+                print("published");
+            }
+        }
+
+        delay(ready) section {
+            print("observer");
+        }
+    }
+
+    print("done");
+    return 0;
+}

@@ -1,0 +1,20 @@
+typedef Number = int;
+typedef IntList = List<Number>;
+typedef Text = String;
+
+Number sum(IntList values) {
+    Number result = 0;
+    Iterator<Number> iterator = values.iterator();
+    when (iterator.moveNext()) {
+        result += iterator.current;
+    }
+    return result;
+}
+
+int main() {
+    IntList values = [10, 20, 12];
+    Text message = "typedef works";
+    print(message);
+    print(sum(values));
+    return 0;
+}

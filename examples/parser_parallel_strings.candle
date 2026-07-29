@@ -1,0 +1,25 @@
+int identity(int value) { return value; }
+
+int main() {
+    String raw = r"raw\ntext";
+    String formatted = f"value: {identity(42)}";
+
+    parallel for (int i = 0; i < 3; i++) {
+        print(i);
+    }
+
+    parallel {
+        section {
+            signal(ready) {
+                print(raw);
+            }
+        }
+        delay(ready) section {
+            print(formatted);
+        }
+        {
+            print("implicit section");
+        }
+    }
+    return 0;
+}

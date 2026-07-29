@@ -1,0 +1,10 @@
+int main() {
+    int offset = 2;
+
+    int addOffset(int value) {
+        return value + offset;
+    }
+
+    print(addOffset(40));
+    return 0;
+}

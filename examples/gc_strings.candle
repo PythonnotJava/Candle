@@ -1,0 +1,12 @@
+String greeting(String name) {
+    String prefix = "Hello, ";
+    return prefix + name + "!";
+}
+
+int main() {
+    String name = "Candle";
+    String message = greeting(name);
+    print(message);
+    print("烛" + "光");
+    return 0;
+}

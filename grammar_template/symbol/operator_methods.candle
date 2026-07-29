@@ -1,0 +1,83 @@
+/// 内置运算符重载方法大全。
+///
+/// 运算符方法必须声明为实例方法并使用 `@operator` 标注。
+/// 方法名及签名由语言协议规定；直接调用这些方法不等同于运算符表达式。
+class OperatorMethods {
+    /// 返回当前对象与 [other] 相加的结果，对应 `this + other`。
+    @operator
+    OperatorMethods __add__(OperatorMethods other) {
+        ellipsis;
+    }
+
+    /// 返回当前对象减去 [other] 的结果，对应 `this - other`。
+    @operator
+    OperatorMethods __sub__(OperatorMethods other) {
+        ellipsis;
+    }
+
+    /// 返回当前对象与 [other] 相乘的结果，对应 `this * other`。
+    @operator
+    OperatorMethods __mul__(OperatorMethods other) {
+        ellipsis;
+    }
+
+    /// 返回当前对象除以 [other] 的结果，对应 `this / other`。
+    @operator
+    OperatorMethods __div__(OperatorMethods other) {
+        ellipsis;
+    }
+
+    /// 返回当前对象除以 [other] 的余数，对应 `this % other`。
+    @operator
+    OperatorMethods __mod__(OperatorMethods other) {
+        ellipsis;
+    }
+
+    /// 返回当前对象是否等于 [other]，对应 `this == other`。
+    @operator
+    bool __eq__(OperatorMethods other) {
+        ellipsis;
+    }
+
+    /// 返回当前对象是否不等于 [other]，对应 `this != other`。
+    @operator
+    bool __ne__(OperatorMethods other) {
+        ellipsis;
+    }
+
+    /// 返回当前对象是否小于 [other]，对应 `this < other`。
+    @operator
+    bool __lt__(OperatorMethods other) {
+        ellipsis;
+    }
+
+    /// 返回当前对象是否小于或等于 [other]，对应 `this <= other`。
+    @operator
+    bool __le__(OperatorMethods other) {
+        ellipsis;
+    }
+
+    /// 返回当前对象是否大于 [other]，对应 `this > other`。
+    @operator
+    bool __gt__(OperatorMethods other) {
+        ellipsis;
+    }
+
+    /// 返回当前对象是否大于或等于 [other]，对应 `this >= other`。
+    @operator
+    bool __ge__(OperatorMethods other) {
+        ellipsis;
+    }
+
+    /// 返回索引或键 [index] 对应的值，对应 `this[index]`。
+    @operator
+    OperatorMethods __get__(int index) {
+        ellipsis;
+    }
+
+    /// 将索引或键 [index] 对应的值替换为 [value]，对应 `this[index] = value`。
+    @operator
+    void __set__(int index, OperatorMethods value) {
+        ellipsis;
+    }
+}

@@ -1,0 +1,17 @@
+/// sync*声明函数是同步迭代器
+
+Iterable<int> getValues() sync* {
+    for (int i = 0;i < 6;i++) {
+        yield i;
+    }
+}
+
+
+int main() {
+    final a = lambda (int x) sync* {
+        for (int i = 0;i < x;i++) {
+            yield i;
+        }
+    };  // a的类型是Iterable<int> Function(int)
+    return 0;
+}

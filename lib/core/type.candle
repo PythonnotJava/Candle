@@ -1,0 +1,13 @@
+/// 表示一个由 Candle Runtime 管理的运行时类型。
+///
+/// Type 自身也是 Object。相同运行时类型可以产生不同 Type 对象，但它们的 [id] 相同。
+final class Type inherit Object {
+    /// 返回当前编译产物中标识该类型的稳定编号。
+    final int id;
+
+    /// 返回该类型的 UTF-8 名称。
+    final String name;
+
+    /// 返回直接父类型；Object 没有父类型，因此返回 null。
+    final Type? parent;
+}

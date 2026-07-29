@@ -1,0 +1,12 @@
+/// 表示顺序读取 `T` 元素的游标。
+///
+/// `T` 是迭代器产生的元素类型。
+ellipsis class Iterator<T> {
+    /// 返回迭代器当前指向的元素。
+    ///
+    /// 在首次成功调用 [moveNext] 前或 [moveNext] 返回 false 后访问时抛出状态异常。
+    T current;
+
+    /// 将游标移动到下一个元素，并返回移动后是否存在当前元素。
+    bool moveNext();
+}

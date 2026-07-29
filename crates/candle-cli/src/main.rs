@@ -1,0 +1,428 @@
+mod ast_dump;
+mod cir_dump;
+mod semantic_dump;
+
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+    process::ExitCode,
+};
+
+use candle_bind::bind_calls;
+use candle_cir::{format_module, lower};
+use candle_codegen_llvm::emit_llvm;
+use candle_diagnostics::Severity;
+use candle_generics::monomorphize;
+use candle_interpreter::execute_with_stack;
+use candle_lambda::lift_lambdas;
+use candle_lexer::lex;
+use candle_modules::load as load_modules;
+use candle_parser::parse;
+use candle_semantic::check;
+use candle_source::{FileId, SourceFile};
+use candle_toolchain::{BuildProfile, NativeToolchain};
+use candle_types::expand_aliases;
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(code) => ExitCode::from(code.clamp(0, 255) as u8),
+        Err(message) => {
+            eprintln!("candlec: {message}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run() -> Result<i32, String> {
+    let mut args = env::args().skip(1);
+    let Some(command) = args.next() else {
+        print_help();
+        return Ok(0);
+    };
+
+    match command.as_str() {
+        "build" => build_command(args.collect()),
+        "run" => run_command(args.collect()),
+        "check" => {
+            let path = one_input(args, "candlec check <file.candle>")?;
+            let (_, _, unit) = frontend(&path)?;
+            let _ = unit;
+            println!("checked {path} successfully");
+            Ok(0)
+        }
+        "emit" => emit_command(args.collect()),
+        // Development aliases retained while scripts migrate to `emit`.
+        "lex" | "parse" | "cir" | "llvm" => {
+            let path = one_input(args, &format!("candlec {command} <file.candle>"))?;
+            let kind = match command.as_str() {
+                "lex" => "tokens",
+                "parse" => "ast",
+                other => other,
+            };
+            emit(kind, &path)
+        }
+        "version" | "--version" | "-V" => version_command(args.collect()),
+        "help" | "--help" | "-h" => {
+            print_help();
+            Ok(0)
+        }
+        _ => Err(format!("unknown command `{command}`; run `candlec help`")),
+    }
+}
+
+fn build_command(args: Vec<String>) -> Result<i32, String> {
+    let options = parse_build_options(&args)?;
+    let output = build_native(&options.input, options.output.as_deref(), options.profile)?;
+    println!("built {}", output.display());
+    Ok(0)
+}
+
+fn run_command(args: Vec<String>) -> Result<i32, String> {
+    if args.is_empty() {
+        return Err("usage: candlec run <file.candle> [--backend native|interpreter]".into());
+    }
+    let input = args[0].clone();
+    let mut backend = "native";
+    let mut index = 1;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--backend" => {
+                index += 1;
+                backend = args.get(index).ok_or("expected backend name")?;
+            }
+            other => return Err(format!("unknown run option `{other}`")),
+        }
+        index += 1;
+    }
+    if backend == "interpreter" {
+        let (_, _, unit) = frontend(&input)?;
+        let result =
+            execute_with_stack(&unit).map_err(|error| format!("runtime error: {error}"))?;
+        print!("{}", result.output);
+        return Ok(result.exit_code as i32);
+    }
+    if backend != "native" {
+        return Err(format!("unknown backend `{backend}`"));
+    }
+    let executable = build_native(&input, None, BuildProfile::Debug)?;
+    let status = std::process::Command::new(&executable)
+        .status()
+        .map_err(|error| format!("failed to run `{}`: {error}", executable.display()))?;
+    Ok(status.code().unwrap_or(1))
+}
+
+fn emit_command(args: Vec<String>) -> Result<i32, String> {
+    if args.len() != 2 {
+        return Err(
+            "usage: candlec emit <tokens|token-dump|ast|ast-dump|semantic-dump|cir-stable-dump|cir|llvm> <file.candle>".into(),
+        );
+    }
+    emit(&args[0], &args[1])
+}
+
+fn emit(kind: &str, path: &str) -> Result<i32, String> {
+    let text =
+        fs::read_to_string(path).map_err(|error| format!("cannot read `{path}`: {error}"))?;
+    let source = SourceFile::new(FileId(0), path, text);
+    let lexed = lex(source.id(), source.text());
+    if kind == "tokens" {
+        for token in &lexed.tokens {
+            let text = source.slice(token.span).unwrap_or("");
+            println!(
+                "{:?}\t{:?}\t{}",
+                token.kind,
+                token.span,
+                text.escape_debug()
+            );
+        }
+    } else if kind == "token-dump" {
+        for token in &lexed.tokens {
+            println!(
+                "T|{}|{}|{}",
+                token.kind as u32, token.span.start, token.span.end
+            );
+        }
+        for diagnostic in &lexed.diagnostics {
+            println!(
+                "D|{}|{}|{}|{}",
+                diagnostic.code.unwrap_or(""),
+                diagnostic.primary.span.start,
+                diagnostic.primary.span.end,
+                if diagnostic.code == Some("L0001") {
+                    "unexpected character".to_owned()
+                } else {
+                    diagnostic.message.replace('\n', "\\n").replace('|', "\\|")
+                }
+            );
+        }
+    }
+    if kind != "token-dump" {
+        print_diagnostics(&source, &lexed.diagnostics);
+    }
+    if kind == "token-dump" {
+        return Ok(0);
+    }
+    if !lexed.diagnostics.is_empty() {
+        return Err(format!(
+            "lexing failed with {} error(s)",
+            lexed.diagnostics.len()
+        ));
+    }
+    if kind == "tokens" {
+        return Ok(0);
+    }
+
+    let parsed = parse(source.text(), &lexed.tokens);
+    print_diagnostics(&source, &parsed.diagnostics);
+    if !parsed.diagnostics.is_empty() {
+        return Err(format!(
+            "parsing failed with {} error(s)",
+            parsed.diagnostics.len()
+        ));
+    }
+    let unit = parsed.unit.expect("successful parsing produces AST");
+    if kind == "ast" {
+        println!("{unit:#?}");
+        return Ok(0);
+    }
+    if kind == "ast-dump" {
+        print!("{}", ast_dump::format(&unit, source.text())?);
+        return Ok(0);
+    }
+    if kind == "semantic-dump" {
+        let output = semantic_dump::format(&unit);
+        print!("{output}");
+        return Ok(if output.lines().any(|line| line.starts_with("D|")) {
+            1
+        } else {
+            0
+        });
+    }
+    if kind == "cir-stable-dump" {
+        let output = cir_dump::format(&unit);
+        print!("{output}");
+        return Ok(if output.lines().any(|line| line.starts_with("D|")) {
+            1
+        } else {
+            0
+        });
+    }
+    let unit = expand_aliases(&unit)
+        .map_err(|error| format!("type alias expansion failed: {}", error.message))?;
+    let unit = monomorphize(&unit)
+        .map_err(|error| format!("generic monomorphization failed: {}", error.message))?;
+    let unit =
+        lift_lambdas(&unit).map_err(|error| format!("Lambda lifting failed: {}", error.message))?;
+    let unit = monomorphize(&unit).map_err(|error| {
+        format!(
+            "post-Lambda generic monomorphization failed: {}",
+            error.message
+        )
+    })?;
+    let unit =
+        bind_calls(&unit).map_err(|error| format!("call binding failed: {}", error.message))?;
+    let semantic = check(&unit);
+    print_diagnostics(&source, &semantic.diagnostics);
+    if semantic
+        .diagnostics
+        .iter()
+        .any(|diagnostic| diagnostic.severity == Severity::Error)
+    {
+        return Err(format!("semantic checking failed with error diagnostics"));
+    }
+    let module = lower(&unit).map_err(|error| format!("CIR lowering failed: {}", error.message))?;
+    match kind {
+        "cir" => print!("{}", format_module(&module)),
+        "llvm" => print!(
+            "{}",
+            emit_llvm(&module, source.name())
+                .map_err(|error| format!("LLVM code generation failed: {}", error.message))?
+        ),
+        _ => return Err(format!("unknown emit kind `{kind}`")),
+    }
+    Ok(0)
+}
+
+#[derive(Debug)]
+struct BuildOptions {
+    input: String,
+    output: Option<PathBuf>,
+    profile: BuildProfile,
+}
+
+fn parse_build_options(args: &[String]) -> Result<BuildOptions, String> {
+    let input = args
+        .first()
+        .ok_or("usage: candlec build <file.candle> [-o output] [--debug|--release]")?
+        .clone();
+    let mut output = None;
+    let mut profile = BuildProfile::Debug;
+    let mut index = 1;
+    while index < args.len() {
+        match args[index].as_str() {
+            "-o" | "--output" => {
+                index += 1;
+                output = Some(PathBuf::from(
+                    args.get(index).ok_or("expected path after `-o`")?,
+                ));
+            }
+            "--debug" => profile = BuildProfile::Debug,
+            "--release" => profile = BuildProfile::Release,
+            other => return Err(format!("unknown build option `{other}`")),
+        }
+        index += 1;
+    }
+    Ok(BuildOptions {
+        input,
+        output,
+        profile,
+    })
+}
+
+fn build_native(
+    input: &str,
+    output: Option<&Path>,
+    profile: BuildProfile,
+) -> Result<PathBuf, String> {
+    let (source, _, unit) = frontend(input)?;
+    let module = lower(&unit).map_err(|error| format!("CIR lowering failed: {}", error.message))?;
+    let llvm = emit_llvm(&module, source.name())
+        .map_err(|error| format!("LLVM code generation failed: {}", error.message))?;
+    let source_path = Path::new(input);
+    let stem = source_path
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .ok_or("invalid source file name")?;
+    let build_dir = PathBuf::from("build").join(profile.directory()).join(stem);
+    fs::create_dir_all(&build_dir)
+        .map_err(|error| format!("cannot create build directory: {error}"))?;
+    let ll_path = build_dir.join(format!("{stem}.ll"));
+    let object_extension = if cfg!(windows) { "obj" } else { "o" };
+    let object_path = build_dir.join(format!("{stem}.{object_extension}"));
+    let executable_extension = if cfg!(windows) { "exe" } else { "" };
+    let default_output = if executable_extension.is_empty() {
+        source_path.with_extension("")
+    } else {
+        source_path.with_extension(executable_extension)
+    };
+    let output_path = output.map(Path::to_path_buf).unwrap_or(default_output);
+    fs::write(&ll_path, llvm.as_bytes())
+        .map_err(|error| format!("cannot write LLVM IR: {error}"))?;
+
+    let workspace_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let toolchain = NativeToolchain::discover(workspace_root)?;
+    toolchain.compile_llvm(&ll_path, &object_path, profile)?;
+    let runtime = toolchain.build_runtime(profile)?;
+    toolchain.link_executable(&object_path, &runtime, &output_path)?;
+    Ok(output_path)
+}
+
+fn frontend(
+    path: &str,
+) -> Result<
+    (
+        SourceFile,
+        Vec<candle_lexer::Token>,
+        candle_ast::CompilationUnit,
+    ),
+    String,
+> {
+    let graph = load_modules(path)?;
+    for diagnostic in &graph.diagnostics {
+        if let Some(source) = graph.source(diagnostic.primary.span.file) {
+            print_diagnostics(source, std::slice::from_ref(diagnostic));
+        }
+    }
+    if !graph.diagnostics.is_empty() {
+        return Err("stopped after module loading errors".into());
+    }
+    let unit = graph.linked_unit()?;
+    let unit = expand_aliases(&unit)
+        .map_err(|error| format!("type alias expansion failed: {}", error.message))?;
+    let unit = monomorphize(&unit)
+        .map_err(|error| format!("generic monomorphization failed: {}", error.message))?;
+    let unit =
+        lift_lambdas(&unit).map_err(|error| format!("Lambda lifting failed: {}", error.message))?;
+    let unit = monomorphize(&unit).map_err(|error| {
+        format!(
+            "post-Lambda generic monomorphization failed: {}",
+            error.message
+        )
+    })?;
+    let unit =
+        bind_calls(&unit).map_err(|error| format!("call binding failed: {}", error.message))?;
+    let semantic = check(&unit);
+    for diagnostic in &semantic.diagnostics {
+        if let Some(source) = graph.source(diagnostic.primary.span.file) {
+            print_diagnostics(source, std::slice::from_ref(diagnostic));
+        }
+    }
+    if semantic
+        .diagnostics
+        .iter()
+        .any(|diagnostic| diagnostic.severity == Severity::Error)
+    {
+        return Err("stopped after semantic errors".into());
+    }
+    let entry = graph
+        .entry
+        .as_ref()
+        .and_then(|id| graph.modules.iter().find(|module| &module.id == id))
+        .ok_or("entry module missing")?;
+    let lexed = lex(entry.source.id(), entry.source.text());
+    Ok((entry.source.clone(), lexed.tokens, unit))
+}
+
+fn version_command(args: Vec<String>) -> Result<i32, String> {
+    if args.is_empty() {
+        println!("candlec {}", env!("CARGO_PKG_VERSION"));
+        return Ok(0);
+    }
+    if args == ["--verbose"] {
+        let workspace_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let toolchain = NativeToolchain::discover(workspace_root)?;
+        println!("candlec {}", env!("CARGO_PKG_VERSION"));
+        println!("host: {}", toolchain.host);
+        println!("{}", toolchain.clang_version()?);
+        println!("runtime ABI: 1");
+        println!("CIR: 1");
+        return Ok(0);
+    }
+    Err("usage: candlec version [--verbose]".into())
+}
+
+fn one_input(mut args: impl Iterator<Item = String>, usage: &str) -> Result<String, String> {
+    let path = args.next().ok_or_else(|| usage.to_owned())?;
+    if args.next().is_some() {
+        return Err(usage.into());
+    }
+    Ok(path)
+}
+
+fn print_diagnostics(source: &SourceFile, diagnostics: &[candle_diagnostics::Diagnostic]) {
+    for diagnostic in diagnostics {
+        let (line, column) = source
+            .line_column(diagnostic.primary.span.start)
+            .unwrap_or((0, 0));
+        let severity = match diagnostic.severity {
+            Severity::Error => "error",
+            Severity::Warning => "warning",
+            Severity::Note => "note",
+        };
+        eprintln!(
+            "{}:{}:{}: {}[{}]: {}",
+            source.name(),
+            line,
+            column,
+            severity,
+            diagnostic.code.unwrap_or("unknown"),
+            diagnostic.message
+        );
+    }
+}
+
+fn print_help() {
+    println!(
+        "Candle compiler\n\nUSAGE:\n    candlec <COMMAND>\n\nCOMMANDS:\n    build <file> [options]       Build a native executable\n    run <file> [options]         Run with native or interpreter backend\n    check <file>                 Resolve names and check types\n    emit <kind> <file>           Emit tokens, stable AST dump, AST, CIR, or LLVM IR\n    version [--verbose]          Print compiler/toolchain version\n    help                         Print this help\n\nBUILD OPTIONS:\n    -o, --output <path>          Output executable path\n    --debug                      Debug build (default)\n    --release                    Optimized release build"
+    );
+}

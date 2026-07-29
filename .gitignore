@@ -1,0 +1,21 @@
+/target/
+*.pdb
+*.obj
+*.exe
+.DS_Store
+
+# Bootstrap stage scratch output. These land next to the sources when a stage is
+# driven by hand; `bootstrap/**` is scanned as source by the parser tests, so
+# dumps must not be mistaken for Candle source files.
+/bootstrap/*/build/
+/bootstrap/*/input.candle
+/bootstrap/*/*.ll
+/bootstrap/*/*_dump*.txt
+/bootstrap/*/*_err*.txt
+/bootstrap/*/err.log
+
+SCHEDULE.md
+
+.idea/
+
+.toolshell/

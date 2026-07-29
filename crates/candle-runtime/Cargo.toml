@@ -1,0 +1,18 @@
+[package]
+name = "candle-runtime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lib]
+crate-type = ["staticlib"]
+path = "src/lib.rs"
+
+[dependencies]
+serde_json = "1"
+
+# Panum 数组支持（Phase 1：不依赖 BLAS）
+ndarray = "0.15"           # 多维数组
+rayon = "1.8"              # 并行计算
+# TODO Phase 3: 添加 BLAS 支持用于矩阵乘法

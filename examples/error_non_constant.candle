@@ -1,0 +1,7 @@
+int runtimeValue() => 42;
+
+int main() {
+    const int value = runtimeValue();
+    print(value);
+    return 0;
+}

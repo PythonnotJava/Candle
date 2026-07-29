@@ -1,0 +1,10 @@
+/// typedef来另起名字，只能写在全局
+
+typedef VoidFunction = void Function();
+typedef IntList = List<int>;
+
+
+int main() {
+    // error : typedef IntList = List<int>;不能写在内部
+    return 0;
+}

@@ -1,0 +1,16 @@
+class Point {
+    final int x;
+    final int y;
+
+    Point(this.x, this.y);
+
+    int sum() {
+        return this.x + this.y;
+    }
+}
+
+int main() {
+    alias point = Point(20, 22);
+    print(point.sum());
+    return 0;
+}

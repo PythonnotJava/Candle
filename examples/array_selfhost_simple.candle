@@ -1,0 +1,88 @@
+/// Panum Array Self-Hosted Test - Simplified
+
+// Array class with @builtin methods
+class ArrayFloat inherit Object {
+    @builtin
+    static ArrayFloat _allocate(List<int> shape, int dtype) {
+        ellipsis;
+    }
+
+    @builtin
+    double _get_flat(int index) {
+        ellipsis;
+    }
+
+    @builtin
+    void _set_flat(int index, double value) {
+        ellipsis;
+    }
+
+    @builtin
+    double _raw_sum() {
+        ellipsis;
+    }
+
+    @builtin
+    double _raw_max() {
+        ellipsis;
+    }
+
+    @builtin
+    double _raw_min() {
+        ellipsis;
+    }
+
+    // Self-hosted methods (pure Candle!)
+    double sum() {
+        return this._raw_sum();
+    }
+
+    double max() {
+        return this._raw_max();
+    }
+
+    double min() {
+        return this._raw_min();
+    }
+}
+
+int main() {
+    print("=== Panum Self-Hosted Test ===\n");
+
+    // Create shape
+    List<int> shape = List<int>();
+    shape.add(5);
+
+    // Allocate array
+    ArrayFloat arr = ArrayFloat._allocate(shape, 2);
+    print("Array allocated\n");
+
+    // Write data
+    arr._set_flat(0, 1.0);
+    arr._set_flat(1, 2.0);
+    arr._set_flat(2, 3.0);
+    arr._set_flat(3, 4.0);
+    arr._set_flat(4, 5.0);
+    print("Data written\n");
+
+    // Read data
+    double first = arr._get_flat(0);
+    double last = arr._get_flat(4);
+    print("First: ");
+    print(first);
+    print("\n");
+
+    // Use self-hosted methods
+    double total = arr.sum();
+    print("Sum: ");
+    print(total);
+    print("\n");
+
+    double max_val = arr.max();
+    print("Max: ");
+    print(max_val);
+    print("\n");
+
+    print("=== Self-Hosted Success! ===\n");
+    return 0;
+}

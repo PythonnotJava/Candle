@@ -1,0 +1,29 @@
+/// 当输入输出操作失败时抛出。
+class IOException inherit Error {
+    /// 创建携带指定 [message] 的 I/O 异常对象。
+    IOException(String message) : super(message);
+}
+
+/// 当请求的文件或目录不存在时抛出。
+class FileNotFoundError inherit IOException {
+    /// 创建携带指定 [message] 的文件未找到错误对象。
+    FileNotFoundError(String message) : super(message);
+}
+
+/// 当尝试创建已存在的文件时抛出。
+class FileExistsError inherit IOException {
+    /// 创建携带指定 [message] 的文件已存在错误对象。
+    FileExistsError(String message) : super(message);
+}
+
+/// 当没有足够权限执行文件操作时抛出。
+class PermissionError inherit IOException {
+    /// 创建携带指定 [message] 的权限错误对象。
+    PermissionError(String message) : super(message);
+}
+
+/// 当遇到无效的字符编码时抛出。
+class InvalidEncodingError inherit IOException {
+    /// 创建携带指定 [message] 的无效编码错误对象。
+    InvalidEncodingError(String message) : super(message);
+}

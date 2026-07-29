@@ -1,0 +1,20 @@
+class Greeter {
+    final String prefix;
+    Greeter(this.prefix);
+
+    String greet(String name) => this.prefix + name;
+}
+
+String argument() {
+    print("argument");
+    return "Candle";
+}
+
+int main() {
+    Greeter? missing = null;
+    Greeter? present = Greeter("Hello, ");
+
+    print(missing?.greet(argument()) ?? "missing");
+    print(present?.greet("Candle") ?? "missing");
+    return 0;
+}

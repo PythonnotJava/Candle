@@ -1,0 +1,10 @@
+int main() {
+    try {
+        String? value = null;
+        String nonNull = value!;
+        print(nonNull);
+    } catch (error) {
+        print(error);
+    }
+    return 0;
+}

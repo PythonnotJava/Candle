@@ -1,0 +1,55 @@
+/// class声明一个类，类只能在全局声明，不能在类/函数内部声明
+/// 被final修饰表示不能被继承
+/// 被ellipsis修饰表示接口，需要implement实现每个方法，否则UnimplementedError
+/// 类默认绑定new关键字表示创建、call表示实例可以被调用
+/// 类有命名构造函数（new相对于默认的）
+
+ellipsis class Animal {
+    String getType();
+    bool canFly();
+}
+
+class Dog implement Animal {
+    final String name;  // 不可变
+
+    Dog(this.name);
+
+    Dog.breeding(int age, this.name) {
+        print(f"My dog name is {name}.\nIt's {age} years old today.");
+    }
+
+    @override
+    String getType() => f"{name} is a dog.";
+    @override
+    bool canFly() {return false;}
+}
+
+ellipsis class MixinAbility {
+    bool canSomersault();
+}
+
+final class Dogger inherit Dog implement MixinAbility {
+    private int age;  // 可变且私有
+
+    // name 显式转发给父类 Dog 的构造函数。
+    Dogger(this.age, String name) : super(name);
+
+    @override
+    bool canSomersault() => true;
+
+    String call() => "getVoice : Wang!";
+
+    void grow() {age++;}
+    String getAge() => f"{name} is {age} years-old now.";
+}
+
+int main() {
+    // const kiki = Dogger(3, "kiki");错误写法，因为包含可变属性
+    alias kiki = Dogger(3, "kiki");  // 或者alias kiki = Dogger.new(3, "kiki");
+    print(kiki());
+    print(f"kiki can fly ? {kiki.canFly()}");
+    kiki.getAge();
+    kiki.grow();
+    kiki.getAge();
+    return 0;
+}

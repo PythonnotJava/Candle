@@ -1,0 +1,30 @@
+/// 表示能够异步、按顺序产生 `T` 元素的单订阅数据流。
+///
+/// `T` 是流中元素的类型。第一版 Stream 同时只允许一个消费者，
+/// 并在消费者请求下一项后才恢复生产者，以提供背压。
+final class Stream<T> inherit Object {
+    /// 返回流是否已经正常完成、失败或被取消。
+    bool completed;
+
+    /// 返回流是否因未处理异常而结束。
+    bool failed;
+
+    /// 返回流是否已被消费者取消。
+    bool cancelled;
+
+    /// 请求流中的下一项。
+    ///
+    /// 返回值为 true 时可读取 [current]；返回 false 时表示流已完成。
+    /// 流失败时返回的 Future 以同一异常失败。存在重叠请求时以 StateError 失败。
+    Future<bool> moveNext() { ellipsis; }
+
+    /// 返回最近一次成功请求产生的元素。
+    ///
+    /// 在 moveNext() 返回 true 之前读取该属性属于状态错误。
+    T current;
+
+    /// 取消流并执行异步生成器中尚未完成的 finally 清理。
+    ///
+    /// 取消是幂等的；取消完成后不再产生新元素。
+    Future<void> cancel() { ellipsis; }
+}

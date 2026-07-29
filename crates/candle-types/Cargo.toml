@@ -1,0 +1,12 @@
+[package]
+name = "candle-types"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+candle-ast.workspace = true
+
+[dev-dependencies]
+candle-source.workspace = true

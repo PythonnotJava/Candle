@@ -1,0 +1,6 @@
+/// null表示空
+
+int main()   {
+    Object? obj;  // 正确的，默认是null
+    return 0;
+}

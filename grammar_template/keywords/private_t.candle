@@ -1,0 +1,1 @@
+/// private表示类中的私有方法或属性，public表示公开的，默认被public修饰，见class_t.candle

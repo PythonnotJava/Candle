@@ -1,0 +1,17 @@
+/// static 修饰类中的静态字段或者静态方法。
+
+class Color {
+    final int r;
+    final int g;
+    final int b;
+    Color(this.r, this.g, this.b);
+
+    static final Color red = Color(255, 0, 0);
+    static final Color green = Color(0, 255, 0);
+    static Color blue() => Color(0, 0, 255);
+}
+
+class Instance {
+    Instance();
+    static final Instance instance = Instance();
+}

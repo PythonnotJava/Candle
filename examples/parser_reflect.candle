@@ -1,0 +1,15 @@
+reflect int {
+    int square() => this * this;
+}
+
+reflect List<List<T>> {
+    List<int> shape => [this.length, this[0].length];
+}
+
+String requireName(String? name) {
+    return name!;
+}
+
+int main() {
+    return 0;
+}

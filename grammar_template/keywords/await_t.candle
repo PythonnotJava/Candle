@@ -1,0 +1,23 @@
+/// await执行的函数是异步函数，需要配合async、async*（表示异步流）使用
+/// await for遍历异步流迭代器
+
+import std.time export Duration;
+
+Future<int> getValue() async {
+    await Future.delayed(const Duration(seconds:1));
+    return 5;
+}
+
+Stream<int> getValues() async* {
+    for (int i = 0;i < 5;i++) {
+         await Future.delayed(const Duration(seconds:1));
+        yield i;
+    }
+}
+
+
+Future<int> main() async {
+    int value = await getValue();
+    print(value);
+    return 0;
+}

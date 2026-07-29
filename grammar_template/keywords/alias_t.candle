@@ -1,0 +1,12 @@
+/// alias: 变量赋值、库别名；
+/// alias设变量时自动推断并锁定类型;
+/// alias值可变
+
+import std.math alias math;
+
+int main() {
+    alias pi = math.PI;  // 会自动推断为double类型
+    alias number = math.ceil(34.4);  // 会自动推断为int类型
+    number++;  // 允许
+    return 0;
+}

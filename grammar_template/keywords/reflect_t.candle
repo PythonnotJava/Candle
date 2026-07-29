@@ -1,0 +1,17 @@
+/// reflect来对任意的类进行拓展方法、属性
+/// reflect拓展的方法和类不能被子类重写
+/// 不能用在被final修饰的类上，也不能用在符号运算
+
+
+final class FinalClass {}
+
+// reflect FinalClass {} 错误！
+// reflect FinalClass {@operator ellipsis bool __eq__(FinalClass other);} 错误！
+
+reflect int {
+    int getSqure() => this * this;
+}
+
+reflect List<List<T>> {
+    List<int, int> shape => [this.length, this[0].length];
+}

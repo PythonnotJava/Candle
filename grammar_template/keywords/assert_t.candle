@@ -1,0 +1,13 @@
+/// assert: 断言/辅助类型声明
+
+int? notZero(int a) {
+    return a == 0 ? null : a;
+}
+
+int main() {
+    // 断言的基本功能;
+    bool condition = false;
+    print(condition);
+    alias confirmIsNumber = notZero(2) assert int;
+    alias maybeNumber = notZero(0);
+}

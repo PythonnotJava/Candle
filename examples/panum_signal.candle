@@ -1,0 +1,222 @@
+/// Panum 示例 3: 信号处理和 FFT
+///
+/// 演示傅里叶变换、滤波、频谱分析
+
+int main() {
+    print("=== Panum 信号处理示例 ===\n");
+
+    // 参数设置
+    float fs = 1000.0;  // 采样频率 1000 Hz
+    int n_samples = 1000;
+    float duration = n_samples / fs;  // 1 秒
+
+    // ==================== 生成信号 ====================
+    print("--- 生成测试信号 ---");
+
+    // 时间轴
+    Array<float> t = Array<float>.linspace(0.0, duration, n_samples);
+
+    // 信号 = 10 Hz 正弦波 + 50 Hz 正弦波 + 噪声
+    Array<float> sig1 = SignalGen.sine(n_samples, 10.0, fs);
+    Array<float> sig2 = SignalGen.sine(n_samples, 50.0, fs);
+    Array<float> noise = Random().normal([n_samples], 0.0, 0.5);
+
+    Array<float> signal = sig1.add(sig2).add(noise);
+    print("信号长度: ", signal.size);
+    print("包含频率: 10 Hz, 50 Hz + 噪声");
+
+    // ==================== FFT 频谱分析 ====================
+    print("\n--- FFT 频谱分析 ---");
+
+    // 执行 FFT（并行）
+    Array<complex> spectrum = FFT.fft(signal);
+    print("频谱长度: ", spectrum.size);
+
+    // 计算幅度谱
+    Array<float> magnitude = spectrum.abs();
+    print("幅度谱前 10 个值:");
+    for (int i = 0; i < 10; i = i + 1) {
+        print("  ", i, ": ", magnitude.get([i]));
+    }
+
+    // 频率轴
+    Array<float> freqs = FFT.fftfreq(n_samples, 1.0 / fs);
+
+    // 找到峰值频率
+    int peak1_idx = magnitude.slice([Slice(0, n_samples / 2, 1)]).argmax();
+    float peak1_freq = freqs.get([peak1_idx]);
+    print("\n主频率 1: ", peak1_freq, " Hz");
+
+    // ==================== 逆 FFT ====================
+    print("\n--- 逆 FFT 重建信号 ---");
+
+    Array<float> reconstructed = FFT.ifft(spectrum);
+    print("重建信号长度: ", reconstructed.size);
+
+    // 验证误差
+    Array<float> error = signal.sub(reconstructed).abs();
+    float max_error = error.max();
+    print("最大重建误差: ", max_error);
+
+    // ==================== 低通滤波 ====================
+    print("\n--- 低通滤波（去除 50 Hz）---");
+
+    // 设计 FIR 低通滤波器（截止频率 30 Hz）
+    Array<float> fir_coeffs = Filter.firwin_lowpass(51, 30.0, fs);
+    print("FIR 滤波器阶数: ", fir_coeffs.size);
+
+    // 应用滤波器（并行卷积）
+    Array<float> filtered = Filter.apply_fir(signal, fir_coeffs);
+    print("滤波后信号长度: ", filtered.size);
+
+    // 滤波后的 FFT
+    Array<complex> filtered_spectrum = FFT.fft(filtered);
+    Array<float> filtered_magnitude = filtered_spectrum.abs();
+    print("滤波后频谱峰值数量减少");
+
+    // ==================== 卷积 ====================
+    print("\n--- 卷积操作 ---");
+
+    // 移动平均滤波器（平滑）
+    int window_size = 5;
+    Array<float> kernel = Array<float>.ones([window_size]).div(window_size);
+
+    // 一维卷积（并行）
+    Array<float> smoothed = Convolve.convolve(signal, kernel, mode: "same");
+    print("平滑后信号长度: ", smoothed.size);
+
+    // ==================== 窗函数 ====================
+    print("\n--- 窗函数 ---");
+
+    // Hamming 窗
+    Array<float> hamming = Filter.hamming(n_samples);
+    print("Hamming 窗长度: ", hamming.size);
+
+    // 应用窗函数
+    Array<float> windowed = signal.mul(hamming);
+
+    // 加窗后的 FFT（减少频谱泄漏）
+    Array<complex> windowed_spectrum = FFT.fft(windowed);
+    print("加窗 FFT 完成");
+
+    // ==================== 短时傅里叶变换（STFT）====================
+    print("\n--- 短时傅里叶变换（STFT）---");
+
+    // 计算 STFT
+    (Array<float> stft_f, Array<float> stft_t, Array<complex> Zxx) =
+        Spectrum.stft(signal, fs, nperseg: 256);
+
+    print("STFT 频率轴长度: ", stft_f.size);
+    print("STFT 时间轴长度: ", stft_t.size);
+    print("STFT 频谱图形状: ", Zxx.shape);
+
+    // ==================== 功率谱密度（Welch 方法）====================
+    print("\n--- 功率谱密度（Welch）---");
+
+    (Array<float> psd_f, Array<float> psd) = Spectrum.welch(signal, fs, nperseg: 256);
+    print("PSD 频率轴长度: ", psd_f.size);
+    print("PSD 值数量: ", psd.size);
+
+    // 找到最大功率对应的频率
+    int max_power_idx = psd.argmax();
+    float dominant_freq = psd_f.get([max_power_idx]);
+    print("主导频率: ", dominant_freq, " Hz");
+
+    // ==================== 频谱图 ====================
+    print("\n--- 频谱图 ---");
+
+    (Array<float> spec_f, Array<float> spec_t, Array<float> Sxx) =
+        Spectrum.spectrogram(signal, fs, nperseg: 256);
+
+    print("频谱图频率轴: ", spec_f.size);
+    print("频谱图时间轴: ", spec_t.size);
+    print("频谱图形状: ", Sxx.shape);
+
+    // ==================== 带通滤波 ====================
+    print("\n--- 带通滤波 ---");
+
+    // FIR 带通滤波器（保留 8-12 Hz）
+    Array<float> bandpass = Filter.firwin_bandpass(51, 8.0, 12.0, fs);
+
+    // 应用带通滤波
+    Array<float> band_filtered = Filter.apply_fir(signal, bandpass);
+    print("带通滤波完成，保留 8-12 Hz");
+
+    // ==================== IIR 滤波器 ====================
+    print("\n--- Butterworth IIR 滤波器 ---");
+
+    // 设计 4 阶 Butterworth 低通滤波器
+    (Array<float> b, Array<float> a) = Filter.butter_lowpass(4, 25.0, fs);
+
+    // 应用 IIR 滤波
+    Array<float> iir_filtered = Filter.apply_iir(signal, b, a);
+    print("IIR 滤波完成");
+
+    // ==================== 中值滤波（去噪）====================
+    print("\n--- 中值滤波 ---");
+
+    Array<float> median_filtered = Filter.median_filter(signal, 5);
+    print("中值滤波完成");
+
+    // ==================== 其他信号生成 ====================
+    print("\n--- 其他信号类型 ---");
+
+    // 方波
+    Array<float> square = SignalGen.square(1000, 5.0, fs);
+    print("方波信号长度: ", square.size);
+
+    // 锯齿波
+    Array<float> sawtooth = SignalGen.sawtooth(1000, 5.0, fs);
+    print("锯齿波信号长度: ", sawtooth.size);
+
+    // 啁啾信号（线性调频）
+    Array<float> chirp = SignalGen.chirp(1000, 10.0, 100.0, fs);
+    print("啁啾信号（10-100 Hz）长度: ", chirp.size);
+
+    // 高斯脉冲
+    Array<float> gauss_pulse = SignalGen.gaussian_pulse(1000, 50.0, 10.0);
+    print("高斯脉冲长度: ", gauss_pulse.size);
+
+    // 白噪声
+    Array<float> white_noise = SignalGen.white_noise(1000, 1.0);
+    print("白噪声长度: ", white_noise.size);
+
+    // ==================== 二维信号处理 ====================
+    print("\n--- 二维信号处理（图像）---");
+
+    // 创建 2D 噪声图像
+    Array<float> image = Random().normal([64, 64], 0.0, 1.0);
+    print("图像大小: ", image.shape);
+
+    // 2D 高斯核（平滑）
+    Array<float> gauss_kernel = Array<float>.from_nested([
+        [1.0, 2.0, 1.0],
+        [2.0, 4.0, 2.0],
+        [1.0, 2.0, 1.0]
+    ]).div(16.0);
+
+    // 2D 卷积（并行）
+    Array<float> smoothed_image = Convolve.convolve2d(image, gauss_kernel, mode: "same");
+    print("图像平滑完成");
+
+    // 2D FFT
+    Array<complex> image_fft = FFT.fft2(image);
+    print("2D FFT 完成，频谱形状: ", image_fft.shape);
+
+    // 2D 中值滤波
+    Array<float> median_image = Filter.median_filter_2d(image, 3);
+    print("2D 中值滤波完成");
+
+    // ==================== 性能测试 ====================
+    print("\n--- 性能测试：大规模 FFT ---");
+
+    int large_n = 1000000;  // 100 万点
+    Array<float> large_signal = Random().normal([large_n], 0.0, 1.0);
+
+    print("执行 ", large_n, " 点 FFT（并行）...");
+    Array<complex> large_fft = FFT.fft(large_signal);
+    print("完成！频谱长度: ", large_fft.size);
+
+    print("\n=== 信号处理示例完成 ===");
+    return 0;
+}

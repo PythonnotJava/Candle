@@ -1,0 +1,8 @@
+/// except用于某库暴露方法排除(配合export使用)、调用库方法排除
+/// import必须是顶层语句，export必须写在import后面甚至文件的最后面
+
+/// import std.math export PI, sqrt2; 仅仅调用PI和sqrt2
+/// import std.math except PI; 除了PI都调用
+/// export {} except NotProvidedClass; 库内除了NotProvidedClass都暴露
+/// export {ProvidedClass1, ProvidedClass2}; 该库仅提供这两个类
+/// export {}; 全部导出

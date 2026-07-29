@@ -1,0 +1,25 @@
+int divide(int left, int right) {
+    return left / right;
+}
+
+int remainder(int left, int right) {
+    return left % right;
+}
+
+int main() {
+    try {
+        print(divide(1, 0));
+    } catch (error) {
+        print(error);
+    }
+
+    try {
+        print(remainder(1, 0));
+    } catch (error) {
+        print(error);
+    }
+
+    double infinity = 1.0 / 0.0;
+    print(infinity);
+    return 0;
+}

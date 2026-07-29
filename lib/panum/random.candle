@@ -1,0 +1,196 @@
+/// Panum 随机数生成模块
+///
+/// 提供各种概率分布的随机数生成功能。
+
+/// 随机数生成器
+final class Random inherit Object {
+    /// 随机数种子
+    int seed;
+
+    /// 创建随机数生成器
+    Random({int seed = -1}) {
+        if (seed == -1) {
+            // 使用当前时间作为种子
+            this.seed = get_timestamp();
+        } else {
+            this.seed = seed;
+        }
+    }
+
+    /// 设置全局随机种子
+    static void set_seed(int seed) {
+        ellipsis;
+    }
+
+    // ==================== 均匀分布 ====================
+
+    /// 生成 [0, 1) 均匀分布随机数
+    @parallel
+    Array<float> rand(List<int> shape) {
+        ellipsis;
+    }
+
+    /// 生成 [low, high) 均匀分布随机数
+    @parallel
+    Array<float> uniform(List<int> shape, float low, float high) {
+        ellipsis;
+    }
+
+    /// 生成随机整数 [low, high)
+    @parallel
+    Array<int> randint(int low, int high, List<int> shape) {
+        ellipsis;
+    }
+
+    /// 从序列中随机选择
+    @parallel
+    Array<T> choice<T>(Array<T> arr, int size, {bool replace = true}) {
+        ellipsis;
+    }
+
+    /// 随机排列
+    @parallel
+    Array<T> shuffle<T>(Array<T> arr) {
+        ellipsis;
+    }
+
+    /// 随机采样（不放回）
+    @parallel
+    Array<T> sample<T>(Array<T> arr, int size) {
+        ellipsis;
+    }
+
+    // ==================== 正态分布 ====================
+
+    /// 标准正态分布 N(0, 1)
+    @parallel
+    Array<float> randn(List<int> shape) {
+        ellipsis;
+    }
+
+    /// 正态分布 N(mean, std^2)
+    @parallel
+    Array<float> normal(List<int> shape, float mean, float std) {
+        ellipsis;
+    }
+
+    /// 对数正态分布
+    @parallel
+    Array<float> lognormal(List<int> shape, float mean, float sigma) {
+        ellipsis;
+    }
+
+    // ==================== 其他连续分布 ====================
+
+    /// 指数分布
+    @parallel
+    Array<float> exponential(List<int> shape, float scale) {
+        ellipsis;
+    }
+
+    /// Gamma 分布
+    @parallel
+    Array<float> gamma(List<int> shape, float shape_param, float scale) {
+        ellipsis;
+    }
+
+    /// Beta 分布
+    @parallel
+    Array<float> beta(List<int> shape, float alpha, float beta_param) {
+        ellipsis;
+    }
+
+    /// 卡方分布
+    @parallel
+    Array<float> chisquare(List<int> shape, int df) {
+        ellipsis;
+    }
+
+    /// F 分布
+    @parallel
+    Array<float> f(List<int> shape, int dfnum, int dfden) {
+        ellipsis;
+    }
+
+    /// t 分布
+    @parallel
+    Array<float> t(List<int> shape, int df) {
+        ellipsis;
+    }
+
+    /// Weibull 分布
+    @parallel
+    Array<float> weibull(List<int> shape, float scale) {
+        ellipsis;
+    }
+
+    /// Cauchy 分布
+    @parallel
+    Array<float> cauchy(List<int> shape) {
+        ellipsis;
+    }
+
+    /// Laplace 分布
+    @parallel
+    Array<float> laplace(List<int> shape, float loc, float scale) {
+        ellipsis;
+    }
+
+    /// Pareto 分布
+    @parallel
+    Array<float> pareto(List<int> shape, float alpha) {
+        ellipsis;
+    }
+
+    // ==================== 离散分布 ====================
+
+    /// 泊松分布
+    @parallel
+    Array<int> poisson(List<int> shape, float lam) {
+        ellipsis;
+    }
+
+    /// 二项分布
+    @parallel
+    Array<int> binomial(List<int> shape, int n, float p) {
+        ellipsis;
+    }
+
+    /// 几何分布
+    @parallel
+    Array<int> geometric(List<int> shape, float p) {
+        ellipsis;
+    }
+
+    /// 负二项分布
+    @parallel
+    Array<int> negative_binomial(List<int> shape, int n, float p) {
+        ellipsis;
+    }
+
+    /// 多项分布
+    @parallel
+    Array<int> multinomial(int n, Array<float> pvals, List<int> shape) {
+        ellipsis;
+    }
+
+    /// 超几何分布
+    @parallel
+    Array<int> hypergeometric(List<int> shape, int ngood, int nbad, int nsample) {
+        ellipsis;
+    }
+
+    // ==================== 多元分布 ====================
+
+    /// 多元正态分布
+    @parallel
+    Array<float> multivariate_normal(Array<float> mean, Array<float> cov, int size) {
+        ellipsis;
+    }
+
+    /// Dirichlet 分布
+    @parallel
+    Array<float> dirichlet(Array<float> alpha, int size) {
+        ellipsis;
+    }
+}

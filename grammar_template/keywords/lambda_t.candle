@@ -1,0 +1,15 @@
+/// 匿名函数
+
+int outer({required int Function(int) func}) {
+    return func(5);
+}
+
+int main() {
+    print(outer(func : lambda(int x) => x * 2));
+    alias aFunc = lambda () => 5;
+    alias bFunc = lambda (int x) {
+        alias inner = lambda ( int c) => x + c;
+        return inner;
+    };
+    return 0;
+}

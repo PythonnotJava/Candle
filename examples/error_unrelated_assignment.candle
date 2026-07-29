@@ -1,0 +1,10 @@
+class Cat {
+}
+
+class File {
+}
+
+int main() {
+    Cat cat = File();
+    return 0;
+}

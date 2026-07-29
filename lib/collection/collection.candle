@@ -1,0 +1,16 @@
+/// 表示具有有限长度的 `T` 元素集合。
+///
+/// `T` 是集合中的元素类型。
+ellipsis class Collection<T> implement Iterable<T> {
+    /// 返回集合中的元素数量。
+    int length;
+
+    /// 返回集合是否不包含任何元素。
+    bool isEmpty;
+
+    /// 返回集合中是否包含与 [value] 相等的元素。
+    bool contains(T value);
+
+    /// 返回遍历集合当前元素的迭代器。
+    Iterator<T> iterator();
+}

@@ -1,0 +1,16 @@
+int sideEffect() {
+    print("index");
+    return 0;
+}
+
+int main() {
+    List<int>? missing = null;
+    List<int>? values = [10, 20];
+
+    print(missing?[sideEffect()] ?? -1);
+    print(values?[1] ?? -1);
+
+    Map<String, int>? map = null;
+    print(map?["key"] ?? -2);
+    return 0;
+}

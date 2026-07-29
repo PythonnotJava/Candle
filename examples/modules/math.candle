@@ -1,0 +1,9 @@
+export {square};
+
+int square(int value) {
+    return value * value;
+}
+
+int hidden() {
+    return 999;
+}

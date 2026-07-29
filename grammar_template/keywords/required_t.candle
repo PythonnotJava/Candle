@@ -1,0 +1,13 @@
+/// required来修饰参数是必要的默认参数
+
+/// a、b、c分别是普通位置参数、有默认值的位置参数、必须传入的默认参数
+int add(int a, int b = 5, required int c) {
+    return a + b + c;
+}
+
+int main() {
+
+    // 调用方法
+    alias getAddResult = add(34, 23, c : 8);
+    return 0;
+}

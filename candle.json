@@ -1,0 +1,5 @@
+{
+  "parallel": {
+    "max_workers": 0
+  }
+}

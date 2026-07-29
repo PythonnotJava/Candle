@@ -1,0 +1,32 @@
+class LegacyApi {
+    @deprecated("use currentValue")
+    int oldValue;
+
+    int currentValue;
+
+    LegacyApi(this.oldValue, this.currentValue);
+
+    @deprecated("use doubled")
+    int oldDoubled() => this.currentValue * 2;
+
+    int doubled() => this.currentValue * 2;
+}
+
+reflect String {
+    @deprecated("use length")
+    int oldLength => this.length;
+
+    @deprecated("use contains")
+    bool oldContains(String needle) => this.contains(needle);
+}
+
+int main() {
+    LegacyApi api = LegacyApi(1, 21);
+    print(api.oldValue);
+    print(api.oldDoubled());
+
+    String value = "Candle";
+    print(value.oldLength);
+    print(value.oldContains("and"));
+    return 0;
+}

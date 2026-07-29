@@ -1,0 +1,13 @@
+int main() {
+    int count = 0;
+
+    int next() {
+        count += 1;
+        return count;
+    }
+
+    print(next());
+    print(next());
+    print(count);
+    return 0;
+}

@@ -1,0 +1,22 @@
+/// super 指向直接父类；子类构造函数通过初始化列表转发父类构造参数。
+
+class A {
+    final int a;
+    A(this.a);
+
+    void p() {
+        print("P");
+    }
+}
+
+class B inherit A {
+    final int g;
+    B(int number, this.g) : super(number);
+
+    // 不覆盖父类实现，而是在调用父类方法后继续扩展行为。
+    @override
+    void p() {
+        super.p();
+        print("P2");
+    }
+}

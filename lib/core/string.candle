@@ -1,0 +1,47 @@
+/// 表示不可变的 UTF-8 字符串。
+///
+/// 字符索引、长度和区间均以 Unicode 标量值为单位，而不是 UTF-8 字节。
+final class String inherit Object implement Iterable<char> {
+    /// 返回字符串包含的 Unicode 标量值数量。
+    int length;
+
+    /// 返回字符串是否不包含任何 Unicode 标量值。
+    bool isEmpty;
+
+    /// 返回索引 [index] 处的 Unicode 标量值。
+    ///
+    /// [index] 从零开始；索引越界时抛出范围异常。
+    @operator
+    char __get__(int index) {
+        ellipsis;
+    }
+
+    /// 返回索引 [index] 处的 Unicode 标量值。
+    ///
+    /// 此命名方法与 `this[index]` 使用相同的 Unicode 标量值索引规则；
+    /// [index] 从零开始，索引越界时抛出范围异常。
+    char codePointAt(int index) {
+        ellipsis;
+    }
+
+    /// 返回从 [start]（含）到 [end]（不含）的子字符串。
+    ///
+    /// 索引以 Unicode 标量值为单位；区间无效或越界时抛出范围异常。
+    String substring(int start, int end) {
+        ellipsis;
+    }
+
+    /// 返回当前字符串是否包含 UTF-8 字符串 [value]。
+    bool contains(String value) { ellipsis; }
+
+    /// 返回当前字符串是否以 UTF-8 字符串 [value] 开头。
+    bool startsWith(String value) { ellipsis; }
+
+    /// 返回当前字符串是否以 UTF-8 字符串 [value] 结尾。
+    bool endsWith(String value) { ellipsis; }
+
+    /// 返回按 Unicode 标量值顺序遍历此字符串的迭代器。
+    Iterator<char> iterator() {
+        ellipsis;
+    }
+}

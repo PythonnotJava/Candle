@@ -1,0 +1,13 @@
+int main() {
+    int count = 0;
+    when (true) {
+        try {
+            break;
+        } catch (error) {
+        } final {
+            count += 1;
+            print(count);
+        }
+    }
+    return 0;
+}

@@ -1,0 +1,12 @@
+int main() {
+    List<int> values = List<int>();
+    values.add(10);
+    values.add(20);
+    values.add(30);
+
+    print(values.length);
+    print(values.isEmpty);
+    print(values.contains(20));
+    print(values.contains(99));
+    return 0;
+}

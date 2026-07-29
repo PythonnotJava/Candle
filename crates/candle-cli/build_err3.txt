@@ -1,0 +1,2 @@
+   Compiling candle-cli v0.0.1 (C:\Users\25654\Desktop\Candle\crates\candle-cli)
+    Finished `release` profile [optimized] target(s) in 3.30s

@@ -1,0 +1,455 @@
+/// Panum 统计分析模块
+///
+/// 提供描述性统计、假设检验和统计建模功能。
+
+/// 描述性统计工具类
+final class Stats inherit Object {
+    // ==================== 中心趋势 ====================
+
+    /// 算术平均值
+    @parallel
+    static float mean(Array<float> a) {
+        ellipsis;
+    }
+
+    /// 几何平均值
+    @parallel
+    static float gmean(Array<float> a) {
+        ellipsis;
+    }
+
+    /// 调和平均值
+    @parallel
+    static float hmean(Array<float> a) {
+        ellipsis;
+    }
+
+    /// 中位数
+    @parallel
+    static float median(Array<float> a) {
+        ellipsis;
+    }
+
+    /// 众数
+    @parallel
+    static float mode(Array<float> a) {
+        ellipsis;
+    }
+
+    /// 加权平均
+    @parallel
+    static float weighted_mean(Array<float> a, Array<float> weights) {
+        ellipsis;
+    }
+
+    // ==================== 离散程度 ====================
+
+    /// 标准差
+    @parallel
+    static float std(Array<float> a, {int ddof = 0}) {
+        ellipsis;
+    }
+
+    /// 方差
+    @parallel
+    static float var(Array<float> a, {int ddof = 0}) {
+        ellipsis;
+    }
+
+    /// 变异系数（CV）
+    @parallel
+    static float cv(Array<float> a) {
+        ellipsis;
+    }
+
+    /// 极差
+    static float range(Array<float> a) {
+        ellipsis;
+    }
+
+    /// 四分位距（IQR）
+    @parallel
+    static float iqr(Array<float> a) {
+        ellipsis;
+    }
+
+    /// 平均绝对偏差
+    @parallel
+    static float mad(Array<float> a) {
+        ellipsis;
+    }
+
+    // ==================== 分位数 ====================
+
+    /// 百分位数
+    @parallel
+    static float percentile(Array<float> a, float q) {
+        ellipsis;
+    }
+
+    /// 四分位数
+    @parallel
+    static (float, float, float) quartiles(Array<float> a) {
+        ellipsis;
+    }
+
+    /// 多个分位数
+    @parallel
+    static Array<float> quantile(Array<float> a, Array<float> q) {
+        ellipsis;
+    }
+
+    // ==================== 分布形状 ====================
+
+    /// 偏度（skewness）
+    @parallel
+    static float skew(Array<float> a) {
+        ellipsis;
+    }
+
+    /// 峰度（kurtosis）
+    @parallel
+    static float kurtosis(Array<float> a) {
+        ellipsis;
+    }
+
+    /// 标准化矩
+    @parallel
+    static float moment(Array<float> a, int order) {
+        ellipsis;
+    }
+
+    // ==================== 相关性 ====================
+
+    /// Pearson 相关系数
+    @parallel
+    static float pearson(Array<float> x, Array<float> y) {
+        ellipsis;
+    }
+
+    /// Spearman 秩相关系数
+    @parallel
+    static float spearman(Array<float> x, Array<float> y) {
+        ellipsis;
+    }
+
+    /// Kendall tau 相关系数
+    @parallel
+    static float kendall(Array<float> x, Array<float> y) {
+        ellipsis;
+    }
+
+    /// 相关矩阵
+    @parallel
+    static Array<float> corrcoef(Array<float> X) {
+        ellipsis;
+    }
+
+    /// 协方差
+    @parallel
+    static float cov(Array<float> x, Array<float> y) {
+        ellipsis;
+    }
+
+    /// 协方差矩阵
+    @parallel
+    static Array<float> covariance(Array<float> X) {
+        ellipsis;
+    }
+
+    // ==================== 假设检验 ====================
+
+    /// t 检验（单样本）
+    @parallel
+    static (float, float) ttest_1samp(Array<float> a, float popmean) {
+        ellipsis;
+    }
+
+    /// t 检验（独立两样本）
+    @parallel
+    static (float, float) ttest_ind(
+        Array<float> a,
+        Array<float> b,
+        {bool equal_var = true}
+    ) {
+        ellipsis;
+    }
+
+    /// t 检验（配对样本）
+    @parallel
+    static (float, float) ttest_rel(Array<float> a, Array<float> b) {
+        ellipsis;
+    }
+
+    /// 卡方检验
+    @parallel
+    static (float, float) chisquare(Array<float> observed, Array<float> expected) {
+        ellipsis;
+    }
+
+    /// F 检验
+    @parallel
+    static (float, float) f_test(Array<float> a, Array<float> b) {
+        ellipsis;
+    }
+
+    /// Kolmogorov-Smirnov 检验
+    @parallel
+    static (float, float) kstest(Array<float> data, String distribution) {
+        ellipsis;
+    }
+
+    /// Shapiro-Wilk 正态性检验
+    @parallel
+    static (float, float) shapiro(Array<float> a) {
+        ellipsis;
+    }
+
+    /// Anderson-Darling 检验
+    @parallel
+    static (float, Array<float>, Array<float>) anderson(Array<float> a) {
+        ellipsis;
+    }
+
+    /// Mann-Whitney U 检验（非参数）
+    @parallel
+    static (float, float) mannwhitneyu(Array<float> a, Array<float> b) {
+        ellipsis;
+    }
+
+    /// Wilcoxon 符号秩检验
+    @parallel
+    static (float, float) wilcoxon(Array<float> a, Array<float> b) {
+        ellipsis;
+    }
+
+    /// Kruskal-Wallis H 检验
+    @parallel
+    static (float, float) kruskal(List<Array<float>> samples) {
+        ellipsis;
+    }
+
+    /// Friedman 检验
+    @parallel
+    static (float, float) friedman(List<Array<float>> samples) {
+        ellipsis;
+    }
+
+    // ==================== 方差分析 ====================
+
+    /// 单因素方差分析（ANOVA）
+    @parallel
+    static (float, float) f_oneway(List<Array<float>> samples) {
+        ellipsis;
+    }
+
+    /// 双因素方差分析
+    @parallel
+    static Map<String, float> anova_2way(
+        Array<float> data,
+        Array<int> factor1,
+        Array<int> factor2
+    ) {
+        ellipsis;
+    }
+
+    // ==================== 置信区间 ====================
+
+    /// 均值的置信区间
+    @parallel
+    static (float, float) confidence_interval_mean(
+        Array<float> a,
+        float confidence
+    ) {
+        ellipsis;
+    }
+
+    /// 比例的置信区间
+    @parallel
+    static (float, float) confidence_interval_proportion(
+        int successes,
+        int total,
+        float confidence
+    ) {
+        ellipsis;
+    }
+
+    // ==================== 效应量 ====================
+
+    /// Cohen's d
+    static float cohens_d(Array<float> a, Array<float> b) {
+        ellipsis;
+    }
+
+    /// Hedges' g
+    static float hedges_g(Array<float> a, Array<float> b) {
+        ellipsis;
+    }
+
+    /// Glass's delta
+    static float glass_delta(Array<float> a, Array<float> b) {
+        ellipsis;
+    }
+
+    // ==================== 概率分布 ====================
+
+    /// 正态分布概率密度函数
+    static float norm_pdf(float x, float mu, float sigma) {
+        ellipsis;
+    }
+
+    /// 正态分布累积分布函数
+    static float norm_cdf(float x, float mu, float sigma) {
+        ellipsis;
+    }
+
+    /// t 分布 PDF
+    static float t_pdf(float x, int df) {
+        ellipsis;
+    }
+
+    /// t 分布 CDF
+    static float t_cdf(float x, int df) {
+        ellipsis;
+    }
+
+    /// 卡方分布 PDF
+    static float chi2_pdf(float x, int df) {
+        ellipsis;
+    }
+
+    /// 卡方分布 CDF
+    static float chi2_cdf(float x, int df) {
+        ellipsis;
+    }
+
+    /// F 分布 PDF
+    static float f_pdf(float x, int dfn, int dfd) {
+        ellipsis;
+    }
+
+    /// F 分布 CDF
+    static float f_cdf(float x, int dfn, int dfd) {
+        ellipsis;
+    }
+
+    // ==================== 回归分析 ====================
+
+    /// 简单线性回归
+    ///
+    /// # 返回
+    /// - slope: 斜率
+    /// - intercept: 截距
+    /// - r_value: 相关系数
+    /// - p_value: p 值
+    /// - std_err: 标准误差
+    @parallel
+    static (float, float, float, float, float) linregress(
+        Array<float> x,
+        Array<float> y
+    ) {
+        ellipsis;
+    }
+
+    /// 多项式拟合
+    @parallel
+    static Array<float> polyfit(Array<float> x, Array<float> y, int degree) {
+        ellipsis;
+    }
+
+    /// 多项式求值
+    static Array<float> polyval(Array<float> coeffs, Array<float> x) {
+        ellipsis;
+    }
+}
+
+/// 时间序列分析
+final class TimeSeries inherit Object {
+    /// 移动平均
+    @parallel
+    static Array<float> moving_average(Array<float> data, int window) {
+        ellipsis;
+    }
+
+    /// 指数移动平均
+    @parallel
+    static Array<float> exp_moving_average(Array<float> data, float alpha) {
+        ellipsis;
+    }
+
+    /// 自相关函数
+    @parallel
+    static Array<float> autocorr(Array<float> data, int max_lag) {
+        ellipsis;
+    }
+
+    /// 偏自相关函数
+    @parallel
+    static Array<float> partial_autocorr(Array<float> data, int max_lag) {
+        ellipsis;
+    }
+
+    /// 差分
+    static Array<float> diff(Array<float> data, {int periods = 1}) {
+        ellipsis;
+    }
+
+    /// 季节性分解
+    @parallel
+    static (Array<float>, Array<float>, Array<float>) seasonal_decompose(
+        Array<float> data,
+        int period
+    ) {
+        ellipsis;
+    }
+
+    /// ARIMA 拟合（简化版）
+    @parallel
+    static Array<float> arima_fit(
+        Array<float> data,
+        int p,
+        int d,
+        int q
+    ) {
+        ellipsis;
+    }
+}
+
+/// 数据标准化
+final class Normalize inherit Object {
+    /// Z-score 标准化
+    @parallel
+    static Array<float> z_score(Array<float> data) {
+        ellipsis;
+    }
+
+    /// Min-Max 归一化到 [0, 1]
+    @parallel
+    static Array<float> min_max(Array<float> data) {
+        ellipsis;
+    }
+
+    /// Min-Max 归一化到指定范围
+    @parallel
+    static Array<float> min_max_range(Array<float> data, float min_val, float max_val) {
+        ellipsis;
+    }
+
+    /// Robust scaling（使用中位数和 IQR）
+    @parallel
+    static Array<float> robust(Array<float> data) {
+        ellipsis;
+    }
+
+    /// L1 归一化
+    @parallel
+    static Array<float> l1_normalize(Array<float> data) {
+        ellipsis;
+    }
+
+    /// L2 归一化
+    @parallel
+    static Array<float> l2_normalize(Array<float> data) {
+        ellipsis;
+    }
+}

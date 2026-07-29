@@ -1,0 +1,469 @@
+/// Candle 语言标准库 API 模板
+/// 展示 List, Map, Set, String 等内置类型的使用方法
+
+int main() {
+    print("=== Candle 标准库 API 演示 ===\n\n");
+
+    // ==================== List API ====================
+
+    print("1. List API:\n");
+
+    // 创建列表
+    List<int> numbers = List<int>();
+
+    // 添加元素
+    numbers.add(10);
+    numbers.add(20);
+    numbers.add(30);
+    numbers.add(40);
+
+    // 获取长度
+    print("Length: ");
+    print(numbers.length());
+    print("\n");
+
+    // 索引访问
+    print("numbers[0]: ");
+    print(numbers[0]);
+    print("\n");
+
+    // 索引赋值
+    numbers[1] = 25;
+    print("After numbers[1] = 25: ");
+    print(numbers[1]);
+    print("\n");
+
+    // 遍历列表
+    print("遍历列表: ");
+    for (int num in numbers) {
+        print(num);
+        print(" ");
+    }
+    print("\n");
+
+    // 检查是否包含元素
+    // if (numbers.contains(20)) {
+    //     print("包含 20\n");
+    // }
+
+    // 清空列表
+    // numbers.clear();
+
+    print("\n");
+
+    // ==================== Map API ====================
+
+    print("2. Map API:\n");
+
+    // 创建 Map
+    Map<String, int> ages = Map<String, int>();
+
+    // 添加键值对
+    ages["Alice"] = 30;
+    ages["Bob"] = 25;
+    ages["Charlie"] = 35;
+
+    // 访问值
+    print("Alice's age: ");
+    print(ages["Alice"]);
+    print("\n");
+
+    // 修改值
+    ages["Alice"] = 31;
+    print("Updated Alice's age: ");
+    print(ages["Alice"]);
+    print("\n");
+
+    // 检查键是否存在
+    // if (ages.containsKey("Bob")) {
+    //     print("包含键 Bob\n");
+    // }
+
+    // 获取所有键
+    // List<String> keys = ages.keys();
+
+    // 获取所有值
+    // List<int> values = ages.values();
+
+    // 获取大小
+    // print("Map size: ");
+    // print(ages.size());
+    // print("\n");
+
+    // 删除键
+    // ages.remove("Charlie");
+
+    print("\n");
+
+    // ==================== Set API ====================
+
+    print("3. Set API (如果支持):\n");
+
+    // 创建 Set
+    // Set<int> uniqueNumbers = Set<int>();
+
+    // 添加元素（自动去重）
+    // uniqueNumbers.add(1);
+    // uniqueNumbers.add(2);
+    // uniqueNumbers.add(2);  // 重复，不会添加
+    // uniqueNumbers.add(3);
+
+    // 检查是否包含
+    // if (uniqueNumbers.contains(2)) {
+    //     print("包含 2\n");
+    // }
+
+    // 获取大小
+    // print("Set size: ");
+    // print(uniqueNumbers.size());
+    // print("\n");
+
+    // 删除元素
+    // uniqueNumbers.remove(2);
+
+    print("Set 可能需要特定实现\n\n");
+
+    // ==================== String API ====================
+
+    print("4. String API:\n");
+
+    String text = "Hello, World!";
+
+    // 获取长度
+    print("Length: ");
+    print(text.length());
+    print("\n");
+
+    // 索引访问字符
+    // char firstChar = text[0];
+    // print("First char: ");
+    // print(firstChar);
+    // print("\n");
+
+    // 字符串连接
+    String greeting = "Hello" + " " + "World";
+    print("Concatenation: ");
+    print(greeting);
+    print("\n");
+
+    // 子字符串
+    // String sub = text.substring(0, 5);
+    // print("Substring: ");
+    // print(sub);
+    // print("\n");
+
+    // 查找子串位置
+    // int index = text.indexOf("World");
+    // print("Index of 'World': ");
+    // print(index);
+    // print("\n");
+
+    // 替换
+    // String replaced = text.replace("World", "Candle");
+    // print("Replaced: ");
+    // print(replaced);
+    // print("\n");
+
+    // 转大写/小写
+    // String upper = text.toUpperCase();
+    // String lower = text.toLowerCase();
+
+    // 去除空白
+    // String trimmed = "  hello  ".trim();
+
+    // 分割字符串
+    // List<String> parts = text.split(",");
+
+    // 判断是否以某字符串开头/结尾
+    // bool starts = text.startsWith("Hello");
+    // bool ends = text.endsWith("!");
+
+    print("\n");
+
+    // ==================== String 迭代 ====================
+
+    print("5. String 字符迭代:\n");
+
+    String word = "Candle";
+    print("Characters in 'Candle': ");
+    for (char c in word) {
+        print(c);
+        print(" ");
+    }
+    print("\n\n");
+
+    // ==================== Math API ====================
+
+    print("6. Math API:\n");
+
+    // 常量
+    print("PI: ");
+    print(Math.PI);
+    print("\n");
+    print("E: ");
+    print(Math.E);
+    print("\n");
+
+    // 基础数学运算
+    print("abs(-5): ");
+    print(Math.abs(-5.0));
+    print("\n");
+
+    print("sqrt(16): ");
+    print(Math.sqrt(16.0));
+    print("\n");
+
+    print("pow(2, 3): ");
+    print(Math.pow(2.0, 3.0));
+    print("\n");
+
+    print("max(10, 20): ");
+    print(Math.max(10.0, 20.0));
+    print("\n");
+
+    print("min(10, 20): ");
+    print(Math.min(10.0, 20.0));
+    print("\n");
+
+    // 三角函数
+    print("sin(PI/2): ");
+    print(Math.sin(Math.PI / 2.0));
+    print("\n");
+
+    print("cos(0): ");
+    print(Math.cos(0.0));
+    print("\n");
+
+    // 取整函数
+    print("floor(3.7): ");
+    print(Math.floor(3.7));
+    print("\n");
+
+    print("ceil(3.2): ");
+    print(Math.ceil(3.2));
+    print("\n");
+
+    print("round(3.5): ");
+    print(Math.round(3.5));
+    print("\n");
+
+    print("\n");
+
+    // ==================== Object API ====================
+
+    print("7. Object API:\n");
+
+    class Person inherit Object {
+        String name;
+        int age;
+
+        Person(String name, int age) {
+            this.name = name;
+            this.age = age;
+        }
+
+        String toString() {
+            return "Person(" + this.name + ", " + this.age + ")";
+        }
+
+        int hashCode() {
+            // 简单的哈希实现
+            return this.age;
+        }
+    }
+
+    Person person = Person("Alice", 30);
+
+    // toString
+    print("toString: ");
+    print(person.toString());
+    print("\n");
+
+    // hashCode
+    print("hashCode: ");
+    print(person.hashCode());
+    print("\n");
+
+    // runtimeType (如果支持)
+    // Type type = person.runtimeType;
+    // print("Type: ");
+    // print(type.name);
+    // print("\n");
+
+    print("\n");
+
+    // ==================== Iterator API ====================
+
+    print("8. Iterator API:\n");
+
+    List<String> fruits = List<String>();
+    fruits.add("Apple");
+    fruits.add("Banana");
+    fruits.add("Cherry");
+
+    // 使用 for-in 遍历（隐式使用迭代器）
+    print("Fruits: ");
+    for (String fruit in fruits) {
+        print(fruit);
+        print(" ");
+    }
+    print("\n");
+
+    // 显式使用迭代器（如果支持）
+    // Iterator<String> iter = fruits.iterator();
+    // while (iter.hasNext()) {
+    //     String fruit = iter.next();
+    //     print(fruit);
+    // }
+
+    print("\n");
+
+    // ==================== Type API ====================
+
+    print("9. Type API (如果支持):\n");
+
+    // 获取类型信息
+    // Type intType = int.runtimeType;
+    // print("Int type name: ");
+    // print(intType.name);
+    // print("\n");
+
+    print("Type reflection 可能需要特定支持\n\n");
+
+    // ==================== 常用工具函数 ====================
+
+    print("10. 常用工具函数:\n");
+
+    // 打印输出
+    print("print() 函数输出文本\n");
+
+    // 类型转换
+    int intValue = 42;
+    double doubleValue = intValue;  // int to double
+    print("Type conversion: ");
+    print(doubleValue);
+    print("\n");
+
+    // 字符串转数字（如果支持）
+    // int parsed = int.parse("123");
+    // double parsedDouble = double.parse("3.14");
+
+    // 数字转字符串（如果支持）
+    // String numStr = intValue.toString();
+
+    print("\n");
+
+    // ==================== 集合操作示例 ====================
+
+    print("11. 集合操作示例:\n");
+
+    // 列表过滤
+    List<int> allNumbers = List<int>();
+    allNumbers.add(1);
+    allNumbers.add(2);
+    allNumbers.add(3);
+    allNumbers.add(4);
+    allNumbers.add(5);
+
+    List<int> evenNumbers = List<int>();
+    for (int num in allNumbers) {
+        if (num % 2 == 0) {
+            evenNumbers.add(num);
+        }
+    }
+
+    print("Even numbers: ");
+    for (int num in evenNumbers) {
+        print(num);
+        print(" ");
+    }
+    print("\n");
+
+    // 列表映射
+    List<int> squared = List<int>();
+    for (int num in allNumbers) {
+        squared.add(num * num);
+    }
+
+    print("Squared: ");
+    for (int num in squared) {
+        print(num);
+        print(" ");
+    }
+    print("\n");
+
+    // 列表求和
+    int sum = 0;
+    for (int num in allNumbers) {
+        sum = sum + num;
+    }
+    print("Sum: ");
+    print(sum);
+    print("\n");
+
+    print("\n=== 标准库 API 演示完成 ===\n");
+
+    return 0;
+}
+
+// ==================== API 总结 ====================
+
+/*
+Candle 标准库 API 概览：
+
+1. List<T> - 动态数组
+   - add(T element)           添加元素
+   - [int index]              索引访问
+   - [int index] = T          索引赋值
+   - length()                 获取长度
+   - contains(T element)      是否包含
+   - remove(T element)        删除元素
+   - clear()                  清空列表
+
+2. Map<K, V> - 键值映射
+   - [K key] = V              设置键值对
+   - [K key]                  获取值
+   - containsKey(K key)       是否包含键
+   - remove(K key)            删除键
+   - keys()                   获取所有键
+   - values()                 获取所有值
+   - size()                   获取大小
+
+3. Set<T> - 无重复集合
+   - add(T element)           添加元素（去重）
+   - contains(T element)      是否包含
+   - remove(T element)        删除元素
+   - size()                   获取大小
+
+4. String - 字符串
+   - length()                 获取长度
+   - [int index]              访问字符
+   - substring(int, int)      子字符串
+   - indexOf(String)          查找位置
+   - replace(String, String)  替换
+   - split(String)            分割
+   - + 运算符                  字符串连接
+
+5. Math - 数学函数
+   - PI, E                    数学常量
+   - abs(x)                   绝对值
+   - sqrt(x)                  平方根
+   - pow(x, y)                幂运算
+   - max(a, b), min(a, b)     最大/最小值
+   - sin, cos, tan            三角函数
+   - floor, ceil, round       取整函数
+
+6. Object - 对象基类
+   - toString()               字符串表示
+   - hashCode()               哈希值
+   - runtimeType              运行时类型
+
+7. Iterator<T> - 迭代器
+   - hasNext()                是否有下一个
+   - next()                   获取下一个
+   - for-in 语法              隐式迭代
+
+8. 工具函数
+   - print(value)             输出到控制台
+   - 类型转换                  隐式/显式转换
+*/

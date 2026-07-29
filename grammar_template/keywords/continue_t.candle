@@ -1,0 +1,9 @@
+/// continue 跳过当前循环体剩余语句，进入下一轮。
+int main() {
+    int sum = 0;
+    for (int i = 0; i < 5; i++) {
+        if (i == 2) { continue; }
+        sum += i;
+    }
+    return sum - 8;
+}

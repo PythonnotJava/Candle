@@ -1,0 +1,10 @@
+int main() {
+    final value = 1;
+    value = 2;
+
+    if (value) {
+        break;
+    }
+
+    return false;
+}

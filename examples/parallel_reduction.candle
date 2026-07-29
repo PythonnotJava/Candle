@@ -1,0 +1,8 @@
+int main() {
+    int total = 0;
+    parallel for (int i = 0; i < 100; i++) {
+        total += i + 1;
+    }
+    print(total);
+    return total - 5050;
+}
