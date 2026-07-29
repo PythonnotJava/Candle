@@ -1,4 +1,9 @@
-<div align="center">
+# Candle
+
+---
+ <div align="center">
+  <img src="assets/logos/logo.png" alt="Logo" width="128" />
+</div>
 
 ---
 
@@ -59,7 +64,7 @@ Candle 旨在提供：
 
 ```bash
 # 克隆仓库
-git clone https://github.com/your-repo/candle.git
+git clone https://github.com/PythonnotJava/candle.git
 cd candle
 
 # 构建编译器（需要 Rust 工具链）
@@ -554,13 +559,4 @@ cargo build --release
 
 本项目采用 Apache-2.0 许可证 - 详见 [LICENSE](LICENSE) 文件。
 
----
 
-## 🌟 致谢
-
-- **LLVM 项目** - 提供强大的编译器基础设施
-- **Rust 社区** - 提供优秀的系统编程语言
-- **AI 技术** - 推动编译器的创新实现
-
-
-<div align="center">
