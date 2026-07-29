@@ -15,6 +15,8 @@
 
 > **"通过关键字一键进行多核并行计算；Candle语法设计完后，剩下完全由Agent基于Rust实现编译器，基于GPT5.5、GPT5.6SOL、Opus4.8、Opus5、DeepseekV4pro、Grok4.5、Sonnet5这些LLM串行实现"**
 
+> Candle完全由[RemindAI](https://github.com/PythonnotJava/RemindAI)设计
+
 Candle 旨在提供：
 
 - 🚀 **原生性能** - 编译到原生机器码，无运行时开销
