@@ -2,7 +2,7 @@
 
 ---
  <div align="center">
-  <img src="assets/logos/logo.png" alt="Logo" width="128" />
+  <img src="assets/logo/logo.png" alt="Logo" width="128" />
 </div>
 
 ---
