@@ -50,83 +50,83 @@ final class File inherit Object {
     ///
     /// 文本模式下返回解码后的字符串；二进制模式下需使用 [readBytes]。
     /// 文件不可读或读取失败时抛出 I/O 异常。
-    String read() { ellipsis; }
+    String read() { unimplemented(); }
 
     /// 读取并返回下一行内容（不含行结束符）。
     ///
     /// 到达文件末尾时返回 null。仅适用于文本模式。
-    String? readLine() { ellipsis; }
+    String? readLine() { unimplemented(); }
 
     /// 读取并返回文件的所有行（不含行结束符）。
     ///
     /// 仅适用于文本模式。
-    List<String> readLines() { ellipsis; }
+    List<String> readLines() { unimplemented(); }
 
     /// 读取并返回指定数量的字节。
     ///
     /// [count] 为 -1 时读取全部剩余内容。仅适用于二进制模式。
-    List<int> readBytes(int count = -1) { ellipsis; }
+    List<int> readBytes(int count = -1) { unimplemented(); }
 
     /// 将字符串 [value] 写入文件。
     ///
     /// 仅适用于文本模式。
-    void write(String value) { ellipsis; }
+    void write(String value) { unimplemented(); }
 
     /// 将字节列表 [bytes] 写入文件。
     ///
     /// 仅适用于二进制模式。
-    void writeBytes(List<int> bytes) { ellipsis; }
+    void writeBytes(List<int> bytes) { unimplemented(); }
 
     /// 将字符串 [value] 和行结束符写入文件。
     ///
     /// 仅适用于文本模式。
-    void writeLine(String value) { ellipsis; }
+    void writeLine(String value) { unimplemented(); }
 
     /// 将缓冲区内容刷新到磁盘。
-    void flush() { ellipsis; }
+    void flush() { unimplemented(); }
 
     /// 关闭文件并释放系统资源。
     ///
     /// 关闭后的文件对象不可再进行读写操作。
-    void close() { ellipsis; }
+    void close() { unimplemented(); }
 
     /// 返回当前文件位置（从文件起始位置的字节偏移量）。
-    int tell() { ellipsis; }
+    int tell() { unimplemented(); }
 
     /// 将文件位置移动到指定偏移量，并返回新的位置。
     ///
     /// [offset] 是相对于 [origin] 的字节偏移量；
     /// [origin] 指定起始位置，默认为文件开头。
-    int seek(int offset, SeekOrigin origin = SeekOrigin.start) { ellipsis; }
+    int seek(int offset, SeekOrigin origin = SeekOrigin.start) { unimplemented(); }
 
     /// 将文件截断或扩展到指定 [length] 字节。
-    void truncate(int length) { ellipsis; }
+    void truncate(int length) { unimplemented(); }
 
     /// 将当前文件复制到 [destination] 路径。
     ///
     /// 目标文件已存在时抛出异常。
-    void copy(String destination) { ellipsis; }
+    void copy(String destination) { unimplemented(); }
 
     /// 将当前文件重命名或移动到 [destination] 路径。
-    void rename(String destination) { ellipsis; }
+    void rename(String destination) { unimplemented(); }
 
     /// 以文本模式读取文件的全部内容并返回字符串。
     ///
     /// 这是便捷方法，等价于以只读文本模式打开文件并调用 [read]。
-    String readText() { ellipsis; }
+    String readText() { unimplemented(); }
 
     /// 以文本模式将 [value] 写入文件，覆盖原有内容。
     ///
     /// 这是便捷方法，等价于以只写文本模式打开文件并调用 [write]。
-    void writeText(String value) { ellipsis; }
+    void writeText(String value) { unimplemented(); }
 
     /// 以追加模式将 [value] 写入文件末尾。
     ///
     /// 这是便捷方法，等价于以追加文本模式打开文件并调用 [write]。
-    void appendText(String value) { ellipsis; }
+    void appendText(String value) { unimplemented(); }
 
     /// 从文件系统中删除此文件。
     ///
     /// 文件不存在或权限不足时抛出 I/O 异常。
-    void delete() { ellipsis; }
+    void delete() { unimplemented(); }
 }

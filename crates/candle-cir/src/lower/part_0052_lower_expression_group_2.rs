@@ -244,8 +244,7 @@ impl<'a> FunctionBuilder<'a> {
                         }
                         _ => {
                             let function = self
-                                .extension_for(object_type)
-                                .and_then(|extension| extension.getters.get(&member.text))
+                                .extension_getter(object_type, &member.text)
                                 .map(|value| value.0.clone())
                                 .ok_or_else(|| {
                                     error(format!("unknown String member `{}`", member.text))
@@ -256,8 +255,7 @@ impl<'a> FunctionBuilder<'a> {
                 }
                 let CirType::Object(class_id) = object_type else {
                     if let Some(function) = self
-                        .extension_for(object_type)
-                        .and_then(|extension| extension.getters.get(&member.text))
+                        .extension_getter(object_type, &member.text)
                         .map(|value| value.0.clone())
                     {
                         return self.lower_extension_call(object, object_type, function, &[]);
@@ -409,6 +407,52 @@ impl<'a> FunctionBuilder<'a> {
                         _ => Err(error(format!("unknown Set member `{}`", member.text))),
                     };
                 }
+                if class.name.starts_with("Array__") {
+                    // `size` / `ndim` / `dtype` / `shape` live in the runtime
+                    // payload, not in the object's field slots, so they cannot be
+                    // a plain FieldGet (that returned 0 in the native backend).
+                    let array_object = self.lower_expression(object)?;
+                    return match member.text.as_str() {
+                        "size" => {
+                            let result = self.value(CirType::Int);
+                            self.emit(Instruction::ArraySize {
+                                result,
+                                array: array_object,
+                            });
+                            Ok(result)
+                        }
+                        "ndim" => {
+                            let result = self.value(CirType::Int);
+                            self.emit(Instruction::ArrayNdim {
+                                result,
+                                array: array_object,
+                            });
+                            Ok(result)
+                        }
+                        "dtype" => {
+                            let result = self.value(CirType::Int);
+                            self.emit(Instruction::ArrayDtype {
+                                result,
+                                array: array_object,
+                            });
+                            Ok(result)
+                        }
+                        "shape" => {
+                            let list = self
+                                .classes
+                                .get("List__int")
+                                .ok_or_else(|| error("missing `List__int`"))?;
+                            let result = self.value(CirType::Object(list.id));
+                            self.emit(Instruction::ArrayShape {
+                                result,
+                                array: array_object,
+                                list_type_id: list.id,
+                            });
+                            Ok(result)
+                        }
+                        _ => Err(error(format!("unknown Array member `{}`", member.text))),
+                    };
+                }
                 if class.name.starts_with("List__") {
                     let list_object = self.lower_expression(object)?;
                     return match member.text.as_str() {
@@ -440,7 +484,21 @@ impl<'a> FunctionBuilder<'a> {
                             });
                             Ok(result)
                         }
-                        _ => Err(error(format!("unknown List member `{}`", member.text))),
+                        _ => {
+                            // `reflect List<T> { ... getter }` fields.
+                            let receiver_type = CirType::Object(class_id);
+                            if let Some((function, _)) =
+                                self.extension_getter(receiver_type, &member.text)
+                            {
+                                return self.lower_extension_call(
+                                    object,
+                                    receiver_type,
+                                    function,
+                                    &[],
+                                );
+                            }
+                            Err(error(format!("unknown List member `{}`", member.text)))
+                        }
                     };
                 }
                 if class.name == "File"
@@ -523,8 +581,7 @@ impl<'a> FunctionBuilder<'a> {
                 }
                 let Some((index, ty)) = class.fields.get(&member.text).copied() else {
                     if let Some(function) = self
-                        .extension_for(object_type)
-                        .and_then(|extension| extension.getters.get(&member.text))
+                        .extension_getter(object_type, &member.text)
                         .map(|value| value.0.clone())
                     {
                         return self.lower_extension_call(object, object_type, function, &[]);

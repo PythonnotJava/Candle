@@ -327,8 +327,18 @@ impl DeclarationParser<'_, '_> {
             "expected `(` after constructor",
         )?;
         let mut parameters = Vec::new();
+        let mut named_group = false;
         if !self.at(TokenKind::RightParen) {
             loop {
+                // `{` opens the named-parameter group, allowing
+                //     C(this.a, {int b = 0})
+                if !named_group && self.at(TokenKind::LeftBrace) {
+                    self.advance();
+                    named_group = true;
+                    if self.at(TokenKind::RightBrace) {
+                        break;
+                    }
+                }
                 let parameter_start = self.current().span;
                 if self.consume(TokenKind::This) {
                     self.expect(TokenKind::Dot, "P0098", "expected `.` after `this`")?;
@@ -338,21 +348,41 @@ impl DeclarationParser<'_, '_> {
                         name: field,
                     });
                 } else {
+                    let required = self.consume(TokenKind::Required);
                     let ty = self.parse_type()?;
                     let name = self.parse_name("P0100", "expected parameter name")?;
+                    let default_value = if self.consume(TokenKind::Equal) {
+                        Some(self.parse_expression()?)
+                    } else {
+                        None
+                    };
+                    let end = default_value
+                        .as_ref()
+                        .map(Expression::span)
+                        .unwrap_or(name.span);
                     parameters.push(ConstructorParameter::Value(Parameter {
-                        span: join(parameter_start, name.span),
+                        span: join(parameter_start, end),
                         ty,
                         name,
-                        required: false,
-                        named: false,
-                        default_value: None,
+                        required,
+                        named: named_group,
+                        default_value,
                     }));
                 }
                 if !self.consume(TokenKind::Comma) {
                     break;
                 }
+                if named_group && self.at(TokenKind::RightBrace) {
+                    break;
+                }
             }
+        }
+        if named_group {
+            self.expect(
+                TokenKind::RightBrace,
+                "P0131",
+                "expected `}` after named parameters",
+            )?;
         }
         self.expect(
             TokenKind::RightParen,
@@ -411,9 +441,19 @@ impl DeclarationParser<'_, '_> {
             "expected `(` after function name",
         )?;
         let mut parameters = Vec::new();
-        let named_group = self.consume(TokenKind::LeftBrace);
-        if !(self.at(TokenKind::RightParen) || (named_group && self.at(TokenKind::RightBrace))) {
+        let mut named_group = false;
+        if !self.at(TokenKind::RightParen) {
             loop {
+                // A `{` opens the named-parameter group at *any* position, so a
+                // signature may mix positional and named parameters:
+                //     int f(int a, {int b = 0})
+                if !named_group && self.at(TokenKind::LeftBrace) {
+                    self.advance();
+                    named_group = true;
+                    if self.at(TokenKind::RightBrace) {
+                        break;
+                    }
+                }
                 let parameter_start = self.current().span;
                 let required = self.consume(TokenKind::Required);
                 let ty = self.parse_type()?;

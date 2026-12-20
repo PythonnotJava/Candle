@@ -17,3 +17,4 @@ include!("parts/part_014_evaluate.rs");
 include!("parts/part_015_evaluate_unary.rs");
 include!("parts/part_016_decode_interpreter_text.rs");
 include!("parts/part_017_run.rs");
+include!("parts/part_018_array.rs");

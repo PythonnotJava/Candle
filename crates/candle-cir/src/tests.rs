@@ -86,6 +86,7 @@ int main() {
                 instruction,
                 Instruction::ParallelForRun {
                     reduction_local: None,
+                    reduction: None,
                     ..
                 }
             ))
@@ -113,6 +114,7 @@ int main() {
                 instruction,
                 Instruction::ParallelForRun {
                     reduction_local: Some(_),
+                    reduction: Some(crate::ParallelReductionOp::Add),
                     ..
                 }
             ))

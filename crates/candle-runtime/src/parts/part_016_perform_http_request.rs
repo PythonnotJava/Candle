@@ -290,6 +290,9 @@ pub extern "C" fn candle_rt_file_open(
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn candle_rt_file_closed(handle: *mut CandleObject) -> bool {
+    if handle.is_null() {
+        return false;
+    }
     matches!(
         &unsafe { &*handle }.payload,
         ObjectPayload::FileHandle { file: None, .. }
@@ -297,6 +300,9 @@ pub extern "C" fn candle_rt_file_closed(handle: *mut CandleObject) -> bool {
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn candle_rt_file_readable(handle: *mut CandleObject) -> bool {
+    if handle.is_null() {
+        return false;
+    }
     matches!(
         &unsafe { &*handle }.payload,
         ObjectPayload::FileHandle {
@@ -307,6 +313,9 @@ pub extern "C" fn candle_rt_file_readable(handle: *mut CandleObject) -> bool {
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn candle_rt_file_writable(handle: *mut CandleObject) -> bool {
+    if handle.is_null() {
+        return false;
+    }
     matches!(
         &unsafe { &*handle }.payload,
         ObjectPayload::FileHandle {
@@ -317,6 +326,9 @@ pub extern "C" fn candle_rt_file_writable(handle: *mut CandleObject) -> bool {
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn candle_rt_file_seekable(handle: *mut CandleObject) -> bool {
+    if handle.is_null() {
+        return false;
+    }
     matches!(
         &unsafe { &*handle }.payload,
         ObjectPayload::FileHandle { file: Some(_), .. }
@@ -381,6 +393,9 @@ fn encode_file_text(text: &[u8], encoding: i64) -> Result<Vec<u8>, ()> {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn candle_rt_file_read(handle: *mut CandleObject) -> *mut CandleObject {
+    if handle.is_null() {
+        return ptr::null_mut();
+    }
     let ObjectPayload::FileHandle {
         file,
         path,
@@ -421,6 +436,9 @@ pub extern "C" fn candle_rt_file_read(handle: *mut CandleObject) -> *mut CandleO
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn candle_rt_file_read_line(handle: *mut CandleObject) -> *mut CandleObject {
+    if handle.is_null() {
+        return ptr::null_mut();
+    }
     let ObjectPayload::FileHandle {
         file,
         path,
@@ -489,6 +507,9 @@ pub extern "C" fn candle_rt_file_read_lines(
     handle: *mut CandleObject,
     list_type_id: u32,
 ) -> *mut CandleObject {
+    if handle.is_null() {
+        return ptr::null_mut();
+    }
     let ObjectPayload::FileHandle {
         file,
         path,
@@ -548,6 +569,9 @@ pub extern "C" fn candle_rt_file_read_bytes(
     count: i64,
     list_type_id: u32,
 ) -> *mut CandleObject {
+    if handle.is_null() {
+        return ptr::null_mut();
+    }
     let ObjectPayload::FileHandle {
         file,
         path,
@@ -596,6 +620,9 @@ pub extern "C" fn candle_rt_file_read_bytes(
 
 #[unsafe(no_mangle)]
 pub extern "C" fn candle_rt_file_write_bytes(handle: *mut CandleObject, bytes: *mut CandleObject) {
+    if handle.is_null() {
+        return;
+    }
     let values = match &unsafe { &*bytes }.payload {
         ObjectPayload::List {
             elements,
@@ -649,6 +676,9 @@ pub extern "C" fn candle_rt_file_write(
     value: *mut CandleObject,
     newline: bool,
 ) {
+    if handle.is_null() {
+        return;
+    }
     let Some(bytes) = managed_string_bytes(value) else {
         return;
     };
@@ -691,6 +721,9 @@ pub extern "C" fn candle_rt_file_write(
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn candle_rt_file_flush(handle: *mut CandleObject) {
+    if handle.is_null() {
+        return;
+    }
     if let ObjectPayload::FileHandle {
         file: Some(file),
         path,
@@ -704,12 +737,18 @@ pub extern "C" fn candle_rt_file_flush(handle: *mut CandleObject) {
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn candle_rt_file_close(handle: *mut CandleObject) {
+    if handle.is_null() {
+        return;
+    }
     if let ObjectPayload::FileHandle { file, .. } = &mut unsafe { &mut *handle }.payload {
         file.take();
     }
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn candle_rt_file_tell(handle: *mut CandleObject) -> i64 {
+    if handle.is_null() {
+        return -1;
+    }
     if let ObjectPayload::FileHandle {
         file: Some(file),
         path,
@@ -730,6 +769,9 @@ pub extern "C" fn candle_rt_file_tell(handle: *mut CandleObject) -> i64 {
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn candle_rt_file_seek(handle: *mut CandleObject, offset: i64, origin: i64) -> i64 {
+    if handle.is_null() {
+        return -1;
+    }
     if let ObjectPayload::FileHandle {
         file: Some(file),
         path,
@@ -759,6 +801,9 @@ pub extern "C" fn candle_rt_file_seek(handle: *mut CandleObject, offset: i64, or
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn candle_rt_file_truncate(handle: *mut CandleObject, length: i64) {
+    if handle.is_null() {
+        return;
+    }
     if length < 0 {
         set_typed_exception(21, "truncate length must be non-negative");
         return;
@@ -1018,7 +1063,7 @@ pub extern "C" fn candle_rt_gc_shutdown() {
         scheduler.timers.clear();
         scheduler.next_timer_sequence = 0;
     }
-    *pending_exception().lock().expect("exception lock poisoned") = 0;
+    unsafe { *pending_exception() = std::ptr::null_mut() };
     ACTIVE_PARALLEL_REGIONS.store(0, Ordering::SeqCst);
     GC_SAFEPOINT_REQUESTED.store(false, Ordering::SeqCst);
     let mut heap = heap().lock().expect("Candle heap lock poisoned");

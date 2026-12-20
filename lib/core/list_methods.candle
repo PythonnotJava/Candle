@@ -1,0 +1,122 @@
+/// List<int> / List<String> 的 reflect 方法（已进 prelude，无需 import）
+///
+/// 注意：`reflect` 方法里**不要改 `this`**（`this.add(...)` / `this[i] = ...` /
+/// `this.sortAscending()`）。
+/// 解释器按值传递 List，扩展方法拿到的是一份拷贝，改它不会写回调用方的 List
+/// （原生后端会写回）—— 这就成了两端行为不一致。所以这里的方法全部是**只读**
+/// 或**返回新 List**。
+
+reflect List<int> {
+    /// 求和
+    int sumOf() {
+        int total = 0;
+        Iterator<int> it = this.iterator();
+        when (it.moveNext()) {
+            total = total + it.current;
+        }
+        return total;
+    }
+
+    int maxOf() {
+        if (this.isEmpty) {
+            return 0;
+        }
+        int best = this[0];
+        Iterator<int> it = this.iterator();
+        when (it.moveNext()) {
+            if (it.current > best) {
+                best = it.current;
+            }
+        }
+        return best;
+    }
+
+    int minOf() {
+        if (this.isEmpty) {
+            return 0;
+        }
+        int best = this[0];
+        Iterator<int> it = this.iterator();
+        when (it.moveNext()) {
+            if (it.current < best) {
+                best = it.current;
+            }
+        }
+        return best;
+    }
+
+    /// 返回升序的新 List（插入排序，不改 this）
+    List<int> sortedAscending() {
+        List<int> out = [];
+        int i = 0;
+        when (i < this.length) {
+            out.add(this[i]);
+            i = i + 1;
+        }
+        int k = 1;
+        when (k < out.length) {
+            int key = out[k];
+            int j = k - 1;
+            when (j >= 0 && out[j] > key) {
+                out[j + 1] = out[j];
+                j = j - 1;
+            }
+            out[j + 1] = key;
+            k = k + 1;
+        }
+        return out;
+    }
+
+    /// 返回逆序的新 List
+    List<int> reversed() {
+        List<int> out = [];
+        int i = this.length - 1;
+        when (i >= 0) {
+            out.add(this[i]);
+            i = i - 1;
+        }
+        return out;
+    }
+
+    /// 线性查找，找不到返回 -1
+    int indexOfValue(int needle) {
+        int i = 0;
+        when (i < this.length) {
+            if (this[i] == needle) {
+                return i;
+            }
+            i = i + 1;
+        }
+        return -1;
+    }
+
+    /// 是否包含（用 indexOfValue 实现）
+    bool containsSlow(int needle) => this.indexOfValue(needle) >= 0;
+}
+
+reflect List<String> {
+    /// 用分隔符拼接
+    String joinWith(String separator) {
+        String out = "";
+        int i = 0;
+        when (i < this.length) {
+            if (i > 0) {
+                out = out + separator;
+            }
+            out = out + this[i];
+            i = i + 1;
+        }
+        return out;
+    }
+
+    int indexOfText(String needle) {
+        int i = 0;
+        when (i < this.length) {
+            if (this[i] == needle) {
+                return i;
+            }
+            i = i + 1;
+        }
+        return -1;
+    }
+}

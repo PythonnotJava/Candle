@@ -194,7 +194,6 @@ pub enum Statement {
     Continue(Span),
     Return(ReturnStatement),
     Yield(YieldStatement),
-    Ellipsis(Span),
     Throw(ThrowStatement),
     Try(TryStatement),
     Parallel(ParallelStatement),
@@ -576,6 +575,8 @@ pub enum BinaryOperator {
     ShiftLeft,
     ShiftRight,
     UnsignedShiftRight,
+    Power,
+    FloorDivide,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

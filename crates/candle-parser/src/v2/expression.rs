@@ -212,7 +212,13 @@ impl ExpressionParser<'_, '_> {
                 break;
             }
             self.advance();
-            let right = self.parse_precedence(precedence + 1)?;
+            // `**` is the only right-associative operator: 2 ** 3 ** 2 == 2 ** (3 ** 2).
+            let next_min = if operator == BinaryOperator::Power {
+                precedence
+            } else {
+                precedence + 1
+            };
+            let right = self.parse_precedence(next_min)?;
             let span = join(left.span(), right.span());
             left = Expression::Binary {
                 left: Box::new(left),
@@ -390,7 +396,9 @@ impl ExpressionParser<'_, '_> {
             self.diagnostics.truncate(saved_diagnostics);
             return None;
         };
-        if arguments.is_empty() || !self.at(TokenKind::LeftParen) {
+        // `Type(args)` is a constructor / generic call; `Type.` is a static member
+        // access on a generic type, e.g. `Array<float>._allocate(shape, 1)`.
+        if arguments.is_empty() || !(self.at(TokenKind::LeftParen) || self.at(TokenKind::Dot)) {
             self.cursor = saved_cursor;
             self.diagnostics.truncate(saved_diagnostics);
             return None;

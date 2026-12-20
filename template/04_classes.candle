@@ -1,441 +1,146 @@
-/// Candle 语言类和继承模板
-/// 展示类定义、继承、接口、扩展等面向对象特性
+/// 语法模板 04：类、继承、接口与类型扩展
+///
+/// 三个关键词各自的分工：
+///   class      —— 类
+///   inherit    —— 单继承（Candle 只支持单继承）
+///   implement  —— 实现由 `ellipsis class` 声明的接口
+///   reflect    —— 给已有类型外挂方法（不写 class）
 
-// ==================== 基础类定义 ====================
-
-/// 简单类定义
-class Point {
-    int x;
-    int y;
-
-    /// 构造函数
-    Point(int x, int y) {
-        this.x = x;
-        this.y = y;
-    }
-
-    /// 实例方法
-    void display() {
-        print("Point(");
-        print(this.x);
-        print(", ");
-        print(this.y);
-        print(")\n");
-    }
-
-    /// 计算距离
-    double distanceTo(Point other) {
-        int dx = this.x - other.x;
-        int dy = this.y - other.y;
-        return Math.sqrt((dx * dx + dy * dy));
-    }
-}
-
-// ==================== 静态成员 ====================
-
-class Counter {
-    /// 静态字段（类级别共享）
-    static int count = 0;
-
-    int id;
-
-    Counter() {
-        Counter.count = Counter.count + 1;
-        this.id = Counter.count;
-    }
-
-    /// 静态方法
-    static int getCount() {
-        return Counter.count;
-    }
-
-    void displayId() {
-        print("Counter ID: ");
-        print(this.id);
-        print("\n");
-    }
-}
-
-// ==================== Final 不可变字段 ====================
-
-class Config {
-    /// final 字段必须在构造时初始化，之后不能修改
-    final String appName;
-    final int version;
-
-    Config(String appName, int version) {
-        this.appName = appName;
-        this.version = version;
-    }
-}
-
-// ==================== 单继承 ====================
-
-/// 父类
-class Animal inherit Object {
+class Shape {
     String name;
-    int age;
 
-    Animal(String name, int age) {
-        this.name = name;
-        this.age = age;
-    }
+    Shape(this.name);
 
-    void eat() {
-        print(this.name);
-        print(" is eating\n");
-    }
+    double area() => 0.0;
 
-    void speak() {
-        print("Animal speaks\n");
-    }
+    String describe() => this.name;
 }
 
-/// 子类继承父类
-class Dog inherit Animal {
-    String breed;
+class Circle inherit Shape {
+    double radius;
 
-    /// 构造函数调用父类构造函数
-    Dog(String name, int age, String breed) : super(name, age) {
-        this.breed = breed;
-    }
+    // 注意：用 `: super(...)` 时，字段必须在构造器里显式赋值，
+    // 写成 `Circle(this.radius) : super("circle");` 才会初始化 radius。
+    Circle(this.radius) : super("circle");
 
-    /// 重写父类方法
-    void speak() {
-        print(this.name);
-        print(" says: Woof!\n");
-    }
-
-    /// 调用父类方法
-    void parentSpeak() {
-        super.speak();
-    }
-
-    /// 子类特有方法
-    void wagTail() {
-        print(this.name);
-        print(" is wagging tail\n");
-    }
+    @override
+    double area() => 3.141592653589793 * this.radius * this.radius;
 }
 
-/// 多层继承
-class Puppy inherit Dog {
-    Puppy(String name, String breed) : super(name, 1, breed) {
-    }
+// ==================== 接口（ellipsis class） ====================
 
-    void speak() {
-        print(this.name);
-        print(" says: Yip yip!\n");
-    }
-}
-
-// ==================== 接口定义 ====================
-
-/// 接口定义抽象行为
-interface Drawable {
+ellipsis class Drawable {
     void draw();
-    void move(int dx, int dy);
 }
 
-interface Clickable {
+ellipsis class Clickable {
     void onClick();
 }
 
-// ==================== 实现接口 ====================
-
-/// 类可以实现一个或多个接口
-class Button implements Drawable, Clickable {
-    int x;
-    int y;
+// 一个类可以 implement 多个接口
+class Button implement Drawable, Clickable {
     String label;
 
-    Button(int x, int y, String label) {
-        this.x = x;
-        this.y = y;
-        this.label = label;
-    }
+    Button(this.label);
 
-    /// 实现 Drawable 接口
+    // 接口方法不要写 @override（S0072），因为接口不是父类
     void draw() {
-        print("Drawing button '");
-        print(this.label);
-        print("' at (");
-        print(this.x);
-        print(", ");
-        print(this.y);
-        print(")\n");
+        print("draw " + this.label);
     }
 
-    void move(int dx, int dy) {
-        this.x = this.x + dx;
-        this.y = this.y + dy;
-    }
-
-    /// 实现 Clickable 接口
     void onClick() {
-        print("Button '");
-        print(this.label);
-        print("' clicked\n");
+        print("click " + this.label);
     }
 }
 
-// ==================== 抽象类（通过接口模拟）====================
+// ==================== 抽象能力用接口表达 ====================
 
-/// Candle 可能不支持 abstract 关键字，使用接口代替
-interface Shape {
-    double area();
+ellipsis class Polygon {
     double perimeter();
 }
 
-class Circle implements Shape {
-    double radius;
+class Square implement Polygon {
+    double side;
 
-    Circle(double radius) {
-        this.radius = radius;
-    }
+    Square(this.side);
 
-    double area() {
-        return Math.PI * this.radius * this.radius;
-    }
-
-    double perimeter() {
-        return 2.0 * Math.PI * this.radius;
-    }
+    double perimeter() => this.side * 4.0;
 }
 
-class Rectangle implements Shape {
-    double width;
-    double height;
+// ==================== static 成员 ====================
 
-    Rectangle(double width, double height) {
-        this.width = width;
-        this.height = height;
-    }
+class Color {
+    final int r;
+    final int g;
+    final int b;
 
-    double area() {
-        return this.width * this.height;
-    }
+    Color(this.r, this.g, this.b);
 
-    double perimeter() {
-        return 2.0 * (this.width + this.height);
-    }
-}
-
-// ==================== 类型扩展 ====================
-
-/// 扩展现有类型添加新方法
-extension int {
-    /// 判断是否为偶数
-    bool isEven() {
-        return this % 2 == 0;
-    }
-
-    /// 判断是否为奇数
-    bool isOdd() {
-        return this % 2 != 0;
-    }
-
-    /// 计算阶乘
-    int factorial() {
-        if (this <= 1) {
-            return 1;
-        }
-        int result = 1;
-        for (int i = 2; i <= this; i = i + 1) {
-            result = result * i;
-        }
-        return result;
-    }
-}
-
-extension double {
-    /// 保留指定小数位
-    double round(int decimals) {
-        double multiplier = Math.pow(10.0, decimals);
-        return Math.round(this * multiplier) / multiplier;
-    }
-
-    /// 绝对值
-    double abs() {
-        return Math.abs(this);
-    }
-}
-
-extension String {
-    /// 转大写
-    String toUpper() {
-        // 实际实现需要运行时支持
-        return this;
-    }
-
-    /// 重复字符串
-    String repeat(int count) {
-        String result = "";
-        for (int i = 0; i < count; i = i + 1) {
-            result = result + this;
-        }
-        return result;
-    }
+    static final Color red = Color(255, 0, 0);
+    static Color blue() => Color(0, 0, 255);
+    static int channels => 3;
 }
 
 // ==================== 访问控制 ====================
 
-class BankAccount {
-    /// 公开字段
-    public String accountNumber;
+class Vault {
+    private int secret;
+    public int visible;
 
-    /// 私有字段（外部不可访问）
-    private double balance;
+    public Vault(this.secret, this.visible);
 
-    BankAccount(String accountNumber, double initialBalance) {
-        this.accountNumber = accountNumber;
-        this.balance = initialBalance;
-    }
+    private int doubleSecret() => this.secret * 2;
 
-    /// 公开方法
-    public double getBalance() {
-        return this.balance;
-    }
-
-    /// 私有方法（外部不可调用）
-    private bool validateAmount(double amount) {
-        return amount > 0.0;
-    }
-
-    public void deposit(double amount) {
-        if (this.validateAmount(amount)) {
-            this.balance = this.balance + amount;
-        }
-    }
-
-    public void withdraw(double amount) {
-        if (this.validateAmount(amount) && this.balance >= amount) {
-            this.balance = this.balance - amount;
-        }
-    }
+    public int reveal() => this.doubleSecret();
 }
 
 // ==================== 泛型类 ====================
 
-/// 泛型类可以处理多种类型
 class Box<T> {
     T value;
 
-    Box(T value) {
-        this.value = value;
-    }
+    Box(this.value);
 
-    T getValue() {
-        return this.value;
-    }
-
-    void setValue(T newValue) {
-        this.value = newValue;
-    }
+    T get() => this.value;
 }
 
-// ==================== 综合示例 ====================
+// ==================== reflect 类型扩展 ====================
+
+reflect int {
+    bool isEven() => this % 2 == 0;
+}
+
+reflect String {
+    int doubledLength() => this.length * 2;
+}
 
 int main() {
-    print("=== Candle 类和继承演示 ===\n\n");
+    Circle circle = Circle(2.0);
+    Shape shape = circle;
+    print(shape.area());
+    print(shape.describe());
 
-    // 基础类
-    print("1. 基础类:\n");
-    Point p1 = Point(0, 0);
-    Point p2 = Point(3, 4);
-    p1.display();
-    p2.display();
-    print("\n");
+    Button button = Button("ok");
+    button.draw();
+    button.onClick();
 
-    // 静态成员
-    print("2. 静态成员:\n");
-    Counter c1 = Counter();
-    Counter c2 = Counter();
-    Counter c3 = Counter();
-    c1.displayId();
-    c2.displayId();
-    c3.displayId();
-    print("Total count: ");
-    print(Counter.getCount());
-    print("\n\n");
+    Drawable drawable = button;   // 用接口类型持有实现类
+    drawable.draw();
 
-    // 继承
-    print("3. 继承:\n");
-    Dog dog = Dog("Buddy", 3, "Golden Retriever");
-    dog.eat();
-    dog.speak();
-    dog.parentSpeak();
-    dog.wagTail();
-    print("\n");
+    print(Square(3.0).perimeter());
 
-    // 多层继承
-    Puppy puppy = Puppy("Max", "Beagle");
-    puppy.speak();
-    print("\n");
+    print(Color.red.r);
+    print(Color.blue().b);
+    print(Color.channels);
 
-    // 接口实现
-    print("4. 接口实现:\n");
-    Button btn = Button(100, 200, "Submit");
-    btn.draw();
-    btn.onClick();
-    btn.move(10, 20);
-    btn.draw();
-    print("\n");
+    Vault vault = Vault(21, 7);
+    print(vault.visible);
+    print(vault.reveal());
 
-    // 多态
-    print("5. 多态:\n");
-    Circle circle = Circle(5.0);
-    Rectangle rect = Rectangle(4.0, 6.0);
-    print("Circle area: ");
-    print(circle.area());
-    print("\n");
-    print("Rectangle area: ");
-    print(rect.area());
-    print("\n\n");
+    Box<int> number = Box<int>(42);
+    print(number.get());
 
-    // 扩展方法
-    print("6. 扩展方法:\n");
-    if (4.isEven()) {
-        print("4 is even\n");
-    }
-    if (5.isOdd()) {
-        print("5 is odd\n");
-    }
-    print("5! = ");
-    print(5.factorial());
-    print("\n");
-
-    String repeated = "Hi".repeat(3);
-    print(repeated);
-    print("\n\n");
-
-    // 泛型类
-    print("7. 泛型类:\n");
-    Box<int> intBox = Box<int>(42);
-    print("Int box: ");
-    print(intBox.getValue());
-    print("\n");
-
-    Box<String> stringBox = Box<String>("Hello");
-    print("String box: ");
-    print(stringBox.getValue());
-    print("\n\n");
-
-    // 访问控制
-    print("8. 访问控制:\n");
-    BankAccount account = BankAccount("123456", 1000.0);
-    print("Account: ");
-    print(account.accountNumber);
-    print("\n");
-    print("Balance: ");
-    print(account.getBalance());
-    print("\n");
-    account.deposit(500.0);
-    print("After deposit: ");
-    print(account.getBalance());
-    print("\n");
-
-    print("\n=== 演示完成 ===\n");
-
+    print(4.isEven());
+    print("Candle".doubledLength());
     return 0;
 }

@@ -1,0 +1,25 @@
+import convert;
+
+/// 兼容旧写法的顶层函数层（需要显式 `import core.list_ext;`）
+///
+/// 方法版在 `lib/core/list_methods.candle`（已进 prelude，无需 import）。
+
+int sumInts(List<int> values) => values.sumOf();
+int maxInt(List<int> values) => values.maxOf();
+int minInt(List<int> values) => values.minOf();
+List<int> sortedInts(List<int> values) => values.sortedAscending();
+List<int> reversedInts(List<int> values) => values.reversed();
+int indexOfInt(List<int> values, int needle) => values.indexOfValue(needle);
+
+String joinInts(List<int> values, String separator) {
+    String out = "";
+    int i = 0;
+    when (i < values.length) {
+        if (i > 0) {
+            out = out + separator;
+        }
+        out = out + intToString(values[i]);
+        i = i + 1;
+    }
+    return out;
+}

@@ -16,23 +16,23 @@ final class Map<K, V> inherit Object {
     /// 当映射中不存在 [key] 时抛出键缺失异常。
     @operator
     V __get__(K key) {
-        ellipsis;
+        unimplemented();
     }
 
     /// 将 [key] 与 [value] 关联；若键已存在则替换旧值。
     @operator
     void __set__(K key, V value) {
-        ellipsis;
+        unimplemented();
     }
 
     /// 返回映射中是否包含与 [key] 相等的键。
     bool containsKey(K key) {
-        ellipsis;
+        unimplemented();
     }
 
     /// 删除 [key] 及其关联值，并返回是否找到该键。
     bool remove(K key) {
-        ellipsis;
+        unimplemented();
     }
 
     /// 返回映射中全部键的可迭代视图。

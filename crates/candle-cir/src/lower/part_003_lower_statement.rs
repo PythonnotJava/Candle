@@ -192,22 +192,6 @@ impl<'a> FunctionBuilder<'a> {fn lower_statement(&mut self, statement: &Statemen
                 self.current = resume_block;
                 Ok(())
             }
-            Statement::Ellipsis(span) => {
-                let value = self.value(CirType::String);
-                self.emit(Instruction::ConstString {
-                    result: value,
-                    value: "unimplemented".into(),
-                });
-                let throw = ThrowStatement {
-                    value: Expression::String {
-                        value: "unimplemented".into(),
-                        span: *span,
-                    },
-                    span: *span,
-                };
-                let _ = value;
-                self.lower_throw(&throw)
-            }
             Statement::Throw(statement) => self.lower_throw(statement),
             Statement::Try(statement) => self.lower_try(statement),
             Statement::Parallel(statement) => self.lower_parallel(statement),
@@ -248,44 +232,86 @@ impl<'a> FunctionBuilder<'a> {fn lower_statement(&mut self, statement: &Statemen
                 .as_ref()
                 .ok_or_else(|| error("parallel for start missing"))?,
         )?;
-        let end = match statement.condition.as_ref() {
+        // `i < end` is the canonical form; `i <= end` is accepted too and lowered
+        // as `end + 1` so both spellings work natively.
+        let inclusive = match statement.condition.as_ref() {
             Some(Expression::Binary {
                 right,
                 operator: BinaryOperator::Less,
                 ..
-            }) => self.lower_expression(right)?,
+            }) => {
+                let _ = right;
+                false
+            }
+            _ => true,
+        };
+        let end = match statement.condition.as_ref() {
+            Some(Expression::Binary {
+                right, operator, ..
+            }) if matches!(
+                operator,
+                BinaryOperator::Less | BinaryOperator::LessEqual
+            ) =>
+            {
+                self.lower_expression(right)?
+            }
             _ => {
                 return Err(error(
                     "native parallel for requires an exclusive `< end` condition",
                 ));
             }
         };
+        let end = if inclusive {
+            let one = self.value(CirType::Int);
+            self.emit(Instruction::ConstInt { result: one, value: 1 });
+            let total = self.value(CirType::Int);
+            self.emit(Instruction::Binary {
+                result: total,
+                operator: BinaryOperator::Add,
+                left: end,
+                right: one,
+            });
+            total
+        } else {
+            end
+        };
         let plan = self
             .parallel_plans
             .loops
             .get(&parallel_plan_key(statement.span))
-            .ok_or_else(|| error("parallel for task plan missing"))?;
-        let reduction_local = plan
-            .reduction
-            .as_ref()
-            .map(|name| self.lookup(name))
-            .transpose()?
-            .map(|local| {
-                if self.local_type(local)? != CirType::Int {
-                    return Err(error("parallel reduction currently requires an int target"));
-                }
-                Ok(local)
-            })
-            .transpose()?;
-        let id = self.next_parallel_run_id;
-        self.next_parallel_run_id += 1;
-        self.emit(Instruction::ParallelForRun {
-            id,
-            function: plan.function.clone(),
-            start,
-            end,
-            reduction_local,
-        });
+            .ok_or_else(|| error("parallel for task plan missing"))?
+            .clone();
+        // Loop fission: a body with N independent reductions becomes N runs,
+        // each with its own worker-local fold and its own final combine.
+        for run in &plan.runs {
+            let reduction_local = run
+                .reduction
+                .as_ref()
+                .map(|name| self.lookup(name))
+                .transpose()?
+                .map(|local| {
+                    if self.local_type(local)? != CirType::Int {
+                        return Err(error(
+                            "parallel reduction currently requires an int target",
+                        ));
+                    }
+                    Ok(local)
+                })
+                .transpose()?;
+            let id = self.next_parallel_run_id;
+            self.next_parallel_run_id += 1;
+            self.emit(Instruction::ParallelForRun {
+                id,
+                function: run.function.clone(),
+                start,
+                end,
+                reduction_local,
+                reduction: run.reduction_op,
+            });
+            // A task that threw re-raised its exception onto the starter thread;
+            // route it to an enclosing `try` or out of this frame.
+            self.propagate_pending_exception_now()?;
+        }
         Ok(())
     }
 

@@ -4,6 +4,33 @@ impl<'a> FunctionBuilder<'a> {fn lower_discarded(&mut self, expression: &Express
         } = expression
         {
             if let Expression::Member { object, member, .. } = callee.as_ref() {
+                // Static method call as a statement: `Class.method(args);`
+                if let Expression::Name(class_name) = object.as_ref() {
+                    if let Some(class) = self.classes.get(&class_name.text).cloned() {
+                        if let Some(hidden) = class.methods.get(&member.text).cloned() {
+                            if let Some(signature) = self.signatures.get(&hidden).cloned() {
+                                // A static method has no implicit `this` parameter, so
+                                // its arity matches the written arguments exactly.
+                                if signature.parameters.len() == arguments.len() {
+                                    let values = arguments
+                                        .iter()
+                                        .zip(&signature.parameters)
+                                        .map(|(argument, ty)| {
+                                            self.lower_expression_as(argument, *ty)
+                                        })
+                                        .collect::<Result<Vec<_>, _>>()?;
+                                    self.emit(Instruction::Call {
+                                        result: None,
+                                        function: hidden,
+                                        arguments: values,
+                                    });
+                                    self.propagate_pending_exception_now()?;
+                                    return Ok(());
+                                }
+                            }
+                        }
+                    }
+                }
                 // AtomicInt void methods: store, add, subtract
                 if matches!(self.expression_type(object).ok(), Some(CirType::Object(id)) if self.classes.values().any(|class| class.id == id && class.name == "AtomicInt"))
                 {
@@ -238,6 +265,9 @@ impl<'a> FunctionBuilder<'a> {fn lower_discarded(&mut self, expression: &Express
                             function: name.text.clone(),
                             arguments: values,
                         });
+                        // A void call may raise (runtime error / unimplemented());
+                        // check it right away so the exception escapes this frame.
+                        self.propagate_pending_exception_now()?;
                         return Ok(());
                     }
                 }
@@ -293,6 +323,48 @@ impl<'a> FunctionBuilder<'a> {fn lower_discarded(&mut self, expression: &Express
                 }
             }
         }
+        // A void `reflect` extension method called as a statement:
+        // `values.sortAscending();` — the value is discarded, but the call must run.
+        if let Expression::Call {
+            callee, arguments, ..
+        } = expression
+        {
+            if let Expression::Member { object, member, .. } = callee.as_ref() {
+                if let Ok(CirType::Object(class_id)) = self.expression_type(object) {
+                    let class_name = self
+                        .classes
+                        .values()
+                        .find(|class| class.id == class_id)
+                        .map(|class| class.name.clone());
+                    let mut candidates = vec![CirType::String];
+                    if let Some(name) = class_name {
+                        if name.starts_with("List__") {
+                            candidates.push(CirType::Object(class_id));
+                            candidates.push(CirType::Int);
+                        }
+                    }
+                    for receiver_type in candidates {
+                        if let Some(function) = self.extension_method(receiver_type, &member.text) {
+                            if self
+                                .signatures
+                                .get(&function)
+                                .map(|signature| signature.return_type == CirType::Void)
+                                .unwrap_or(false)
+                            {
+                                self.lower_extension_call_discarded(
+                                    object,
+                                    receiver_type,
+                                    function,
+                                    arguments,
+                                )?;
+                                self.propagate_pending_exception_now()?;
+                                return Ok(());
+                            }
+                        }
+                    }
+                }
+            }
+        }
         self.lower_expression(expression)?;
         Ok(())
     }
@@ -301,6 +373,24 @@ impl<'a> FunctionBuilder<'a> {fn lower_discarded(&mut self, expression: &Express
         self.extensions
             .iter()
             .find(|extension| extension.target == receiver)
+    }
+
+    /// Multiple `reflect T { ... }` blocks may target the same type (e.g. the
+    /// prelude ships one for `String#toString` and the stdlib another for
+    /// `String#split`), so method/getter lookup has to scan every extension
+    /// for the receiver instead of stopping at the first one.
+    fn extension_method(&self, receiver: CirType, name: &str) -> Option<String> {
+        self.extensions
+            .iter()
+            .filter(|extension| extension.target == receiver)
+            .find_map(|extension| extension.methods.get(name).cloned())
+    }
+
+    fn extension_getter(&self, receiver: CirType, name: &str) -> Option<(String, CirType)> {
+        self.extensions
+            .iter()
+            .filter(|extension| extension.target == receiver)
+            .find_map(|extension| extension.getters.get(name).cloned())
     }
 
     fn lower_extension_call(
@@ -333,6 +423,40 @@ impl<'a> FunctionBuilder<'a> {fn lower_discarded(&mut self, expression: &Express
             arguments: values,
         });
         result.ok_or_else(|| error("void expression used as a value"))
+    }
+
+    /// Same as `lower_extension_call` but tolerates a `void` return type,
+    /// which is what `values.sortAscending();` (statement position) needs.
+    fn lower_extension_call_discarded(
+        &mut self,
+        receiver_expression: &Expression,
+        receiver_type: CirType,
+        function: String,
+        arguments: &[Expression],
+    ) -> Result<(), LowerError> {
+        let signature = self
+            .signatures
+            .get(&function)
+            .cloned()
+            .ok_or_else(|| error("reflect function signature missing"))?;
+        if signature.parameters.len() != arguments.len() + 1 {
+            return Err(error("reflect argument count mismatch"));
+        }
+        let mut values = vec![self.lower_expression_as(receiver_expression, receiver_type)?];
+        for (argument, ty) in arguments.iter().zip(signature.parameters.iter().skip(1)) {
+            values.push(self.lower_expression_as(argument, *ty)?);
+        }
+        let result = if signature.return_type == CirType::Void {
+            None
+        } else {
+            Some(self.value(signature.return_type))
+        };
+        self.emit(Instruction::Call {
+            result,
+            function,
+            arguments: values,
+        });
+        Ok(())
     }
 
     fn lower_expression_as(

@@ -6,6 +6,16 @@ impl<'a> FunctionBuilder<'a> {
                 callee, arguments, ..
             } => {
                 if let Expression::Name(name) = callee.as_ref() {
+                    if name.text == "unimplemented" {
+                        // Option B: "not implemented yet" is a library builtin, not syntax.
+                        self.emit(Instruction::Call {
+                            result: None,
+                            function: "unimplemented".into(),
+                            arguments: vec![],
+                        });
+                        self.propagate_pending_exception_now()?;
+                        return Ok(self.value(CirType::Void));
+                    }
                     if name.text == "httpPost" {
                         let future = self
                             .classes
@@ -40,6 +50,31 @@ impl<'a> FunctionBuilder<'a> {
                             url,
                             future_type_id: future.id,
                         });
+                        return Ok(result);
+                    }
+                    if name.text == "listDir" || name.text == "argv" {
+                        let list = self
+                            .classes
+                            .get("List__String")
+                            .ok_or_else(|| error("missing specialized `List__String`"))?;
+                        let list_type_id = list.id;
+                        let result = self.value(CirType::Ptr);
+                        if name.text == "argv" {
+                            self.emit(Instruction::Argv {
+                                result,
+                                list_type_id,
+                            });
+                        } else {
+                            let path = arguments
+                                .first()
+                                .ok_or_else(|| error("listDir requires one path"))?;
+                            let path = self.lower_expression_as(path, CirType::String)?;
+                            self.emit(Instruction::ListDir {
+                                result,
+                                path,
+                                list_type_id,
+                            });
+                        }
                         return Ok(result);
                     }
                     if name.text == "httpGet" {
@@ -346,7 +381,12 @@ impl<'a> FunctionBuilder<'a> {
                                 content_type: values[2],
                                 encoding: values[3],
                             });
-                            self.check_pending_exception_now();
+                            // A failed open returns null and leaves an exception in
+                            // pending_exception. `check_pending_exception_now` only
+                            // routes it into an enclosing `try`; without one the frame
+                            // kept going and dereferenced the null handle later
+                            // (native backend segfaulted where the interpreter exited 1).
+                            self.propagate_pending_exception_now()?;
                             self.emit(Instruction::FieldSet {
                                 object: result,
                                 index: 1,
@@ -531,9 +571,7 @@ impl<'a> FunctionBuilder<'a> {
                             }
                             _ => {
                                 let function = self
-                                    .extension_for(receiver_type)
-                                    .and_then(|extension| extension.methods.get(&member.text))
-                                    .cloned()
+                                    .extension_method(receiver_type, &member.text)
                                     .ok_or_else(|| {
                                         error(format!("unknown String method `{}`", member.text))
                                     })?;
@@ -597,9 +635,7 @@ impl<'a> FunctionBuilder<'a> {
                     }
                     let CirType::Object(class_id) = receiver_type else {
                         if let Some(function) = self
-                            .extension_for(receiver_type)
-                            .and_then(|extension| extension.methods.get(&member.text))
-                            .cloned()
+                            .extension_method(receiver_type, &member.text)
                         {
                             return self.lower_extension_call(
                                 object,
@@ -757,10 +793,26 @@ impl<'a> FunctionBuilder<'a> {
                                 });
                                 Ok(result)
                             }
-                            _ => Err(error(format!(
-                                "unknown List method `{}` or invalid arguments",
-                                member.text
-                            ))),
+                            _ => {
+                                // Fall back to `reflect List<T> { ... }` methods.
+                                // Monomorphization rewrote the extension target to
+                                // the concrete class name (`List__int`), so it is
+                                // found by the receiver's own object type id.
+                                if let Some(function) =
+                                    self.extension_method(receiver_type, &member.text)
+                                {
+                                    return self.lower_extension_call(
+                                        object,
+                                        receiver_type,
+                                        function,
+                                        arguments,
+                                    );
+                                }
+                                Err(error(format!(
+                                    "unknown List method `{}` or invalid arguments",
+                                    member.text
+                                )))
+                            }
                         };
                     }
                     if class.name.starts_with("Map__") {
@@ -976,13 +1028,12 @@ impl<'a> FunctionBuilder<'a> {
                                 return Ok(result);
                             }
                             "_parallel_map" if arguments.len() == 1 => {
-                                let function = self.lower_expression(&arguments[0])?;
+                                let closure = self.lower_expression(&arguments[0])?;
                                 let result = self.value(CirType::Object(class.id));
                                 self.emit(Instruction::ArrayParallelMap {
                                     result,
                                     array: array_object,
-                                    function: format!("lambda_{}", function), // TODO: 获取实际函数名
-                                    result_type: CirType::Double,
+                                    closure,
                                 });
                                 return Ok(result);
                             }
@@ -1044,9 +1095,7 @@ impl<'a> FunctionBuilder<'a> {
 
                     let Some(hidden) = hidden else {
                         if let Some(function) = self
-                            .extension_for(receiver_type)
-                            .and_then(|extension| extension.methods.get(&member.text))
-                            .cloned()
+                            .extension_method(receiver_type, &member.text)
                         {
                             return self.lower_extension_call(
                                 object,
@@ -1332,7 +1381,9 @@ impl<'a> FunctionBuilder<'a> {
                     function: name.text.clone(),
                     arguments: values,
                 });
-                self.check_pending_exception_now();
+                // A callee may leave an exception in `pending_exception` without an
+                // enclosing `try`; that must escape this frame, not be ignored.
+                self.propagate_pending_exception_now()?;
                 result.ok_or_else(|| error("void expression used as a value"))
             }
             Expression::Postfix {

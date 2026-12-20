@@ -1,62 +1,62 @@
-/// Panum Array - Self-hosted implementation
-/// This is the bootstrapping Array class that uses Candle for 90% of functionality
+/// Panum Array<T> - Self-hosted implementation
+/// This is the bootstrapping Array<T> class that uses Candle for 90% of functionality
 
 class Array<T> {
     // These are @builtin primitives implemented in Rust
 
     @builtin
     static Array<T> _allocate(List<int> shape, int dtype) {
-        ellipsis;
+        unimplemented();
     }
 
     @builtin
     static Array<T> _from_buffer(List<T> data, List<int> shape) {
-        ellipsis;
+        unimplemented();
     }
 
     @builtin
     T _get_flat(int index) {
-        ellipsis;
+        unimplemented();
     }
 
     @builtin
     void _set_flat(int index, T value) {
-        ellipsis;
+        unimplemented();
     }
 
     @builtin
     Array<T> _raw_add(Array<T> other) {
-        ellipsis;
+        unimplemented();
     }
 
     @builtin
     Array<T> _raw_sub(Array<T> other) {
-        ellipsis;
+        unimplemented();
     }
 
     @builtin
     Array<T> _raw_mul(Array<T> other) {
-        ellipsis;
+        unimplemented();
     }
 
     @builtin
     Array<T> _raw_div(Array<T> other) {
-        ellipsis;
+        unimplemented();
     }
 
     @builtin
     T _raw_sum() {
-        ellipsis;
+        unimplemented();
     }
 
     @builtin
     T _raw_max() {
-        ellipsis;
+        unimplemented();
     }
 
     @builtin
     T _raw_min() {
-        ellipsis;
+        unimplemented();
     }
 
     // Self-hosted methods implemented in pure Candle!

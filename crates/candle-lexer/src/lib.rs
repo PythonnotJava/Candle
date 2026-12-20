@@ -118,6 +118,10 @@ pub enum TokenKind {
     Eof,
     Error,
     Continue,
+
+    // Appended after freeze; existing IDs must never be renumbered.
+    StarStar,
+    TildeSlash,
 }
 
 impl TokenKind {
@@ -299,7 +303,13 @@ impl<'src> Lexer<'src> {
                     );
                 }
             }
-            '*' => self.one_or_equal(start, TokenKind::StarEqual, TokenKind::Star),
+            '*' => {
+                if self.consume_if('*') {
+                    self.push(TokenKind::StarStar, start);
+                } else {
+                    self.one_or_equal(start, TokenKind::StarEqual, TokenKind::Star);
+                }
+            }
             '%' => self.one_or_equal(start, TokenKind::PercentEqual, TokenKind::Percent),
             '!' => self.one_or_equal(start, TokenKind::BangEqual, TokenKind::Bang),
             '=' => {
@@ -358,7 +368,13 @@ impl<'src> Lexer<'src> {
                 }
             }
             '^' => self.one_or_equal(start, TokenKind::CaretEqual, TokenKind::Caret),
-            '~' => self.push(TokenKind::Tilde, start),
+            '~' => {
+                if self.consume_if('/') {
+                    self.push(TokenKind::TildeSlash, start);
+                } else {
+                    self.push(TokenKind::Tilde, start);
+                }
+            }
             '/' => self.one_or_equal(start, TokenKind::SlashEqual, TokenKind::Slash),
             _ => {
                 let span = self.span(start);

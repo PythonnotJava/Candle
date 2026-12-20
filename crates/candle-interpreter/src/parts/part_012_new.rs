@@ -135,6 +135,106 @@ impl<'a> Interpreter<'a> {
             );
             return Ok(Value::Future(Rc::new(result)));
         }
+        if name == "unimplemented" {
+            return Err(RuntimeError::typed("UnimplementedError", "unimplemented"));
+        }
+        if name.starts_with("math") {
+            let Some(Value::Double(first)) = arguments.first() else {
+                return Err(RuntimeError::new(format!("`{name}` requires a double")));
+            };
+            let value = match name {
+                "mathSqrt" => first.sqrt(),
+                "mathExp" => first.exp(),
+                "mathLog" => first.ln(),
+                "mathSin" => first.sin(),
+                "mathCos" => first.cos(),
+                "mathFloor" => first.floor(),
+                "mathCeil" => first.ceil(),
+                "mathAbs" => first.abs(),
+                "mathPow" => {
+                    let Some(Value::Double(exponent)) = arguments.get(1) else {
+                        return Err(RuntimeError::new("`mathPow` requires two doubles"));
+                    };
+                    first.powf(*exponent)
+                }
+                _ => return Err(RuntimeError::new(format!("unknown math builtin `{name}`"))),
+            };
+            return Ok(Value::Double(value));
+        }
+        if name == "now" {
+            let millis = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|elapsed| elapsed.as_millis() as i64)
+                .unwrap_or(0);
+            return Ok(Value::Int(millis));
+        }
+        if name == "sleep" {
+            let Some(Value::Int(millis)) = arguments.first() else {
+                return Err(RuntimeError::new("`sleep` requires one int"));
+            };
+            if *millis > 0 {
+                std::thread::sleep(std::time::Duration::from_millis(*millis as u64));
+            }
+            return Ok(Value::Void);
+        }
+        if name == "getenv" {
+            let Some(Value::String(name)) = arguments.first() else {
+                return Err(RuntimeError::new("`getenv` requires one String"));
+            };
+            return Ok(Value::String(
+                std::env::var(name).unwrap_or_default(),
+            ));
+        }
+        if name == "mkdir" {
+            let Some(Value::String(path)) = arguments.first() else {
+                return Err(RuntimeError::new("`mkdir` requires one String"));
+            };
+            return Ok(Value::Bool(std::fs::create_dir_all(path).is_ok()));
+        }
+        if name == "removePath" {
+            let Some(Value::String(path)) = arguments.first() else {
+                return Err(RuntimeError::new("`removePath` requires one String"));
+            };
+            let ok = std::fs::metadata(path)
+                .map(|item| item.is_dir())
+                .unwrap_or(false)
+                .then(|| std::fs::remove_dir_all(path).is_ok())
+                .unwrap_or_else(|| std::fs::remove_file(path).is_ok());
+            return Ok(Value::Bool(ok));
+        }
+        if name == "listDir" {
+            let Some(Value::String(path)) = arguments.first() else {
+                return Err(RuntimeError::new("`listDir` requires one String"));
+            };
+            let mut names: Vec<String> = Vec::new();
+            if let Ok(entries) = std::fs::read_dir(path) {
+                for entry in entries.flatten() {
+                    names.push(entry.file_name().to_string_lossy().into_owned());
+                }
+            }
+            names.sort();
+            return Ok(Value::List(
+                names.into_iter().map(Value::String).collect(),
+            ));
+        }
+        if name == "argv" {
+            return Ok(Value::List(
+                std::env::args().map(Value::String).collect(),
+            ));
+        }
+        if name == "exit" {
+            let Some(Value::Int(code)) = arguments.first() else {
+                return Err(RuntimeError::new("`exit` requires one int"));
+            };
+            // The interpreter buffers `print` output and the CLI writes it after
+            // the run finishes, so anything already printed must be flushed here
+            // or `exit(7)` would silently drop it (the native backend streams it).
+            use std::io::Write;
+            let mut stdout = std::io::stdout();
+            let _ = stdout.write_all(self.output.as_bytes());
+            let _ = stdout.flush();
+            std::process::exit(*code as i32);
+        }
         if name == "chr" {
             let Value::Int(code) = arguments
                 .first()
@@ -172,6 +272,7 @@ impl<'a> Interpreter<'a> {
                 Value::String(_) => "String".into(),
                 Value::Type(_) => "Type".into(),
                 Value::List(_) => "List".into(),
+                Value::Array { .. } => "Array".into(),
                 Value::Iterator { .. } => "Iterator".into(),
                 Value::Generator(state) => {
                     if state.borrow().function.mode == FunctionMode::AsyncGenerator {

@@ -10,6 +10,8 @@ fn operator_method_name(operator: BinaryOperator) -> Option<&'static str> {
         Multiply => "__mul__",
         Divide => "__div__",
         Remainder => "__mod__",
+        Power => "__pow__",
+        FloorDivide => "__floordiv__",
         Equal => "__eq__",
         NotEqual => "__ne__",
         Less => "__lt__",

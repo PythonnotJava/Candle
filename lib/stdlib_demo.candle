@@ -1,0 +1,24 @@
+import core.string_ext;
+import core.convert;
+import core.list_ext;
+
+int main() {
+    print("ab".repeat(3));
+    List<String> parts = "a b c".split(' ');
+    print(parts.length);
+    print(parts[1]);
+    print("  hi  ".trim());
+    print("hello".indexOf("ll"));
+    print("hello".indexOf("z"));
+    print("hello".containsSlow("ell"));
+    print("a-b-c".replaceAll("-", "+"));
+    print("7".padLeft(3, '0'));
+    print("abc".compareTo("abd"));
+    print(sumInts([1,2,3,4]));
+    print(maxInt([3,9,2]));
+    print(minInt([3,9,2]));
+    print(joinInts(sortedInts([3,1,2]), ", "));
+    print(joinInts(reversedInts([1,2,3]), "-"));
+    print(indexOfInt([5,6,7], 6));
+    return 0;
+}

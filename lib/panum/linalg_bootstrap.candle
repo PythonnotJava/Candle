@@ -11,63 +11,55 @@ final class LinAlg inherit Object {
 
     /// [原语 1] 矩阵乘法（调用 BLAS GEMM）
     @builtin
-    @parallel
-    static Array<float> _blas_gemm(
-        Array<float> A,
-        Array<float> B,
+    static Array<double> _blas_gemm(
+        Array<double> A,
+        Array<double> B,
         {bool trans_a = false, bool trans_b = false}
     ) {
-        ellipsis;
+        unimplemented();
     }
 
     /// [原语 2] SVD 分解（调用 LAPACK）
     @builtin
-    @parallel
-    static (Array<float>, Array<float>, Array<float>) _lapack_svd(Array<float> A) {
-        ellipsis;
+    static Array<double> _lapack_svd(Array<double> A) {
+        unimplemented();
     }
 
     /// [原语 3] QR 分解（调用 LAPACK）
     @builtin
-    @parallel
-    static (Array<float>, Array<float>) _lapack_qr(Array<float> A) {
-        ellipsis;
+    static Array<double> _lapack_qr(Array<double> A) {
+        unimplemented();
     }
 
     /// [原语 4] Cholesky 分解（调用 LAPACK）
     @builtin
-    @parallel
-    static Array<float> _lapack_cholesky(Array<float> A) {
-        ellipsis;
+    static Array<double> _lapack_cholesky(Array<double> A) {
+        unimplemented();
     }
 
     /// [原语 5] 求解线性方程组（调用 LAPACK）
     @builtin
-    @parallel
-    static Array<float> _lapack_solve(Array<float> A, Array<float> b) {
-        ellipsis;
+    static Array<double> _lapack_solve(Array<double> A, Array<double> b) {
+        unimplemented();
     }
 
     /// [原语 6] 特征值分解（调用 LAPACK）
     @builtin
-    @parallel
-    static (Array<float>, Array<float>) _lapack_eig(Array<float> A) {
-        ellipsis;
+    static Array<double> _lapack_eig(Array<double> A) {
+        unimplemented();
     }
 
     // ==================== 矩阵乘法（包装原语）====================
 
     /// 矩阵乘法
-    @parallel
-    static Array<float> matmul(Array<float> A, Array<float> B) {
+        static Array<double> matmul(Array<double> A, Array<double> B) {
         return LinAlg._blas_gemm(A, B);
     }
 
     /// 矩阵乘法（转置选项）
-    @parallel
-    static Array<float> matmul_ex(
-        Array<float> A,
-        Array<float> B,
+        static Array<double> matmul_ex(
+        Array<double> A,
+        Array<double> B,
         {bool trans_a = false, bool trans_b = false}
     ) {
         return LinAlg._blas_gemm(A, B, trans_a: trans_a, trans_b: trans_b);
@@ -76,14 +68,12 @@ final class LinAlg inherit Object {
     // ==================== 向量运算（纯 Candle 实现）====================
 
     /// 向量点积（纯 Candle！）
-    @parallel
-    static float dot(Array<float> a, Array<float> b) {
+        static double dot(Array<double> a, Array<double> b) {
         return a.mul(b).sum();
     }
 
     /// 向量外积（纯 Candle！）
-    @parallel
-    static Array<float> outer(Array<float> a, Array<float> b) {
+        static Array<double> outer(Array<double> a, Array<double> b) {
         int m = a.size;
         int n = b.size;
 
@@ -91,12 +81,12 @@ final class LinAlg inherit Object {
         shape.add(m);
         shape.add(n);
 
-        Array<float> result = Array<float>._allocate(shape, DType.Float);
+        Array<double> result = Array<double>._allocate(shape, DType.Float);
 
         for (int i = 0; i < m; i = i + 1) {
-            float ai = a._get_flat(i);
+            double ai = a._get_flat(i);
             for (int j = 0; j < n; j = j + 1) {
-                float bj = b._get_flat(j);
+                double bj = b._get_flat(j);
                 result._set_flat(i * n + j, ai * bj);
             }
         }
@@ -105,53 +95,40 @@ final class LinAlg inherit Object {
     }
 
     /// 向量内积（同 dot）
-    @parallel
-    static float inner(Array<float> a, Array<float> b) {
+        static double inner(Array<double> a, Array<double> b) {
         return LinAlg.dot(a, b);
     }
 
     /// 向量叉积（3D）- 纯 Candle！
-    static Array<float> cross(Array<float> a, Array<float> b) {
-        float a0 = a._get_flat(0);
-        float a1 = a._get_flat(1);
-        float a2 = a._get_flat(2);
-        float b0 = b._get_flat(0);
-        float b1 = b._get_flat(1);
-        float b2 = b._get_flat(2);
+    static Array<double> cross(Array<double> a, Array<double> b) {
+        double a0 = a._get_flat(0);
+        double a1 = a._get_flat(1);
+        double a2 = a._get_flat(2);
+        double b0 = b._get_flat(0);
+        double b1 = b._get_flat(1);
+        double b2 = b._get_flat(2);
 
-        List<float> result_list = List<float>();
+        List<double> result_list = List<double>();
         result_list.add(a1 * b2 - a2 * b1);
         result_list.add(a2 * b0 - a0 * b2);
         result_list.add(a0 * b1 - a1 * b0);
 
-        return Array<float>.from_list(result_list);
+        return Array<double>.from_list(result_list);
     }
 
     /// 向量范数（纯 Candle！）
-    @parallel
-    static float vector_norm(Array<float> v, {float ord = 2.0}) {
+        static double vector_norm(Array<double> v, {double ord = 2.0}) {
         if (ord == 2.0) {
             // L2 范数
-            Array<float> squared = v.mul(v);
+            Array<double> squared = v.mul(v);
             return squared.sum().sqrt();
         } else if (ord == 1.0) {
             // L1 范数
-            Array<float> abs_v = v._parallel_map((float x) => {
-                if (x < 0.0) {
-                    return -x;
-                }
-                return x;
-            });
+            Array<double> abs_v = v._parallel_map(lambda (double x) => x < 0.0 ? -x : x);
             return abs_v.sum();
         } else {
             // Lp 范数
-            Array<float> powered = v._parallel_map((float x) => {
-                float abs_x = x;
-                if (x < 0.0) {
-                    abs_x = -x;
-                }
-                return abs_x.pow(ord);
-            });
+            Array<double> powered = v._parallel_map(lambda (double x) => (x < 0.0 ? -x : x).pow(ord));
             return powered.sum().pow(1.0 / ord);
         }
     }
@@ -159,51 +136,45 @@ final class LinAlg inherit Object {
     // ==================== 矩阵分解（包装原语）====================
 
     /// SVD 分解
-    @parallel
-    static (Array<float>, Array<float>, Array<float>) svd(Array<float> A) {
+        static Array<double> svd(Array<double> A) {
         return LinAlg._lapack_svd(A);
     }
 
     /// QR 分解
-    @parallel
-    static (Array<float>, Array<float>) qr(Array<float> A) {
+        static Array<double> qr(Array<double> A) {
         return LinAlg._lapack_qr(A);
     }
 
     /// Cholesky 分解
-    @parallel
-    static Array<float> cholesky(Array<float> A) {
+        static Array<double> cholesky(Array<double> A) {
         return LinAlg._lapack_cholesky(A);
     }
 
     /// 特征值分解
-    @parallel
-    static (Array<float>, Array<float>) eig(Array<float> A) {
+        static Array<double> eig(Array<double> A) {
         return LinAlg._lapack_eig(A);
     }
 
     // ==================== 线性方程组（包装原语 + Candle）====================
 
     /// 求解 Ax = b
-    @parallel
-    static Array<float> solve(Array<float> A, Array<float> b) {
+        static Array<double> solve(Array<double> A, Array<double> b) {
         return LinAlg._lapack_solve(A, b);
     }
 
     /// 最小二乘解（纯 Candle！）
-    @parallel
-    static Array<float> lstsq(Array<float> A, Array<float> b) {
+        static Array<double> lstsq(Array<double> A, Array<double> b) {
         // 使用正规方程：x = (A^T A)^-1 A^T b
-        Array<float> At = A.transpose();
-        Array<float> AtA = LinAlg.matmul(At, A);
-        Array<float> Atb = LinAlg.matmul(At, b);
+        Array<double> At = A.transpose();
+        Array<double> AtA = LinAlg.matmul(At, A);
+        Array<double> Atb = LinAlg.matmul(At, b);
         return LinAlg.solve(AtA, Atb);
     }
 
     // ==================== 矩阵性质（纯 Candle 实现）====================
 
     /// 矩阵的迹（纯 Candle！）
-    static float trace(Array<float> A) {
+    static double trace(Array<double> A) {
         int n = A.shape.get(0);
         int m = A.shape.get(1);
 
@@ -211,7 +182,7 @@ final class LinAlg inherit Object {
             throw Exception("trace requires square matrix");
         }
 
-        float sum = 0.0;
+        double sum = 0.0;
         for (int i = 0; i < n; i = i + 1) {
             sum = sum + A._get_flat(i * n + i);
         }
@@ -220,11 +191,11 @@ final class LinAlg inherit Object {
     }
 
     /// 行列式（纯 Candle！使用 LU 分解）
-    static float det(Array<float> A) {
+    static double det(Array<double> A) {
         // 简化版：使用特征值的乘积
-        (Array<float> eigenvalues, Array<float> eigenvectors) = LinAlg.eig(A);
+        Array<double> eigenvalues = LinAlg.eig(A);
 
-        float product = 1.0;
+        double product = 1.0;
         for (int i = 0; i < eigenvalues.size; i = i + 1) {
             product = product * eigenvalues._get_flat(i);
         }
@@ -233,8 +204,8 @@ final class LinAlg inherit Object {
     }
 
     /// 矩阵的秩（纯 Candle！使用 SVD）
-    static int rank(Array<float> A, {float tol = 1e-10}) {
-        (Array<float> U, Array<float> S, Array<float> V) = LinAlg.svd(A);
+    static int rank(Array<double> A, {double tol = 0.0000000001}) {
+        Array<double> U = LinAlg.svd(A);
 
         int rank_count = 0;
         for (int i = 0; i < S.size; i = i + 1) {
@@ -247,11 +218,11 @@ final class LinAlg inherit Object {
     }
 
     /// 条件数（纯 Candle！）
-    static float cond(Array<float> A) {
-        (Array<float> U, Array<float> S, Array<float> V) = LinAlg.svd(A);
+    static double cond(Array<double> A) {
+        Array<double> U = LinAlg.svd(A);
 
-        float sigma_max = S.max();
-        float sigma_min = S.min();
+        double sigma_max = S.max();
+        double sigma_min = S.min();
 
         return sigma_max / sigma_min;
     }
@@ -259,26 +230,25 @@ final class LinAlg inherit Object {
     // ==================== 矩阵范数（纯 Candle 实现）====================
 
     /// Frobenius 范数（纯 Candle！）
-    @parallel
-    static float norm(Array<float> A, {String ord = "fro"}) {
+        static double norm(Array<double> A, {double ord = "fro"}) {
         if (ord == "fro") {
             // Frobenius 范数
-            Array<float> squared = A.mul(A);
+            Array<double> squared = A.mul(A);
             return squared.sum().sqrt();
         } else if (ord == "2") {
             // 2-范数（最大奇异值）
-            (Array<float> U, Array<float> S, Array<float> V) = LinAlg.svd(A);
+            Array<double> U = LinAlg.svd(A);
             return S.max();
         } else if (ord == "1") {
             // 1-范数（列和的最大值）
             int rows = A.shape.get(0);
             int cols = A.shape.get(1);
 
-            float max_col_sum = 0.0;
+            double max_col_sum = 0.0;
             for (int j = 0; j < cols; j = j + 1) {
-                float col_sum = 0.0;
+                double col_sum = 0.0;
                 for (int i = 0; i < rows; i = i + 1) {
-                    float val = A._get_flat(i * cols + j);
+                    double val = A._get_flat(i * cols + j);
                     if (val < 0.0) {
                         val = -val;
                     }
@@ -293,36 +263,35 @@ final class LinAlg inherit Object {
         }
 
         // 默认 Frobenius 范数
-        Array<float> squared = A.mul(A);
+        Array<double> squared = A.mul(A);
         return squared.sum().sqrt();
     }
 
     // ==================== 矩阵求逆（纯 Candle！）====================
 
     /// 矩阵求逆（纯 Candle！）
-    @parallel
-    static Array<float> inv(Array<float> A) {
+        static Array<double> inv(Array<double> A) {
         int n = A.shape.get(0);
 
         // 求解 AX = I
-        Array<float> I = Array<float>.eye(n);
+        Array<double> I = Array<double>.eye(n);
 
         // 对每一列求解
         List<int> shape = List<int>();
         shape.add(n);
         shape.add(n);
 
-        Array<float> X = Array<float>._allocate(shape, DType.Float);
+        Array<double> X = Array<double>._allocate(shape, DType.Float);
 
         for (int j = 0; j < n; j = j + 1) {
             // 提取 I 的第 j 列
-            List<float> col_list = List<float>();
+            List<double> col_list = List<double>();
             for (int i = 0; i < n; i = i + 1) {
                 col_list.add(I._get_flat(i * n + j));
             }
 
-            Array<float> b = Array<float>.from_list(col_list);
-            Array<float> x_col = LinAlg.solve(A, b);
+            Array<double> b = Array<double>.from_list(col_list);
+            Array<double> x_col = LinAlg.solve(A, b);
 
             // 写入 X 的第 j 列
             for (int i = 0; i < n; i = i + 1) {
@@ -336,10 +305,10 @@ final class LinAlg inherit Object {
     // ==================== 矩阵幂（纯 Candle！）====================
 
     /// 矩阵幂（纯 Candle！）
-    static Array<float> matrix_power(Array<float> A, int n) {
+    static Array<double> matrix_power(Array<double> A, int n) {
         if (n == 0) {
             int size = A.shape.get(0);
-            return Array<float>.eye(size);
+            return Array<double>.eye(size);
         }
 
         if (n == 1) {
@@ -352,10 +321,10 @@ final class LinAlg inherit Object {
         }
 
         // 快速幂算法
-        Array<float> result = Array<float>.eye(A.shape.get(0));
-        Array<float> base = A.copy();
+        Array<double> result = Array<double>.eye(A.shape.get(0));
+        Array<double> base = A.copy();
 
-        while (n > 0) {
+        when (n > 0) {
             if (n % 2 == 1) {
                 result = LinAlg.matmul(result, base);
             }
@@ -371,18 +340,18 @@ final class LinAlg inherit Object {
     /// 矩阵指数 exp(A)（纯 Candle！）
     ///
     /// 使用泰勒级数展开：exp(A) = I + A + A^2/2! + A^3/3! + ...
-    static Array<float> matrix_exp(Array<float> A, {int order = 10}) {
+    static Array<double> matrix_exp(Array<double> A, {int order = 10}) {
         int n = A.shape.get(0);
-        Array<float> result = Array<float>.eye(n);
-        Array<float> term = Array<float>.eye(n);
+        Array<double> result = Array<double>.eye(n);
+        Array<double> term = Array<double>.eye(n);
 
-        float factorial = 1.0;
+        double factorial = 1.0;
 
         for (int k = 1; k <= order; k = k + 1) {
             term = LinAlg.matmul(term, A);
             factorial = factorial * k;
 
-            Array<float> scaled_term = term._parallel_map((float x) => x / factorial);
+            Array<double> scaled_term = term._parallel_map(lambda (double x) => x / factorial);
             result = result.add(scaled_term);
         }
 

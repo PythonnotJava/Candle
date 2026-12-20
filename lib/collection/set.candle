@@ -13,21 +13,21 @@ final class Set<T> inherit Object implement Collection<T> {
 
     /// 添加 [value]，并返回集合是否发生改变。
     bool add(T value) {
-        ellipsis;
+        unimplemented();
     }
 
     /// 删除与 [value] 相等的元素，并返回是否找到该元素。
     bool remove(T value) {
-        ellipsis;
+        unimplemented();
     }
 
     /// 返回集合中是否包含与 [value] 相等的元素。
     bool contains(T value) {
-        ellipsis;
+        unimplemented();
     }
 
     /// 返回遍历集合当前元素的迭代器。
     Iterator<T> iterator() {
-        ellipsis;
+        unimplemented();
     }
 }

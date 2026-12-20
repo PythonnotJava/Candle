@@ -62,7 +62,7 @@ parallel for (int i = start; i < end; i++) {
 ```
 
 编译器将贡献表达式提升为 `int(int)` 任务，Runtime 在每个 worker 内使用局部 subtotal，join 后再一次性合并回主线程的 `total`，避免共享原子热点。
-当前自动归约要求循环体只有这一条 `int += expression`；其他外层局部捕获继续拒绝。乘法、min/max、多变量归约和通用 `AtomicInt` 留给后续协议。
+当前自动归约支持 `+=` / `-=` / `*=` / min / max，并支持**多变量归约**（循环体里多条可归约语句各生成一个任务，见 loop fission）。其他外层局部捕获仍然拒绝（任务必须是 capture-free 的）；共享计数器请用 `Class.staticAtomic.add(...)`。
 
 ## Join、异常与 GC 边界
 
@@ -76,8 +76,11 @@ parallel for (int i = start; i < end; i++) {
 
 完整 OpenMP 风格体验还需要：
 
-- 更多 reduction 操作（乘法、min/max、多变量）；
-- `atomic` 或显式线程安全共享类型；
-- 任务失败的 Candle 异常传播与组取消；
-- 跨线程 GC roots、safepoint 与 stop-the-world；
+- ~~更多 reduction 操作（乘法、min/max）~~ 已实现（乘法 / 减法 / min / max；见 `examples/parallel_reduction_ops.candle`）
+- ~~多变量归约~~ 已实现（loop fission，每条可归约语句一个 worker 任务）
+- ~~`atomic` 共享计数~~ 已实现（`Class.staticAtomic.add(1)`；局部变量持有的 AtomicInt 仍被 capture-free 规则拒绝）
+- ~~任务失败的 Candle 异常传播与组取消~~ 已实现（worker 记录异常 + `cancelled` 标志，join 后在发起线程重抛，可被 `try/catch` 捕获）
+- ~~跨线程 GC roots、safepoint 与 stop-the-world~~ 已实现（线程局部 pending-exception 槽注册为 GC root；safepoint 屏障由最后一个到达者执行 collect）
+
+综合示例：`examples/parallel_agent_tools.candle`（解释器与原生后端输出逐字节一致）。
 - 可配置 scheduling 策略和 chunk 大小。

@@ -1,8 +1,7 @@
 /// 重载运算符必须使用语言规定的内置方法名，并标注 `@operator`。
 ///
 /// 当前支持的完整方法列表见 `operator_methods.candle`。本模板演示相等运算符；
-/// 不要使用旧式 `operator ==`、`operator []` 或尚未实现的 `__pow__`、
-/// `__floordiv__` 等名称。
+/// 不要使用旧式 `operator ==` 或 `operator []` 这类写法。
 class A {
     final int value;
 

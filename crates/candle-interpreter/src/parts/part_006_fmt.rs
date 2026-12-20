@@ -20,6 +20,7 @@ impl fmt::Display for Value {
                 write!(formatter, "HttpResponse({status_code})")
             }
             Self::Set(values) => write!(formatter, "{:?}", values),
+            Self::Array { shape, .. } => write!(formatter, "Array(shape={shape:?})"),
             Self::Map(values) => write!(formatter, "{:?}", values),
             Self::Function(name) => write!(formatter, "<function {name}>"),
             Self::Closure { function, .. } => write!(formatter, "<closure {function}>"),

@@ -64,7 +64,7 @@ final class HttpResponse inherit Object {
     /// 将响应正文按 UTF-8 解码并返回文本。
     ///
     /// 正文不是有效 UTF-8 时抛出 HttpFormatException。
-    String text() { ellipsis; }
+    String text() { unimplemented(); }
 }
 
 /// 发送 HTTP 请求的异步客户端。
@@ -76,25 +76,25 @@ final class HttpClient inherit Object {
     ///
     /// DNS、连接、TLS 或传输失败时 Future 以 HttpException 失败。
     /// 第一版自动处理 Content-Length，不自动跟随重定向。
-    Future<HttpResponse> send(HttpRequest request) async { ellipsis; }
+    Future<HttpResponse> send(HttpRequest request) async { unimplemented(); }
 
     /// 异步发送 GET 请求。
     Future<HttpResponse> get(
         String url, {
         Map<String, String> headers = const {}
-    }) async { ellipsis; }
+    }) async { unimplemented(); }
 
     /// 异步发送 POST 请求。
     Future<HttpResponse> post(
         String url,
         List<int> body, {
         Map<String, String> headers = const {}
-    }) async { ellipsis; }
+    }) async { unimplemented(); }
 
     /// 关闭客户端并释放连接资源。
     ///
     /// 关闭后发送新请求会返回以 StateError 失败的 Future。
-    void close() { ellipsis; }
+    void close() { unimplemented(); }
 }
 
 /// 表示 DNS、连接、TLS 或 HTTP 传输失败。
@@ -113,12 +113,12 @@ class HttpFormatException inherit HttpException {
 ///
 /// 这是第一版 HTTP Runtime 的便捷入口。当前仅接受 `http://` URL；
 /// DNS、连接、传输或无效 UTF-8 失败时 Future 以 HttpException 失败。
-Future<String> httpGet(String url) async { ellipsis; }
+Future<String> httpGet(String url) async { unimplemented(); }
 
 /// 异步发送 GET 请求并返回包含状态、headers 和正文的响应对象。
 ///
 /// 当前第一版仅接受 `http://` URL，不自动跟随重定向。
-Future<HttpResponse> httpGetResponse(String url) async { ellipsis; }
+Future<HttpResponse> httpGetResponse(String url) async { unimplemented(); }
 
 /// 异步发送 UTF-8 POST 请求并返回完整响应。
 ///
@@ -128,4 +128,4 @@ Future<HttpResponse> httpPost(
     String url,
     String body, {
     String contentType = "text/plain; charset=utf-8"
-}) async { ellipsis; }
+}) async { unimplemented(); }

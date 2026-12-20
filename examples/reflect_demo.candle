@@ -1,0 +1,80 @@
+/// reflect 演示：给已有类型"外挂"方法 / 计算属性。
+///
+/// 规则（来自 grammar_template/keywords/reflect_t.candle 与语义层）：
+///   1. reflect 只加方法或 getter，不新增字段，不改内存布局；
+///   2. 类自己已有的同名成员优先，reflect 会被类自身成员遮蔽（不是覆盖）；
+///   3. reflect 的成员不能被 reflect / 子类再重写；
+///   4. final class 不能 reflect；reflect 内不能用 @operator；
+///   5. 目标类型可以是 builtin（int / String / List<T>）也可以是自定义类。
+
+/// --- 场景 A：给内建类型补方法 ---
+reflect int {
+    int square() => this * this;
+    int cube() => this * this * this;
+    bool isEven => this % 2 == 0;
+}
+
+reflect String {
+    int doubledLength => this.length * 2;
+    String wrap(String left, String right) => left + this + right;
+}
+
+/// --- 场景 B：给自定义类补"方便方法"，类本体一行都不用改 ---
+/// 原生后端不支持 `f"...{int}..."`（格式化插值要求 String），
+/// 所以这里给 demo 自带一个 int->String 转换。
+String intText(int value) {
+    if (value == 0) {
+        return "0";
+    }
+    bool negative = value < 0;
+    int rest = negative ? -value : value;
+    String out = "";
+    when (rest > 0) {
+        int digit = rest % 10;
+        rest = rest / 10;
+        out = chr(48 + digit) + out;
+    }
+    if (negative) {
+        return "-" + out;
+    }
+    return out;
+}
+
+class Point {
+    int x;
+    int y;
+    Point(this.x, this.y);
+    String toString() => "(" + intText(this.x) + "," + intText(this.y) + ")";
+}
+
+reflect Point {
+    /// 只在 reflect 里出现，Point 原定义里没有
+    int area4 => this.x * this.y * 4;
+    Point shift(int dx, int dy) => Point(this.x + dx, this.y + dy);
+    /// 同名冲突：Point 自己有 toString，这里这条会被类自身遮蔽而"看不见"
+    String toString() => "<shadowed>";
+}
+
+int main() {
+    // A：int 上多出了 square/cube/isEven，语法和普通方法完全一样
+    print(5.square());
+    print(3.cube());
+    print(4.isEven);
+    print(7.isEven);
+
+    // A：String 上多出 getter 和带参方法
+    String s = "Candle";
+    print(s.doubledLength);
+    print(s.wrap("[", "]"));
+
+    // B：Point 本体没写 area4/shift，靠 reflect 补上
+    Point p = Point(2, 3);
+    print(p.area4);
+    Point q = p.shift(10, 1);
+    print(q.toString());
+
+    // B：同名成员 —— 类自身的 toString 赢，输出 (2,3) 而不是 <shadowed>
+    print(p.toString());
+
+    return 0;
+}

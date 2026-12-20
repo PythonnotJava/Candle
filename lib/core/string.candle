@@ -13,7 +13,7 @@ final class String inherit Object implement Iterable<char> {
     /// [index] 从零开始；索引越界时抛出范围异常。
     @operator
     char __get__(int index) {
-        ellipsis;
+        unimplemented();
     }
 
     /// 返回索引 [index] 处的 Unicode 标量值。
@@ -21,27 +21,27 @@ final class String inherit Object implement Iterable<char> {
     /// 此命名方法与 `this[index]` 使用相同的 Unicode 标量值索引规则；
     /// [index] 从零开始，索引越界时抛出范围异常。
     char codePointAt(int index) {
-        ellipsis;
+        unimplemented();
     }
 
     /// 返回从 [start]（含）到 [end]（不含）的子字符串。
     ///
     /// 索引以 Unicode 标量值为单位；区间无效或越界时抛出范围异常。
     String substring(int start, int end) {
-        ellipsis;
+        unimplemented();
     }
 
     /// 返回当前字符串是否包含 UTF-8 字符串 [value]。
-    bool contains(String value) { ellipsis; }
+    bool contains(String value) { unimplemented(); }
 
     /// 返回当前字符串是否以 UTF-8 字符串 [value] 开头。
-    bool startsWith(String value) { ellipsis; }
+    bool startsWith(String value) { unimplemented(); }
 
     /// 返回当前字符串是否以 UTF-8 字符串 [value] 结尾。
-    bool endsWith(String value) { ellipsis; }
+    bool endsWith(String value) { unimplemented(); }
 
     /// 返回按 Unicode 标量值顺序遍历此字符串的迭代器。
     Iterator<char> iterator() {
-        ellipsis;
+        unimplemented();
     }
 }

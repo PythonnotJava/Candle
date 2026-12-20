@@ -1,284 +1,109 @@
-# Candle 编程语言模板文件
+# Candle 语法模板
 
-本目录包含 Candle 编程语言的完整语法和 API 模板，帮助开发者快速学习和使用 Candle 语言。
+本目录是 Candle 语言的语法模板集合。**所有 8 个模板都已通过 `candlec check` 且可用
+`candlec run <file> --backend interpreter` 正常执行**（exit code 0）。
 
-## 📚 模板文件列表
+如果某个写法在本目录里没出现，请以 `spec/GRAMMAR_COVERAGE.md` 与
+`keywords.txt` 为准 —— 它们是权威清单。
 
-### 1. **01_keywords.candle** - 关键字模板
-展示 Candle 语言的所有关键字及其用法：
-- 类型关键字：`int`, `double`, `bool`, `char`, `String`
-- 控制流：`if`, `else`, `while`, `for`, `break`, `continue`
-- 函数：`return`, `void`
-- 类和继承：`class`, `inherit`, `super`, `this`
-- 访问修饰符：`public`, `private`, `static`, `final`
-- 异常处理：`try`, `catch`, `finally`, `throw`
-- 其他：`null`, `new`, `interface`, `implements`, `extension`, `import`, `export`
+## 模板文件
 
-### 2. **02_operators.candle** - 运算符模板
-展示所有运算符和符号的使用：
-- 算术运算符：`+`, `-`, `*`, `/`, `%`
-- 比较运算符：`==`, `!=`, `>`, `<`, `>=`, `<=`
-- 逻辑运算符：`&&`, `||`, `!`
-- 位运算符：`&`, `|`, `^`, `~`, `<<`, `>>`
-- 赋值运算符：`=`, `+=`, `-=`, `*=`, `/=`, `%=`
-- 自增自减：`++`, `--`
-- 三元运算符：`? :`
-- 空值运算符：`??`, `??=`, `?.`
-- 其他符号：`.`, `[]`, `()`, `{}`, `:`, `;`, `,`
+| 文件 | 内容 |
+|---|---|
+| `01_keywords.candle` | 关键字总览：类型、控制流、类与接口、空值、异常、lambda |
+| `02_operators.candle` | 运算符与优先级表（含 `**` 幂、`~/` 整除） |
+| `03_annotations.candle` | `@operator` / `@override` / `@deprecated` / `@builtin` |
+| `04_classes.candle` | class、inherit、implement、ellipsis class、static、reflect、泛型类 |
+| `05_generics.candle` | 泛型类、泛型函数、泛型容器、`typedef` 别名 |
+| `06_exceptions.candle` | try / catch / final / throw、多 catch、异常传播 |
+| `07_stdlib_api.candle` | List / Set / Map / String / Iterator / Type 的真实 builtin |
+| `08_lambda_functional.candle` | 函数类型、lambda、闭包、可变捕获、默认/命名参数 |
+| `09_ellipsis_placeholder.candle` | `ellipsis` 两种用法 + 新占位语法 `unimplemented()` |
+| `10_enum_idiom.candle` | 没有 `enum` 关键字时的写法：`final class` + `static final` 常量 |
 
-### 3. **03_annotations.candle** - 注解模板
-展示所有内置注解的使用方法：
-- `@builtin` - 标记运行时实现的函数
-- `@operator` - 运算符重载
-- `@deprecated` - 标记废弃代码
-- `@override` - 标记重写方法
-- 其他可能的注解：`@async`, `@parallel`, `@inline`, `@pure`, `@test`
+学习顺序建议：01 → 02 → 07 → 04 → 06 → 05 → 08 → 03，另见 09（ellipsis 占位）与 10（枚举惯用法）。
 
-### 4. **04_classes.candle** - 类和继承模板
-展示面向对象编程特性：
-- 基础类定义
-- 构造函数
-- 静态成员和方法
-- Final 不可变字段
-- 单继承和多层继承
-- 接口定义和实现
-- 抽象类模拟
-- 类型扩展（Extension）
-- 访问控制（public/private）
-- 泛型类
-- 多态
+## 与旧版文档的差异（重要）
 
-### 5. **05_generics.candle** - 泛型模板
-展示泛型编程特性：
-- 泛型类
-- 多类型参数泛型
-- 泛型函数
-- 泛型接口
-- 泛型容器：Stack, Queue, Tree
-- Optional/Result 类型模式
-- 嵌套泛型
-- 类型约束
+旧版模板与旧版 README 里有若干**并不存在**的关键字，已全部移除：
 
-### 6. **06_exceptions.candle** - 异常处理模板
-展示异常处理机制：
-- Try-Catch-Finally 结构
-- 抛出异常（throw）
-- 自定义异常类
-- 多个 Catch 块
-- 异常传播
-- 重新抛出异常
-- 资源清理模式
-- 异常处理最佳实践
+| 旧写法（错） | 现行写法（对） |
+|---|---|
+| `while` | `when` |
+| `interface` | `ellipsis class` |
+| `implements` | `implement` |
+| `extends` | `inherit` |
+| `extension` | `reflect` |
+| 函数体里的 `ellipsis;` | `unimplemented();`（库函数，运行即抛 UnimplementedError） |
+| `finally` | `final` |
+| `new Dog()` | `Dog()` |
+| `@async` `@parallel` `@inline` `@pure` `@test` | 都不存在（见下） |
+| `/* */` 块注释 | 不支持，只有 `//` 与 `///` |
 
-### 7. **07_stdlib_api.candle** - 标准库 API 模板
-展示内置类型和标准库的使用：
-- **List API** - 动态数组操作
-- **Map API** - 键值映射
-- **Set API** - 无重复集合
-- **String API** - 字符串操作
-- **Math API** - 数学函数库
-- **Object API** - 对象基类
-- **Iterator API** - 迭代器
-- **Type API** - 类型反射
-- 常用工具函数
+补充说明：
 
-### 8. **08_lambda_functional.candle** - Lambda 和函数式编程模板
-展示函数式编程特性：
-- Lambda 表达式语法
-- 高阶函数：map, filter, reduce
-- 闭包和变量捕获
-- 函数工厂
-- 柯里化（Currying）
-- 函数组合
-- 递归 Lambda
-- 函数式工具库
-- 数据处理管道
+- `switch` / `case` / `enum` / `abstract` 属于**已冻结、暂不引入**的设计，不是遗漏。
+- 注解实际只识别 4 个：`@operator`、`@override`、`@deprecated("...")`、`@builtin`
+  （`@builtin` 由编译器注入，用户代码不写）。注解**只能写在类成员上**，
+  不能写在顶层函数上。
+- 三元 `? :`、空安全 `?.` `??` `??=`、非空断言 `!`、类型断言 `x assert T`
+  **都已经实现**，不是"尚未定义"。
+- `**`（幂，右结合）与 `~/`（整除，向下取整）已经实现：
+  `2 ** 3 ** 2 == 512`，`-2 ** 2 == -4`，`7 ~/ 2 == 3`，`-7 ~/ 2 == -4`。
+  它们也可以被 `@operator __pow__` / `__floordiv__` 重载。
 
-## 🚀 使用方法
+## 已知实现限制（写模板时踩到过的坑）
 
-### 1. 查看模板
-直接打开对应的 `.candle` 文件查看示例代码和注释说明。
+这些都是在验证模板时真实撞到的问题，写 Candle 代码时要避开：
 
-### 2. 编译模板
-使用 Candle 编译器编译模板文件：
+1. **lambda lifting 限制**：lambda 的返回值必须是"可直接推断"的表达式。
+   以下两种写法会报 `Lambda lifting failed: a Lambda must return a directly
+   inferable value in this implementation`：
+   - lambda 体内先赋值给局部变量再 `return` 该变量；
+   - lambda 体内返回另一个函数调用的结果，如 `=> s(f(value))`。
+   （块形式 lambda 只做 `counter += step; return counter;` 这种是可以的。）
+2. **接口方法不要标 `@override`**：`implement` 的接口不是父类，会报
+   `S0072: method is marked @override but no superclass method exists`。
+   `@override` 只用于 `inherit` 的父类方法。
+3. **`List<T>` 目前只有** `add` / `contains` / `length` / `isEmpty`，
+   没有 `remove`、`sort`、`indexOf` 等。
+4. **`Math` 类不存在**：`Math.abs(...)` 会报 `S0025 undefined variable`。
+   数学函数在 `lib/core/math.candle` 里，但 `lib/` 目前只是规范源，
+   编译器**不加载**它们。
+5. **没有内置 `Exception` 基类**：`throw Exception(...)` 运行时会报
+   `undefined function Exception`。要自己声明异常类（见 `06_exceptions.candle`）。
+6. **用 `: super(...)` 的构造器要显式赋值字段**：
+   `Circle(double radius) : super("circle");` 不会初始化 `radius`，
+   应写成 `Circle(this.radius) : super("circle");`。
+7. **`this.items = [...]` 不能写在 `: super(...)` 槽位**：`:` 后面只接受 `super`。
+8. **在类内 `this.count++` 报 S0028**（"increment or decrement target must be
+   ..."），改用 `this.count = this.count + 1`。
+9. **把 int 装箱成 `Object` 后访问成员**（`.hashCode` / `.runtimeType`）
+   在解释器运行时会报 `member access requires an object`。引用类型没问题。
+10. **`List<T>` 的 `contains` 返回 bool**，所以 `int x = list.remove(...)`
+   这类期望 `T` 的调用来错了类型（S0043）。
+
+## 使用
+
 ```bash
-candlec build template/01_keywords.candle
+candlec check template/01_keywords.candle        # 类型检查
+candlec run   template/01_keywords.candle        # 原生后端运行
+candlec run   template/01_keywords.candle --backend interpreter
+candlec build template/01_keywords.candle -o out.exe
 ```
 
-### 3. 运行模板
-直接运行模板文件查看输出：
-```bash
-candlec run template/01_keywords.candle
-```
+## 主函数模板
 
-### 4. 作为参考
-在编写 Candle 代码时，参考这些模板文件了解正确的语法和用法。
-
-## 📖 学习路径
-
-**初学者建议按以下顺序学习：**
-
-1. **01_keywords.candle** - 了解基础语法和关键字
-2. **02_operators.candle** - 掌握运算符使用
-3. **07_stdlib_api.candle** - 熟悉标准库 API
-4. **04_classes.candle** - 学习面向对象编程
-5. **06_exceptions.candle** - 理解异常处理
-6. **05_generics.candle** - 掌握泛型编程
-7. **08_lambda_functional.candle** - 学习函数式编程
-8. **03_annotations.candle** - 了解高级特性
-
-## 💡 代码风格建议
-
-### 命名约定
-- **类名**：使用 PascalCase（大驼峰）- `MyClass`, `PersonInfo`
-- **函数名**：使用 camelCase（小驼峰）- `calculateSum`, `getUserName`
-- **变量名**：使用 camelCase - `userName`, `totalCount`
-- **常量名**：使用 UPPER_SNAKE_CASE - `MAX_SIZE`, `DEFAULT_VALUE`
-- **泛型参数**：使用单个大写字母 - `T`, `K`, `V`, `E`, `R`
-
-### 缩进和格式
-- 使用 **4 个空格** 缩进（不使用制表符）
-- 左花括号 `{` 放在同一行
-- 右花括号 `}` 单独一行
-- 运算符两侧加空格：`a + b` 而非 `a+b`
-- 逗号后面加空格：`func(a, b)` 而非 `func(a,b)`
-
-### 注释规范
-- 使用 `///` 进行文档注释（类、函数、字段）
-- 使用 `//` 进行单行注释
-- 使用 `/* */` 进行多行注释
-- 为公开 API 编写详细的文档注释
-
-## 🔧 常见编程模式
-
-### 1. 构建器模式
-```candle
-class Builder {
-    String name;
-    int age;
-    
-    Builder setName(String name) {
-        this.name = name;
-        return this;
-    }
-    
-    Builder setAge(int age) {
-        this.age = age;
-        return this;
-    }
-    
-    Person build() {
-        return Person(this.name, this.age);
-    }
-}
-```
-
-### 2. 单例模式
-```candle
-class Singleton {
-    static Singleton? instance = null;
-    
-    private Singleton() {
-    }
-    
-    static Singleton getInstance() {
-        if (Singleton.instance == null) {
-            Singleton.instance = Singleton();
-        }
-        return Singleton.instance;
-    }
-}
-```
-
-### 3. 工厂模式
-```candle
-class ShapeFactory {
-    static Shape createShape(String type) {
-        if (type == "circle") {
-            return Circle();
-        } else if (type == "square") {
-            return Square();
-        }
-        return null;
-    }
-}
-```
-
-### 4. 观察者模式
-```candle
-interface Observer {
-    void update(String message);
-}
-
-class Subject {
-    List<Observer> observers;
-    
-    void attach(Observer observer) {
-        this.observers.add(observer);
-    }
-    
-    void notify(String message) {
-        for (Observer obs in this.observers) {
-            obs.update(message);
-        }
-    }
-}
-```
-
-## ⚠️ 注意事项
-
-1. **Candle 语言特性支持**
-   - 部分模板中的功能可能需要特定的编译器版本
-   - 某些高级特性（如 async/await）可能尚未完全实现
-   - 参考实际编译器文档确认功能可用性
-
-2. **性能考虑**
-   - 泛型可能有运行时开销
-   - 过度使用闭包可能影响性能
-   - 异常处理有性能成本，避免用于正常流程控制
-
-3. **内存管理**
-   - Candle 使用垃圾回收（GC）
-   - 避免循环引用导致内存泄漏
-   - 及时释放大对象和资源
-
-4. **并发编程**
-   - 使用 `AtomicInt` 等原子类型进行线程安全操作
-   - 注意共享状态的同步问题
-   - 考虑使用不可变数据结构
-
-## 📞 获取帮助
-
-- 查看编译器帮助：`candlec help`
-- 检查语法：`candlec check <file.candle>`
-- 查看 LLVM IR：`candlec emit llvm <file.candle>`
-- 查看 CIR：`candlec emit cir <file.candle>`
-
-## 🎯 快速参考
-
-### 编译和运行
-```bash
-# 编译
-candlec build main.candle
-
-# 运行
-candlec run main.candle
-
-# 指定输出文件
-candlec build main.candle -o myapp.exe
-
-# Release 构建
-candlec build main.candle --release
-```
-
-### 主函数模板
 ```candle
 int main() {
-    print("Hello, Candle!\n");
+    print("Hello, Candle!");
     return 0;
 }
 ```
 
+注意 `print` 自带换行，不需要写 `\n`。
+
 ---
 
-**Candle 编程语言** - 现代、高效、类型安全的编程语言
+详细的功能覆盖矩阵见 `spec/GRAMMAR_COVERAGE.md`，
+关键字清单见 `keywords.txt`。

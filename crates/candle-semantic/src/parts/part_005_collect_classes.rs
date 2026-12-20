@@ -53,7 +53,7 @@ impl Checker {fn collect_classes(&mut self, unit: &CompilationUnit) {
             );
             let mut fields = HashMap::new();
             if class.name.text.starts_with("List__") {
-                let element = prelude_mangled_type(class.name.text.trim_start_matches("List__"));
+                let element = prelude_mangled_type(class.name.text.strip_prefix("List__").unwrap_or(class.name.text.as_str()));
                 let builtin_span = class.name.span;
                 let mut methods = HashMap::new();
                 methods.insert(
@@ -218,7 +218,7 @@ impl Checker {fn collect_classes(&mut self, unit: &CompilationUnit) {
                     .collect();
                 if class.name.text.starts_with("List__") {
                     let element =
-                        prelude_mangled_type(class.name.text.trim_start_matches("List__"));
+                        prelude_mangled_type(class.name.text.strip_prefix("List__").unwrap_or(class.name.text.as_str()));
                     let builtin_span = class.name.span;
                     info.fields.insert(
                         "length".into(),
@@ -283,7 +283,7 @@ impl Checker {fn collect_classes(&mut self, unit: &CompilationUnit) {
                             is_operator: false,
                         },
                     );
-                    let suffix = class.name.text.trim_start_matches("List__");
+                    let suffix = class.name.text.strip_prefix("List__").unwrap_or(class.name.text.as_str());
                     info.methods.insert(
                         "iterator".into(),
                         FunctionInfo {
@@ -300,7 +300,7 @@ impl Checker {fn collect_classes(&mut self, unit: &CompilationUnit) {
                     info.constructors = vec![vec![]];
                     info.constructor_visibilities = vec![Visibility::Public];
                 } else if class.name.text.starts_with("Map__") {
-                    let suffix = class.name.text.trim_start_matches("Map__");
+                    let suffix = class.name.text.strip_prefix("Map__").unwrap_or(class.name.text.as_str());
                     let mut parts = suffix.splitn(2, "__");
                     let key = prelude_mangled_type(parts.next().unwrap_or("Object"));
                     let value = prelude_mangled_type(parts.next().unwrap_or("Object"));

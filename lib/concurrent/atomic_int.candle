@@ -9,39 +9,39 @@ final class AtomicInt inherit Object {
 
     /// 创建初始值为 [initialValue] 的新 `AtomicInt`。
     AtomicInt(int initialValue) {
-        ellipsis;
+        unimplemented();
     }
 
     /// 原子地加载并返回当前值。
     int load() {
-        ellipsis;
+        unimplemented();
     }
 
     /// 原子地存储 [newValue]，替换当前值。
     void store(int newValue) {
-        ellipsis;
+        unimplemented();
     }
 
     /// 原子地将 [delta] 加到当前值，并返回加法前的旧值。
     int fetchAdd(int delta) {
-        ellipsis;
+        unimplemented();
     }
 
     /// 原子地将 [delta] 加到当前值。
     ///
     /// 等价于 `fetchAdd(delta)` 但丢弃旧值。
     void add(int delta) {
-        ellipsis;
+        unimplemented();
     }
 
     /// 原子地从当前值减去 [delta]。
     void subtract(int delta) {
-        ellipsis;
+        unimplemented();
     }
 
     /// 原子地比较当前值与 [expected]；如果相等，
     /// 则将其替换为 [desired] 并返回 `true`。否则保持值不变并返回 `false`。
     bool compareAndSwap(int expected, int desired) {
-        ellipsis;
+        unimplemented();
     }
 }

@@ -16,28 +16,28 @@ final class Future<T> inherit Object {
     Object? error;
 
     /// 创建一个已经以 [value] 成功完成的 Future。
-    static Future<T> completedWith(T value) { ellipsis; }
+    static Future<T> completedWith(T value) { unimplemented(); }
 
     /// 返回一个在 [duration] 到期后成功完成的 Future。
     ///
     /// 零或负时长会在下一次调度轮次完成，不会在调用栈内同步完成。
-    static Future<int> delayed(Duration duration) { ellipsis; }
+    static Future<int> delayed(Duration duration) { unimplemented(); }
 
     /// 创建一个已经以 [error] 失败的 Future。
-    static Future<T> failedWith(Object error) { ellipsis; }
+    static Future<T> failedWith(Object error) { unimplemented(); }
 
     /// 在当前 Future 完成后调用 [callback]，并返回表示回调完成状态的 Future。
     ///
     /// 当前 Future 失败时不会调用 [callback]，失败会直接传播到返回的 Future。
-    Future<T> then(Function callback) { ellipsis; }
+    Future<T> then(Function callback) { unimplemented(); }
 
     /// 在当前 Future 失败后调用 [callback]，并返回表示恢复结果的 Future。
     ///
     /// 当前 Future 成功时不会调用 [callback]，成功值会直接传播。
-    Future<T> catchError(Function callback) { ellipsis; }
+    Future<T> catchError(Function callback) { unimplemented(); }
 
     /// 无论当前 Future 成功还是失败都调用 [callback]。
     ///
     /// 回调正常完成时保留原结果；回调抛出异常时以新异常替代原结果。
-    Future<T> whenComplete(Function callback) { ellipsis; }
+    Future<T> whenComplete(Function callback) { unimplemented(); }
 }

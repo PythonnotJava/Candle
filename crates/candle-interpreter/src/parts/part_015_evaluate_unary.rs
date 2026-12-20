@@ -110,7 +110,9 @@ impl<'a> Interpreter<'a> {fn evaluate_unary(
         }
         use BinaryOperator::*;
         match operator {
-            Add | Subtract | Multiply | Divide | Remainder => arithmetic(left, operator, right),
+            Add | Subtract | Multiply | Divide | Remainder | Power | FloorDivide => {
+                arithmetic(left, operator, right)
+            }
             BitwiseAnd | BitwiseOr | BitwiseXor | ShiftLeft | ShiftRight | UnsignedShiftRight => {
                 bitwise(left, operator, right)
             }
@@ -172,6 +174,48 @@ impl<'a> Interpreter<'a> {fn evaluate_unary(
             return Ok(right);
         }
         if let Expression::Member { object, member, .. } = target {
+            // `Class.staticField = value`
+            if let Expression::Name(class_name) = object.as_ref() {
+                if let Some(class) = self.classes.get(class_name.text.as_str()).copied() {
+                    if let Some(field) = class
+                        .fields
+                        .iter()
+                        .find(|field| field.is_static && field.name.text == member.text)
+                    {
+                        if field.is_getter {
+                            return Err(RuntimeError::new(
+                                "cannot assign to a static getter",
+                            ));
+                        }
+                        let key = format!("{}::{}", class.name.text, member.text);
+                        let right = self.evaluate(value)?;
+                        let result = if operator == AssignmentOperator::Assign {
+                            right
+                        } else {
+                            let current = self
+                                .static_fields
+                                .get(&key)
+                                .map(|slot| slot.value.clone())
+                                .ok_or_else(|| {
+                                    RuntimeError::new("static field is not initialized")
+                                })?;
+                            arithmetic(current, assignment_binary(operator), right)?
+                        };
+                        let slot = self
+                            .static_fields
+                            .get_mut(&key)
+                            .ok_or_else(|| RuntimeError::new("static field is not initialized"))?;
+                        if !slot.mutable {
+                            return Err(RuntimeError::new(format!(
+                                "cannot assign to immutable field `{}`",
+                                member.text
+                            )));
+                        }
+                        slot.value = result.clone();
+                        return Ok(result);
+                    }
+                }
+            }
             if operator != AssignmentOperator::Assign {
                 return Err(RuntimeError::new(
                     "compound field assignment is not implemented",
@@ -197,6 +241,35 @@ impl<'a> Interpreter<'a> {fn evaluate_unary(
         let Expression::Name(name) = target else {
             return Err(RuntimeError::new("assignment target is not a variable"));
         };
+        // Bare static field name inside a static method of the enclosing class.
+        if let Some(class_name) = self.current_class.last().and_then(|inner| inner.clone()) {
+            let key = format!("{class_name}::{}", name.text);
+            if self.static_fields.contains_key(&key) {
+                let right = self.evaluate(value)?;
+                let result = if operator == AssignmentOperator::Assign {
+                    right
+                } else {
+                    let current = self
+                        .static_fields
+                        .get(&key)
+                        .map(|slot| slot.value.clone())
+                        .ok_or_else(|| RuntimeError::new("static field is not initialized"))?;
+                    arithmetic(current, assignment_binary(operator), right)?
+                };
+                let slot = self
+                    .static_fields
+                    .get_mut(&key)
+                    .ok_or_else(|| RuntimeError::new("static field is not initialized"))?;
+                if !slot.mutable {
+                    return Err(RuntimeError::new(format!(
+                        "cannot assign to immutable field `{}`",
+                        name.text
+                    )));
+                }
+                slot.value = result.clone();
+                return Ok(result);
+            }
+        }
         if operator == AssignmentOperator::NullCoalesce {
             let current = self.get(&name.text)?;
             if current != Value::Null {
@@ -426,7 +499,12 @@ impl<'a> Interpreter<'a> {fn evaluate_unary(
     }
 
     fn extension_matches(&self, extension: &ExtensionDeclaration, value: &Value) -> bool {
-        match (extension.target.name.text.as_str(), value) {
+        // Monomorphization rewrites `reflect List<int>` into the concrete
+        // class name `List__int`, so compare the base name before the
+        // `__` mangling separator.
+        let raw = extension.target.name.text.as_str();
+        let target = raw.split("__").next().unwrap_or(raw);
+        match (target, value) {
             ("int", Value::Int(_))
             | ("double", Value::Double(_))
             | ("bool", Value::Bool(_))
@@ -441,17 +519,20 @@ impl<'a> Interpreter<'a> {fn evaluate_unary(
             (name, Value::Object(id)) => self
                 .objects
                 .get(*id)
-                .is_some_and(|object| object.class == name),
+                .is_some_and(|object| object.class == name || object.class == raw),
             _ => false,
         }
     }
 
     fn find_extension_getter(&self, value: &Value, name: &str) -> Option<&'a FieldDeclaration> {
+        // Several `reflect T { ... }` blocks may target the same type (the
+        // prelude ships one for `String#toString`, the stdlib another for
+        // `String#split`), so scan every matching extension.
         self.extensions
             .iter()
             .copied()
-            .find(|extension| self.extension_matches(extension, value))
-            .and_then(|extension| {
+            .filter(|extension| self.extension_matches(extension, value))
+            .find_map(|extension| {
                 extension
                     .fields
                     .iter()
@@ -463,8 +544,8 @@ impl<'a> Interpreter<'a> {fn evaluate_unary(
         self.extensions
             .iter()
             .copied()
-            .find(|extension| self.extension_matches(extension, value))
-            .and_then(|extension| {
+            .filter(|extension| self.extension_matches(extension, value))
+            .find_map(|extension| {
                 extension
                     .methods
                     .iter()
@@ -703,3 +784,20 @@ impl<'a> Interpreter<'a> {fn evaluate_unary(
     }
 }
 
+
+fn assignment_binary(operator: AssignmentOperator) -> BinaryOperator {
+    match operator {
+        AssignmentOperator::Add => BinaryOperator::Add,
+        AssignmentOperator::Subtract => BinaryOperator::Subtract,
+        AssignmentOperator::Multiply => BinaryOperator::Multiply,
+        AssignmentOperator::Divide => BinaryOperator::Divide,
+        AssignmentOperator::Remainder => BinaryOperator::Remainder,
+        AssignmentOperator::BitwiseAnd => BinaryOperator::BitwiseAnd,
+        AssignmentOperator::BitwiseOr => BinaryOperator::BitwiseOr,
+        AssignmentOperator::BitwiseXor => BinaryOperator::BitwiseXor,
+        AssignmentOperator::ShiftLeft => BinaryOperator::ShiftLeft,
+        AssignmentOperator::ShiftRight => BinaryOperator::ShiftRight,
+        AssignmentOperator::UnsignedShiftRight => BinaryOperator::UnsignedShiftRight,
+        AssignmentOperator::Assign | AssignmentOperator::NullCoalesce => BinaryOperator::Add,
+    }
+}

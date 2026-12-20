@@ -24,6 +24,11 @@ pub struct LoadedModule {
     pub path: PathBuf,
     pub source: SourceFile,
     pub unit: CompilationUnit,
+    /// True for the automatically loaded prelude modules. Their top-level
+    /// declarations keep their written names and are visible everywhere, so a
+    /// program can use `Array<double>`, `DType.Float`, `int.toString()` without
+    /// importing anything.
+    pub prelude: bool,
 }
 
 #[derive(Debug, Default)]
@@ -48,13 +53,14 @@ impl ModuleGraph {
 
         for module in &self.modules {
             let is_entry = &module.id == entry;
+            let keep_name = is_entry || module.prelude;
             let own_names: HashMap<String, String> = module
                 .unit
                 .declarations
                 .iter()
                 .map(|declaration| {
                     let name = declaration_name(declaration).to_owned();
-                    let linked = if is_entry {
+                    let linked = if keep_name {
                         name.clone()
                     } else {
                         mangle(module.source.id(), &name)
@@ -63,6 +69,27 @@ impl ModuleGraph {
                 })
                 .collect();
             let mut visible = own_names.clone();
+            // Prelude names (Array, DType, Slice, ...) are in scope everywhere.
+            if !module.prelude {
+                for prelude in &self.modules {
+                    if !prelude.prelude {
+                        continue;
+                    }
+                    for declaration in &prelude.unit.declarations {
+                        // `reflect` extensions are anonymous (`<extension>`), they
+                        // are found by type, not by name, so they must not be
+                        // injected into the name table (every file has one).
+                        if matches!(declaration, Declaration::Extension(_)) {
+                            continue;
+                        }
+                        let name = declaration_name(declaration).to_owned();
+                        if visible.contains_key(&name) {
+                            continue;
+                        }
+                        visible.insert(name.clone(), name);
+                    }
+                }
+            }
             let mut aliases: HashMap<String, HashMap<String, String>> = HashMap::new();
             let parent = module.path.parent().unwrap_or(Path::new("."));
 
@@ -290,7 +317,7 @@ fn rewrite_statement(
                 rewrite_expression(expression, visible, aliases)?;
             }
         }
-        Statement::Ellipsis(_) | Statement::Break(_) | Statement::Continue(_) => {}
+        Statement::Break(_) | Statement::Continue(_) => {}
         Statement::Throw(value) => rewrite_expression(&mut value.value, visible, aliases)?,
         Statement::Parallel(value) => {
             for section in &mut value.sections {
@@ -476,8 +503,49 @@ fn declaration_name(declaration: &Declaration) -> &str {
     }
 }
 
+/// Files under `lib/` that are compiled into every program without an
+/// explicit `import`. They only contain `reflect` extensions (anonymous
+/// declarations), so they never introduce names into the entry module scope:
+/// module-private top-level functions stay mangled and unusable without
+/// `import`, which is why `lib/core/convert.candle` and `lib/core/list_ext.candle`
+/// are NOT prelude but must be imported explicitly.
+pub const PRELUDE_FILES: &[&str] = &[
+    "core/tostring.candle",
+    "core/string_ext.candle",
+    "core/list_methods.candle",
+    "core/math_ext.candle",
+    // Panum: the numeric array (`Array<T>`) is part of the standard library, so
+    // its declaration ships in the prelude. Only `array_bootstrap.candle` is
+    // loaded here; the fft/linalg/stats/random modules stay import-only.
+    "panum/array_bootstrap.candle",
+];
+
 pub fn load(entry: impl AsRef<Path>) -> Result<ModuleGraph, String> {
     Loader::new().load(entry.as_ref())
+}
+
+/// Walk up from the entry file looking for a `lib/` directory that holds the
+/// prelude sources. Returns the ones that actually exist; a missing prelude
+/// (e.g. a program outside the repository) is not an error.
+fn prelude_paths(entry: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut cursor = entry.parent().map(|path| path.to_path_buf());
+    while let Some(directory) = cursor {
+        let lib = directory.join("lib");
+        if lib.join(PRELUDE_FILES[0]).exists() {
+            for relative in PRELUDE_FILES {
+                let candidate = lib.join(relative);
+                if candidate.exists() {
+                    if let Ok(normalized) = normalize(&candidate) {
+                        found.push(normalized);
+                    }
+                }
+            }
+            break;
+        }
+        cursor = directory.parent().map(|path| path.to_path_buf());
+    }
+    found
 }
 
 struct Loader {
@@ -502,6 +570,15 @@ impl Loader {
     fn load(mut self, entry: &Path) -> Result<ModuleGraph, String> {
         let path = normalize(entry)?;
         let entry = self.load_module(&path)?;
+        // Prelude modules are loaded after the entry so the entry keeps its
+        // own un-mangled top-level names.
+        for prelude in prelude_paths(&path) {
+            if let Ok(id) = self.load_module(&prelude) {
+                if let Some(module) = self.modules.iter_mut().find(|item| item.id == id) {
+                    module.prelude = true;
+                }
+            }
+        }
         Ok(ModuleGraph {
             entry: Some(entry),
             modules: self.modules,
@@ -555,6 +632,7 @@ impl Loader {
             path,
             source,
             unit,
+            prelude: false,
         });
         Ok(id)
     }

@@ -4,6 +4,11 @@
 *.exe
 .DS_Store
 
+# `candlec` build output (`candlec build <file>` writes build/<name>/*.ll, *.obj,
+# *.exe and the e2e scripts use build/e2e/ as scratch space).
+/build/
+*.ll
+
 # Bootstrap stage scratch output. These land next to the sources when a stage is
 # driven by hand; `bootstrap/**` is scanned as source by the parser tests, so
 # dumps must not be mistaken for Candle source files.

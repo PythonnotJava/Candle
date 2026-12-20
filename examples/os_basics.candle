@@ -1,0 +1,34 @@
+/// OS 基础库（runtime 内置，无需 import）：时钟 / 休眠 / 环境变量 / 目录 / 参数 / 退出码。
+///
+/// 这批函数补齐了 GUI 与 Agent 的宿主层需求，全部是普通 runtime 调用（没有新语法）。
+
+int main() {
+    // ---- 时钟：毫秒级 Unix 时间戳 ----
+    int start = now();
+    print(start > 1700000000000);
+
+    // ---- 休眠 ----
+    sleep(5);
+    int after = now();
+    print(after >= start);
+
+    // ---- 环境变量（未定义返回空串）----
+    print(getenv("CANDLE_DEMO_ENV").length);
+    print(getenv("CANDLE_DEMO_ENV"));
+
+    // ---- 目录：创建 / 列出 / 删除 ----
+    print(mkdir("build/os_demo/sub"));
+    print(mkdir("build/os_demo/sub"));
+    List<String> entries = listDir("build/os_demo");
+    print(entries.length);
+    print(entries[0]);
+    print(removePath("build/os_demo"));
+
+    // ---- 命令行参数：argv[0] 是程序路径 ----
+    List<String> args = argv();
+    print(args.length >= 1);
+
+    // ---- 退出码：exit(0) 之后不再执行 ----
+    print("done");
+    return 0;
+}

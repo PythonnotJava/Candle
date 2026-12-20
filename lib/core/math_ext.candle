@@ -1,0 +1,17 @@
+/// double 的数学方法（reflect 扩展，已进 prelude）。
+///
+/// Candle 原本没有任何数学函数：`sqrt` / `pow` / `exp` / `sin` ...
+/// 都由 runtime 的 `math*` 内建提供，这里把它们挂成 `double` 上的方法，
+/// 这样 panum 里 `lambda (double x) => x.sqrt()` 这种写法就能用。
+
+reflect double {
+    double sqrt() => mathSqrt(this);
+    double pow(double exponent) => mathPow(this, exponent);
+    double exp() => mathExp(this);
+    double log() => mathLog(this);
+    double sin() => mathSin(this);
+    double cos() => mathCos(this);
+    double floor() => mathFloor(this);
+    double ceil() => mathCeil(this);
+    double abs() => mathAbs(this);
+}

@@ -1,26 +1,31 @@
-/// ellipsis: 三种用法 —— 占位语句、接口类、外部函数
+/// ellipsis: 两种语法用法 —— 接口类、无体函数声明
+///
+/// 第三种用法（函数体里的 `ellipsis;` 语句）已删除：
+/// "待实现"不再占语法位，改用 prelude 库函数 `unimplemented();`
+/// （等价于 Rust 的 todo!()，运行即抛 UnimplementedError）。
 
 ellipsis class Shape {
-    double area(); 
+    double area();
 }
 
 class Circle implement Shape {
     double radius;
     Circle(this.radius);
 
-    @override
+    // 接口方法不要写 @override（S0072）
     double area() {
-        return 3.14 * radius * radius;
+        return 3.14 * this.radius * this.radius;
     }
 }
 
 /// 抽象/外部函数：用 ellipsis 修饰，表示无函数体，这时候禁止写函数体
-/// ellipsis int MessageBoxW(HWND hWnd, LPCWSTR lpText, LPCWSTR lpCaption, UINT uType){} 错误
-/// ellipsis int MessageBoxW(HWND hWnd, LPCWSTR lpText, LPCWSTR lpCaption, UINT uType)(int x); 正确
+/// ellipsis int MessageBoxW(HWND hWnd, LPCWSTR lpText) {}          错误
+/// ellipsis int MessageBoxW(HWND hWnd, LPCWSTR lpText);            正确
+ellipsis int MessageBoxW(int hWnd, int lpText);
 
-/// 函数内部占位，但是函数必须有正确返回
-int todo() {
-    ellipsis;       // 占位语句：表示"待实现"，不实现也无所谓
+/// 未实现的地方用库函数占位，不再用 ellipsis; 语句
+int notYet() {
+    unimplemented();
     return 0;
 }
 
@@ -29,6 +34,10 @@ int main() {
     print(c.area());
     c.radius = 45;
     print(c.area());
-    todo();
+    try {
+        notYet();
+    } catch (error) {
+        print("notYet hit UnimplementedError");
+    }
     return 0;
 }

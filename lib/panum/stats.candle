@@ -7,330 +7,291 @@ final class Stats inherit Object {
     // ==================== 中心趋势 ====================
 
     /// 算术平均值
-    @parallel
-    static float mean(Array<float> a) {
-        ellipsis;
+        static double mean(Array<double> a) {
+        unimplemented();
     }
 
     /// 几何平均值
-    @parallel
-    static float gmean(Array<float> a) {
-        ellipsis;
+        static double gmean(Array<double> a) {
+        unimplemented();
     }
 
     /// 调和平均值
-    @parallel
-    static float hmean(Array<float> a) {
-        ellipsis;
+        static double hmean(Array<double> a) {
+        unimplemented();
     }
 
     /// 中位数
-    @parallel
-    static float median(Array<float> a) {
-        ellipsis;
+        static double median(Array<double> a) {
+        unimplemented();
     }
 
     /// 众数
-    @parallel
-    static float mode(Array<float> a) {
-        ellipsis;
+        static double mode(Array<double> a) {
+        unimplemented();
     }
 
     /// 加权平均
-    @parallel
-    static float weighted_mean(Array<float> a, Array<float> weights) {
-        ellipsis;
+        static double weighted_mean(Array<double> a, Array<double> weights) {
+        unimplemented();
     }
 
     // ==================== 离散程度 ====================
 
     /// 标准差
-    @parallel
-    static float std(Array<float> a, {int ddof = 0}) {
-        ellipsis;
+        static double std(Array<double> a, {int ddof = 0}) {
+        unimplemented();
     }
 
     /// 方差
-    @parallel
-    static float var(Array<float> a, {int ddof = 0}) {
-        ellipsis;
+        static double var(Array<double> a, {int ddof = 0}) {
+        unimplemented();
     }
 
     /// 变异系数（CV）
-    @parallel
-    static float cv(Array<float> a) {
-        ellipsis;
+        static double cv(Array<double> a) {
+        unimplemented();
     }
 
     /// 极差
-    static float range(Array<float> a) {
-        ellipsis;
+    static double range(Array<double> a) {
+        unimplemented();
     }
 
     /// 四分位距（IQR）
-    @parallel
-    static float iqr(Array<float> a) {
-        ellipsis;
+        static double iqr(Array<double> a) {
+        unimplemented();
     }
 
     /// 平均绝对偏差
-    @parallel
-    static float mad(Array<float> a) {
-        ellipsis;
+        static double mad(Array<double> a) {
+        unimplemented();
     }
 
     // ==================== 分位数 ====================
 
     /// 百分位数
-    @parallel
-    static float percentile(Array<float> a, float q) {
-        ellipsis;
+        static double percentile(Array<double> a, double q) {
+        unimplemented();
     }
 
     /// 四分位数
-    @parallel
-    static (float, float, float) quartiles(Array<float> a) {
-        ellipsis;
+        static double quartiles(Array<double> a) {
+        unimplemented();
     }
 
     /// 多个分位数
-    @parallel
-    static Array<float> quantile(Array<float> a, Array<float> q) {
-        ellipsis;
+        static Array<double> quantile(Array<double> a, Array<double> q) {
+        unimplemented();
     }
 
     // ==================== 分布形状 ====================
 
     /// 偏度（skewness）
-    @parallel
-    static float skew(Array<float> a) {
-        ellipsis;
+        static double skew(Array<double> a) {
+        unimplemented();
     }
 
     /// 峰度（kurtosis）
-    @parallel
-    static float kurtosis(Array<float> a) {
-        ellipsis;
+        static double kurtosis(Array<double> a) {
+        unimplemented();
     }
 
     /// 标准化矩
-    @parallel
-    static float moment(Array<float> a, int order) {
-        ellipsis;
+        static double moment(Array<double> a, int order) {
+        unimplemented();
     }
 
     // ==================== 相关性 ====================
 
     /// Pearson 相关系数
-    @parallel
-    static float pearson(Array<float> x, Array<float> y) {
-        ellipsis;
+        static double pearson(Array<double> x, Array<double> y) {
+        unimplemented();
     }
 
     /// Spearman 秩相关系数
-    @parallel
-    static float spearman(Array<float> x, Array<float> y) {
-        ellipsis;
+        static double spearman(Array<double> x, Array<double> y) {
+        unimplemented();
     }
 
     /// Kendall tau 相关系数
-    @parallel
-    static float kendall(Array<float> x, Array<float> y) {
-        ellipsis;
+        static double kendall(Array<double> x, Array<double> y) {
+        unimplemented();
     }
 
     /// 相关矩阵
-    @parallel
-    static Array<float> corrcoef(Array<float> X) {
-        ellipsis;
+        static Array<double> corrcoef(Array<double> X) {
+        unimplemented();
     }
 
     /// 协方差
-    @parallel
-    static float cov(Array<float> x, Array<float> y) {
-        ellipsis;
+        static double cov(Array<double> x, Array<double> y) {
+        unimplemented();
     }
 
     /// 协方差矩阵
-    @parallel
-    static Array<float> covariance(Array<float> X) {
-        ellipsis;
+        static Array<double> covariance(Array<double> X) {
+        unimplemented();
     }
 
     // ==================== 假设检验 ====================
 
     /// t 检验（单样本）
-    @parallel
-    static (float, float) ttest_1samp(Array<float> a, float popmean) {
-        ellipsis;
+        static double ttest_1samp(Array<double> a, double popmean) {
+        unimplemented();
     }
 
     /// t 检验（独立两样本）
-    @parallel
-    static (float, float) ttest_ind(
-        Array<float> a,
-        Array<float> b,
+        static double ttest_ind(
+        Array<double> a,
+        Array<double> b,
         {bool equal_var = true}
     ) {
-        ellipsis;
+        unimplemented();
     }
 
     /// t 检验（配对样本）
-    @parallel
-    static (float, float) ttest_rel(Array<float> a, Array<float> b) {
-        ellipsis;
+        static double ttest_rel(Array<double> a, Array<double> b) {
+        unimplemented();
     }
 
     /// 卡方检验
-    @parallel
-    static (float, float) chisquare(Array<float> observed, Array<float> expected) {
-        ellipsis;
+        static double chisquare(Array<double> observed, Array<double> expected) {
+        unimplemented();
     }
 
     /// F 检验
-    @parallel
-    static (float, float) f_test(Array<float> a, Array<float> b) {
-        ellipsis;
+        static double f_test(Array<double> a, Array<double> b) {
+        unimplemented();
     }
 
     /// Kolmogorov-Smirnov 检验
-    @parallel
-    static (float, float) kstest(Array<float> data, String distribution) {
-        ellipsis;
+        static double kstest(Array<double> data, String distribution) {
+        unimplemented();
     }
 
     /// Shapiro-Wilk 正态性检验
-    @parallel
-    static (float, float) shapiro(Array<float> a) {
-        ellipsis;
+        static double shapiro(Array<double> a) {
+        unimplemented();
     }
 
     /// Anderson-Darling 检验
-    @parallel
-    static (float, Array<float>, Array<float>) anderson(Array<float> a) {
-        ellipsis;
+        static double anderson(Array<double> a) {
+        unimplemented();
     }
 
     /// Mann-Whitney U 检验（非参数）
-    @parallel
-    static (float, float) mannwhitneyu(Array<float> a, Array<float> b) {
-        ellipsis;
+        static double mannwhitneyu(Array<double> a, Array<double> b) {
+        unimplemented();
     }
 
     /// Wilcoxon 符号秩检验
-    @parallel
-    static (float, float) wilcoxon(Array<float> a, Array<float> b) {
-        ellipsis;
+        static double wilcoxon(Array<double> a, Array<double> b) {
+        unimplemented();
     }
 
     /// Kruskal-Wallis H 检验
-    @parallel
-    static (float, float) kruskal(List<Array<float>> samples) {
-        ellipsis;
+        static double kruskal(List<Array<double>> samples) {
+        unimplemented();
     }
 
     /// Friedman 检验
-    @parallel
-    static (float, float) friedman(List<Array<float>> samples) {
-        ellipsis;
+        static double friedman(List<Array<double>> samples) {
+        unimplemented();
     }
 
     // ==================== 方差分析 ====================
 
     /// 单因素方差分析（ANOVA）
-    @parallel
-    static (float, float) f_oneway(List<Array<float>> samples) {
-        ellipsis;
+        static double f_oneway(List<Array<double>> samples) {
+        unimplemented();
     }
 
     /// 双因素方差分析
-    @parallel
-    static Map<String, float> anova_2way(
-        Array<float> data,
+        static Map<String, double> anova_2way(
+        Array<double> data,
         Array<int> factor1,
         Array<int> factor2
     ) {
-        ellipsis;
+        unimplemented();
     }
 
     // ==================== 置信区间 ====================
 
     /// 均值的置信区间
-    @parallel
-    static (float, float) confidence_interval_mean(
-        Array<float> a,
-        float confidence
+        static double confidence_interval_mean(
+        Array<double> a,
+        double confidence
     ) {
-        ellipsis;
+        unimplemented();
     }
 
     /// 比例的置信区间
-    @parallel
-    static (float, float) confidence_interval_proportion(
+        static double confidence_interval_proportion(
         int successes,
         int total,
-        float confidence
+        double confidence
     ) {
-        ellipsis;
+        unimplemented();
     }
 
     // ==================== 效应量 ====================
 
     /// Cohen's d
-    static float cohens_d(Array<float> a, Array<float> b) {
-        ellipsis;
+    static double cohens_d(Array<double> a, Array<double> b) {
+        unimplemented();
     }
 
     /// Hedges' g
-    static float hedges_g(Array<float> a, Array<float> b) {
-        ellipsis;
+    static double hedges_g(Array<double> a, Array<double> b) {
+        unimplemented();
     }
 
     /// Glass's delta
-    static float glass_delta(Array<float> a, Array<float> b) {
-        ellipsis;
+    static double glass_delta(Array<double> a, Array<double> b) {
+        unimplemented();
     }
 
     // ==================== 概率分布 ====================
 
     /// 正态分布概率密度函数
-    static float norm_pdf(float x, float mu, float sigma) {
-        ellipsis;
+    static double norm_pdf(double x, double mu, double sigma) {
+        unimplemented();
     }
 
     /// 正态分布累积分布函数
-    static float norm_cdf(float x, float mu, float sigma) {
-        ellipsis;
+    static double norm_cdf(double x, double mu, double sigma) {
+        unimplemented();
     }
 
     /// t 分布 PDF
-    static float t_pdf(float x, int df) {
-        ellipsis;
+    static double t_pdf(double x, int df) {
+        unimplemented();
     }
 
     /// t 分布 CDF
-    static float t_cdf(float x, int df) {
-        ellipsis;
+    static double t_cdf(double x, int df) {
+        unimplemented();
     }
 
     /// 卡方分布 PDF
-    static float chi2_pdf(float x, int df) {
-        ellipsis;
+    static double chi2_pdf(double x, int df) {
+        unimplemented();
     }
 
     /// 卡方分布 CDF
-    static float chi2_cdf(float x, int df) {
-        ellipsis;
+    static double chi2_cdf(double x, int df) {
+        unimplemented();
     }
 
     /// F 分布 PDF
-    static float f_pdf(float x, int dfn, int dfd) {
-        ellipsis;
+    static double f_pdf(double x, int dfn, int dfd) {
+        unimplemented();
     }
 
     /// F 分布 CDF
-    static float f_cdf(float x, int dfn, int dfd) {
-        ellipsis;
+    static double f_cdf(double x, int dfn, int dfd) {
+        unimplemented();
     }
 
     // ==================== 回归分析 ====================
@@ -343,113 +304,99 @@ final class Stats inherit Object {
     /// - r_value: 相关系数
     /// - p_value: p 值
     /// - std_err: 标准误差
-    @parallel
-    static (float, float, float, float, float) linregress(
-        Array<float> x,
-        Array<float> y
+        static double linregress(
+        Array<double> x,
+        Array<double> y
     ) {
-        ellipsis;
+        unimplemented();
     }
 
     /// 多项式拟合
-    @parallel
-    static Array<float> polyfit(Array<float> x, Array<float> y, int degree) {
-        ellipsis;
+        static Array<double> polyfit(Array<double> x, Array<double> y, int degree) {
+        unimplemented();
     }
 
     /// 多项式求值
-    static Array<float> polyval(Array<float> coeffs, Array<float> x) {
-        ellipsis;
+    static Array<double> polyval(Array<double> coeffs, Array<double> x) {
+        unimplemented();
     }
 }
 
 /// 时间序列分析
 final class TimeSeries inherit Object {
     /// 移动平均
-    @parallel
-    static Array<float> moving_average(Array<float> data, int window) {
-        ellipsis;
+        static Array<double> moving_average(Array<double> data, int window) {
+        unimplemented();
     }
 
     /// 指数移动平均
-    @parallel
-    static Array<float> exp_moving_average(Array<float> data, float alpha) {
-        ellipsis;
+        static Array<double> exp_moving_average(Array<double> data, double alpha) {
+        unimplemented();
     }
 
     /// 自相关函数
-    @parallel
-    static Array<float> autocorr(Array<float> data, int max_lag) {
-        ellipsis;
+        static Array<double> autocorr(Array<double> data, int max_lag) {
+        unimplemented();
     }
 
     /// 偏自相关函数
-    @parallel
-    static Array<float> partial_autocorr(Array<float> data, int max_lag) {
-        ellipsis;
+        static Array<double> partial_autocorr(Array<double> data, int max_lag) {
+        unimplemented();
     }
 
     /// 差分
-    static Array<float> diff(Array<float> data, {int periods = 1}) {
-        ellipsis;
+    static Array<double> diff(Array<double> data, {int periods = 1}) {
+        unimplemented();
     }
 
     /// 季节性分解
-    @parallel
-    static (Array<float>, Array<float>, Array<float>) seasonal_decompose(
-        Array<float> data,
+        static Array<double> seasonal_decompose(
+        Array<double> data,
         int period
     ) {
-        ellipsis;
+        unimplemented();
     }
 
     /// ARIMA 拟合（简化版）
-    @parallel
-    static Array<float> arima_fit(
-        Array<float> data,
+        static Array<double> arima_fit(
+        Array<double> data,
         int p,
         int d,
         int q
     ) {
-        ellipsis;
+        unimplemented();
     }
 }
 
 /// 数据标准化
 final class Normalize inherit Object {
     /// Z-score 标准化
-    @parallel
-    static Array<float> z_score(Array<float> data) {
-        ellipsis;
+        static Array<double> z_score(Array<double> data) {
+        unimplemented();
     }
 
     /// Min-Max 归一化到 [0, 1]
-    @parallel
-    static Array<float> min_max(Array<float> data) {
-        ellipsis;
+        static Array<double> min_max(Array<double> data) {
+        unimplemented();
     }
 
     /// Min-Max 归一化到指定范围
-    @parallel
-    static Array<float> min_max_range(Array<float> data, float min_val, float max_val) {
-        ellipsis;
+        static Array<double> min_max_range(Array<double> data, double min_val, double max_val) {
+        unimplemented();
     }
 
     /// Robust scaling（使用中位数和 IQR）
-    @parallel
-    static Array<float> robust(Array<float> data) {
-        ellipsis;
+        static Array<double> robust(Array<double> data) {
+        unimplemented();
     }
 
     /// L1 归一化
-    @parallel
-    static Array<float> l1_normalize(Array<float> data) {
-        ellipsis;
+        static Array<double> l1_normalize(Array<double> data) {
+        unimplemented();
     }
 
     /// L2 归一化
-    @parallel
-    static Array<float> l2_normalize(Array<float> data) {
-        ellipsis;
+        static Array<double> l2_normalize(Array<double> data) {
+        unimplemented();
     }
 }

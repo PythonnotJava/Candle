@@ -59,6 +59,8 @@ fn operator_method_name(operator: BinaryOperator) -> Option<&'static str> {
         Multiply => "__mul__",
         Divide => "__div__",
         Remainder => "__mod__",
+        Power => "__pow__",
+        FloorDivide => "__floordiv__",
         Equal => "__eq__",
         NotEqual => "__ne__",
         Less => "__lt__",
@@ -77,6 +79,8 @@ fn operator_kind(name: &str) -> Option<()> {
             | "__mul__"
             | "__div__"
             | "__mod__"
+            | "__pow__"
+            | "__floordiv__"
             | "__eq__"
             | "__ne__"
             | "__lt__"
@@ -181,6 +185,27 @@ fn eval_const_binary(
         (ConstValue::Double(a), Multiply, ConstValue::Double(b)) => Ok(ConstValue::Double(a * b)),
         (ConstValue::Double(a), Divide, ConstValue::Double(b)) => Ok(ConstValue::Double(a / b)),
         (ConstValue::Double(a), Remainder, ConstValue::Double(b)) => Ok(ConstValue::Double(a % b)),
+        (ConstValue::Int(_), Power | FloorDivide, ConstValue::Int(0)) => {
+            Err("division by zero in constant expression")
+        }
+        (ConstValue::Int(a), Power, ConstValue::Int(b)) if (0..=u32::MAX as i64).contains(&b) => a
+            .checked_pow(b as u32)
+            .map(ConstValue::Int)
+            .ok_or("integer constant overflow"),
+        (ConstValue::Int(a), Power, ConstValue::Int(_)) => Err("integer constant overflow"),
+        (ConstValue::Int(a), FloorDivide, ConstValue::Int(b)) => {
+            let quotient = a.checked_div(b).ok_or("integer constant overflow")?;
+            let rounded = if (a % b != 0) && ((a < 0) != (b < 0)) {
+                quotient.checked_sub(1).ok_or("integer constant overflow")?
+            } else {
+                quotient
+            };
+            Ok(ConstValue::Int(rounded))
+        }
+        (ConstValue::Double(a), Power, ConstValue::Double(b)) => Ok(ConstValue::Double(a.powf(b))),
+        (ConstValue::Double(a), FloorDivide, ConstValue::Double(b)) => {
+            Ok(ConstValue::Double((a / b).floor()))
+        }
         (ConstValue::Int(a), op, ConstValue::Double(b)) => {
             eval_const_binary(ConstValue::Double(a as f64), op, ConstValue::Double(b))
         }
@@ -232,6 +257,16 @@ fn block_definitely_returns(block: &Block) -> bool {
 fn statement_definitely_returns(statement: &Statement) -> bool {
     match statement {
         Statement::Return(_) | Statement::Throw(_) => true,
+        // `unimplemented()` is the library-level "not implemented yet" marker:
+        // it always raises, so a function may end with it instead of a return.
+        Statement::Expression(statement) => {
+            matches!(
+                &statement.expression,
+                Expression::Call { callee, arguments, .. }
+                    if arguments.is_empty()
+                        && matches!(callee.as_ref(), Expression::Name(name) if name.text == "unimplemented")
+            )
+        }
         Statement::Block(block) => block_definitely_returns(block),
         Statement::If(statement) => {
             block_definitely_returns(&statement.then_branch)

@@ -85,6 +85,66 @@ pub unsafe extern "C" fn candle_array_from_buffer(
     heap().lock().expect("heap lock").allocate(payload, TYPE_ARRAY)
 }
 
+/// Number of elements in the array (`Array.size`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn candle_array_size(array: *mut CandleObject) -> i64 {
+    if array.is_null() {
+        return 0;
+    }
+    match &(*array).payload {
+        ObjectPayload::Array { shape, .. } => compute_size(shape) as i64,
+        _ => 0,
+    }
+}
+
+/// Number of dimensions (`Array.ndim`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn candle_array_ndim(array: *mut CandleObject) -> i64 {
+    if array.is_null() {
+        return 0;
+    }
+    match &(*array).payload {
+        ObjectPayload::Array { shape, .. } => shape.len() as i64,
+        _ => 0,
+    }
+}
+
+/// dtype tag (`Array.dtype`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn candle_array_dtype(array: *mut CandleObject) -> i64 {
+    if array.is_null() {
+        return 0;
+    }
+    match &(*array).payload {
+        ObjectPayload::Array { dtype, .. } => *dtype as i64,
+        _ => 0,
+    }
+}
+
+/// `Array.shape` as a `List<int>` of the given specialized list type.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn candle_array_shape(
+    array: *mut CandleObject,
+    list_type_id: u32,
+) -> *mut CandleObject {
+    let mut elements = Vec::new();
+    if !array.is_null() {
+        if let ObjectPayload::Array { shape, .. } = &(*array).payload {
+            for value in shape {
+                elements.push(encode_int(*value));
+            }
+        }
+    }
+    heap()
+        .lock()
+        .expect("heap lock")
+        .allocate(ObjectPayload::List { elements, elements_are_references: false }, list_type_id)
+}
+
+fn encode_int(value: i64) -> u64 {
+    value as u64
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn candle_array_get_flat(
     array: *mut CandleObject,
@@ -199,6 +259,48 @@ pub unsafe extern "C" fn candle_array_parallel_map(
     let result_data: Vec<f64> = (0..size)
         .into_par_iter()
         .map(|i| function(data[offset + i]))
+        .collect();
+    let payload = ObjectPayload::Array {
+        data: result_data,
+        shape,
+        strides,
+        offset: 0,
+        dtype,
+    };
+    heap().lock().expect("heap lock").allocate(payload, TYPE_ARRAY)
+}
+
+/// `_parallel_map` with a Candle closure.
+///
+/// The closure ABI is `extern "C" fn(closure_ptr, arg) -> ret`, exactly what
+/// `CallIndirect` emits, so the runtime can apply it without knowing the
+/// lambda's name. The bare function-pointer variant above stays for the case
+/// where no captures are involved.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn candle_array_parallel_map_closure(
+    array: *mut CandleObject,
+    closure: *mut CandleObject,
+) -> *mut CandleObject {
+    if array.is_null() || closure.is_null() {
+        return std::ptr::null_mut();
+    }
+    let function = match &(*closure).payload {
+        ObjectPayload::Closure { function, .. } => *function,
+        _ => return std::ptr::null_mut(),
+    };
+    let (data, shape, strides, offset, dtype) = match &(*array).payload {
+        ObjectPayload::Array { data, shape, strides, offset, dtype } => {
+            (data.clone(), shape.clone(), strides.clone(), *offset, *dtype)
+        }
+        _ => return std::ptr::null_mut(),
+    };
+    let size = compute_size(&shape);
+    let call: extern "C" fn(usize, f64) -> f64 = std::mem::transmute(function);
+    // `usize` (not the pointer) so rayon's closure stays `Send`/`Sync`.
+    let closure_address = closure as usize;
+    let result_data: Vec<f64> = (0..size)
+        .into_par_iter()
+        .map(|i| call(closure_address, data[offset + i]))
         .collect();
     let payload = ObjectPayload::Array {
         data: result_data,

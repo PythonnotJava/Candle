@@ -4,13 +4,24 @@ use candle_ast::*;
 use candle_source::Span;
 
 use super::{error, LowerError};
+use crate::ParallelReductionOp;
 
 type ParallelPlanKey = (u32, u32, u32);
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(super) struct ParallelForPlan {
+    /// One entry per independent reduction, or a single plain (non-reducing)
+    /// run. A body with several reducible statements is split by loop fission:
+    /// each statement becomes its own task, and each task runs its own
+    /// `parallel for` over the same range.
+    pub(super) runs: Vec<ParallelForRun>,
+}
+
+#[derive(Clone)]
+pub(super) struct ParallelForRun {
     pub(super) function: String,
     pub(super) reduction: Option<String>,
+    pub(super) reduction_op: Option<crate::ParallelReductionOp>,
 }
 
 #[derive(Default)]
@@ -21,6 +32,117 @@ pub(super) struct ParallelPlans {
 
 pub(super) fn parallel_plan_key(span: Span) -> ParallelPlanKey {
     (span.file.0, span.start, span.end)
+}
+
+/// Recognizes the parallel `for` bodies that the runtime can reduce.
+///
+/// Accepted shapes (all single-statement bodies):
+///   `total += expr;`               -> Add
+///   `total -= expr;`               -> Subtract
+///   `total *= expr;`               -> Multiply
+///   `if (expr < total) { total = expr; }`   -> Min
+///   `if (expr > total) { total = expr; }`   -> Max
+///
+/// Returns `(target name, contribution expression, op)`.
+type Reduction = (String, Expression, Option<crate::ParallelReductionOp>);
+
+/// Recognizes every reducible statement of a parallel `for` body.
+///
+/// All statements must be reducible and must target distinct variables;
+/// otherwise `None` (the loop then runs as a plain capture-free task).
+fn detect_reductions(body: &Block, loop_variable: &str) -> Option<Vec<Reduction>> {
+    if body.statements.is_empty() {
+        return None;
+    }
+    let mut found: Vec<Reduction> = Vec::new();
+    for statement in &body.statements {
+        let reduction = detect_reduction_statement(statement, loop_variable)?;
+        if found.iter().any(|(name, _, _)| *name == reduction.0) {
+            return None;
+        }
+        found.push(reduction);
+    }
+    Some(found)
+}
+
+fn detect_reduction_statement(statement: &Statement, loop_variable: &str) -> Option<Reduction> {
+    fn target_name(target: &Expression, loop_variable: &str) -> Option<String> {
+        match target {
+            Expression::Name(name) if name.text != loop_variable => Some(name.text.clone()),
+            _ => None,
+        }
+    }
+
+    match statement {
+        Statement::Expression(statement) => match &statement.expression {
+            Expression::Assignment {
+                target,
+                operator,
+                value: contribution,
+                ..
+            } => {
+                let op = match operator {
+                    AssignmentOperator::Add => ParallelReductionOp::Add,
+                    AssignmentOperator::Subtract => ParallelReductionOp::Subtract,
+                    AssignmentOperator::Multiply => ParallelReductionOp::Multiply,
+                    _ => return None,
+                };
+                let name = target_name(target, loop_variable)?;
+                Some((name, contribution.as_ref().clone(), Some(op)))
+            }
+            _ => None,
+        },
+        // min / max: `if (expr > best) { best = expr; }` (no else)
+        Statement::If(if_statement) if if_statement.else_branch.is_none() => {
+            let Expression::Binary {
+                left,
+                operator,
+                right,
+                ..
+            } = &if_statement.condition
+            else {
+                return None;
+            };
+            let [Statement::Expression(update)] = if_statement.then_branch.statements.as_slice()
+            else {
+                return None;
+            };
+            let Expression::Assignment {
+                target,
+                operator: AssignmentOperator::Assign,
+                value,
+                ..
+            } = &update.expression
+            else {
+                return None;
+            };
+            let name = target_name(target, loop_variable)?;
+            // Which side of the comparison is the reduction target decides the op:
+            //   `expr > best` (target on the right) -> Max
+            //   `expr < best` (target on the right) -> Min
+            //   `best < expr` (target on the left)  -> Max
+            //   `best > expr` (target on the left)  -> Min
+            let left_is_target = matches!(left.as_ref(), Expression::Name(n) if n.text == name);
+            let right_is_target = matches!(right.as_ref(), Expression::Name(n) if n.text == name);
+            let (contribution, op) = match (operator, left_is_target, right_is_target) {
+                (BinaryOperator::Greater | BinaryOperator::GreaterEqual, false, true) => {
+                    (left.as_ref(), ParallelReductionOp::Max)
+                }
+                (BinaryOperator::Less | BinaryOperator::LessEqual, false, true) => {
+                    (left.as_ref(), ParallelReductionOp::Min)
+                }
+                (BinaryOperator::Less | BinaryOperator::LessEqual, true, false) => {
+                    (right.as_ref(), ParallelReductionOp::Max)
+                }
+                (BinaryOperator::Greater | BinaryOperator::GreaterEqual, true, false) => {
+                    (right.as_ref(), ParallelReductionOp::Min)
+                }
+                _ => return None,
+            };
+            Some((name, contribution.clone(), Some(op)))
+        }
+        _ => None,
+    }
 }
 
 pub(super) fn extract_parallel_tasks(
@@ -63,8 +185,9 @@ pub(super) fn extract_parallel_tasks(
                     };
                     let valid_condition = matches!(
                         value.condition.as_ref(),
-                        Some(Expression::Binary { left, operator: BinaryOperator::Less, .. })
-                            if matches!(left.as_ref(), Expression::Name(name) if name.text == variable.name.text)
+                        Some(Expression::Binary { left, operator, .. })
+                            if matches!(operator, BinaryOperator::Less | BinaryOperator::LessEqual)
+                                && matches!(left.as_ref(), Expression::Name(name) if name.text == variable.name.text)
                     );
                     let valid_increment = matches!(
                         value.increment.as_ref(),
@@ -76,85 +199,95 @@ pub(super) fn extract_parallel_tasks(
                             "native parallel for currently requires `int i = start; i < end; i++`",
                         ));
                     }
-                    let reduction = match value.body.statements.as_slice() {
-                        [Statement::Expression(statement)] => match &statement.expression {
-                            Expression::Assignment {
-                                target,
-                                operator: AssignmentOperator::Add,
-                                value: contribution,
-                                ..
-                            } => match target.as_ref() {
-                                Expression::Name(name) if name.text != variable.name.text => {
-                                    Some((name.text.clone(), contribution.as_ref().clone()))
-                                }
-                                _ => None,
-                            },
-                            _ => None,
-                        },
-                        _ => None,
-                    };
-                    let name = format!("__parallel_for_task_{}", *next_id);
-                    *next_id += 1;
-                    let (return_type_name, body, reduction_name) =
-                        if let Some((target, contribution)) = reduction {
-                            (
-                                "int",
-                                Block {
-                                    statements: vec![Statement::Return(ReturnStatement {
-                                        value: Some(contribution),
-                                        span: value.body.span,
-                                    })],
-                                    span: value.body.span,
-                                },
-                                Some(target),
-                            )
-                        } else {
-                            ("void", value.body.clone(), None)
-                        };
-                    generated.push(Declaration::Function(FunctionDeclaration {
-                        is_closure: false,
-                        closure_capture_types: vec![],
-                        mode: FunctionMode::Sync,
-                        return_type: TypeRef {
-                            name: Name {
-                                text: return_type_name.into(),
-                                span: value.span,
-                            },
-                            arguments: vec![],
-                            nullable: false,
-                            span: value.span,
-                        },
-                        name: Name {
-                            text: name.clone(),
-                            span: value.span,
-                        },
-                        type_parameters: vec![],
-                        parameters: vec![candle_ast::Parameter {
-                            ty: variable.ty.clone().unwrap_or(TypeRef {
+                    // Several reducible statements fan out into several runs
+                    // (loop fission): each one gets its own worker-local fold.
+                    let reductions = detect_reductions(&value.body, &variable.name.text);
+                    let mut runs = Vec::new();
+                    let mut push_run = |return_type_name: &str,
+                                        body: Block,
+                                        reduction_name: Option<String>,
+                                        reduction_op: Option<crate::ParallelReductionOp>,
+                                        next_id: &mut usize,
+                                        generated: &mut Vec<Declaration>,
+                                        runs: &mut Vec<ParallelForRun>| {
+                        let name = format!("__parallel_for_task_{}", *next_id);
+                        *next_id += 1;
+                        generated.push(Declaration::Function(FunctionDeclaration {
+                            is_closure: false,
+                            closure_capture_types: vec![],
+                            mode: FunctionMode::Sync,
+                            return_type: TypeRef {
                                 name: Name {
-                                    text: "int".into(),
-                                    span: variable.span,
+                                    text: return_type_name.into(),
+                                    span: value.span,
                                 },
                                 arguments: vec![],
                                 nullable: false,
+                                span: value.span,
+                            },
+                            name: Name {
+                                text: name.clone(),
+                                span: value.span,
+                            },
+                            type_parameters: vec![],
+                            parameters: vec![candle_ast::Parameter {
+                                ty: variable.ty.clone().unwrap_or(TypeRef {
+                                    name: Name {
+                                        text: "int".into(),
+                                        span: variable.span,
+                                    },
+                                    arguments: vec![],
+                                    nullable: false,
+                                    span: variable.span,
+                                }),
+                                name: variable.name.clone(),
+                                required: false,
+                                named: false,
+                                default_value: None,
                                 span: variable.span,
-                            }),
-                            name: variable.name.clone(),
-                            required: false,
-                            named: false,
-                            default_value: None,
-                            span: variable.span,
-                        }],
-                        body,
-                        span: value.span,
-                    }));
-                    plans.loops.insert(
-                        parallel_plan_key(value.span),
-                        ParallelForPlan {
+                            }],
+                            body,
+                            span: value.span,
+                        }));
+                        runs.push(ParallelForRun {
                             function: name,
                             reduction: reduction_name,
-                        },
-                    );
+                            reduction_op,
+                        });
+                    };
+                    if let Some(reductions) = reductions {
+                        for (target, contribution, op) in reductions {
+                            let body = Block {
+                                statements: vec![Statement::Return(ReturnStatement {
+                                    value: Some(contribution),
+                                    span: value.body.span,
+                                })],
+                                span: value.body.span,
+                            };
+                            push_run(
+                                "int",
+                                body,
+                                Some(target),
+                                op,
+                                next_id,
+                                generated,
+                                &mut runs,
+                            );
+                        }
+                    } else {
+                        push_run(
+                            "void",
+                            value.body.clone(),
+                            None,
+                            None,
+                            next_id,
+                            generated,
+                            &mut runs,
+                        );
+                    }
+                    plans
+                        .loops
+                        .insert(parallel_plan_key(value.span), ParallelForPlan { runs });
                 }
                 Statement::ForEach(value) => visit_block(&value.body, plans, generated, next_id)?,
                 Statement::Try(value) => {

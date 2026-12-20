@@ -1,0 +1,65 @@
+/// panum：Array<double> 已可用（prelude 里的 numeric array）。
+///
+/// 本轮打通：Array<T> 进 prelude（语义层可见）→ 15 个 @builtin 原语在 CIR 里
+/// lowering 到 candle_array_* → 解释器补上 Array 值和方法分派。
+/// 两后端的数值输出一致（除浮点最后一位的舍入差异）。
+
+int main() {
+    // ---- 创建 ----
+    Array<double> zeros = Array<double>.zeros([3]);
+    print(zeros.size);
+    print(zeros._get_flat(0));
+
+    Array<double> ones = Array<double>.ones([2, 2]);
+    print(ones.size);
+    print(ones.ndim);
+
+    Array<double> a = Array<double>.arange(1.0, 5.0, 1.0);   // 1,2,3,4
+    print(a.size);
+    print(a._get_flat(0));
+    print(a._get_flat(3));
+
+    // ---- 归约（runtime 里用 rayon 并行） ----
+    print(a.sum());      // 10
+    print(a.mean());     // 2.5
+    print(a.max());      // 4
+    print(a.min());      // 1
+    print(a.argmax());   // 3
+
+    // ---- 逐元素运算（并行） ----
+    Array<double> squared = a.mul(a);
+    print(squared.sum());          // 30
+    print(a.dot(a));               // 30
+
+    // ---- _parallel_map：把 lambda 应用到每个元素 ----
+    Array<double> doubled = a._parallel_map(lambda (double x) => x * 2.0);
+    print(doubled._get_flat(0));   // 2
+    print(doubled._get_flat(3));   // 8
+
+    // ---- 数学（reflect double 扩展） ----
+    print(a.sqrt()._get_flat(3));  // 2
+    print(a.pow(2.0)._get_flat(1)); // 4
+
+    // ---- 形状操作 ----
+    Array<double> eye = Array<double>.eye(3);
+    print(eye.size);               // 9
+    print(eye.ndim);               // 2
+    print(eye._get_flat(0));       // 1（对角）
+    print(eye._get_flat(1));       // 0
+    Array<double> flat = eye.reshape([1, 9]);
+    print(flat.size);
+    print(flat.ndim);
+    Array<double> transposed = eye.transpose();
+    print(transposed._get_flat(0));
+
+    // ---- copy / set / get ----
+    Array<double> copy = eye.copy();
+    copy._set_flat(0, 9.0);
+    print(copy._get_flat(0));      // 9
+    print(eye._get_flat(0));       // 1（原数组不变）
+    print(eye.get([1, 1]));        // 1
+    eye.set([0, 2], 7.0);
+    print(eye._get_flat(2));       // 7
+
+    return 0;
+}

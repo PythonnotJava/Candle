@@ -1,0 +1,14 @@
+/// 标准库（已进 prelude，无需 import）：List 的 reflect 方法
+int main() {
+    List<int> values = [3, 1, 2];
+    print(values.sumOf());              // 6
+    print(values.maxOf());              // 3
+    print(values.minOf());              // 1
+    print(values.sortedAscending()[0]); // 1
+    print(values.reversed()[0]);        // 2
+    print(values.indexOfValue(2));      // 2
+    print(values.containsSlow(9));      // false
+    print(["a", "b"].joinWith("+"));    // a+b
+    print(values[0]);                   // 3 —— reflect 方法不会改 this
+    return 0;
+}

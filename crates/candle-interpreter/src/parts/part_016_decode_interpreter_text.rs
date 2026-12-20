@@ -468,6 +468,8 @@ fn operator_method_name(operator: BinaryOperator) -> Option<&'static str> {
         Multiply => "__mul__",
         Divide => "__div__",
         Remainder => "__mod__",
+        Power => "__pow__",
+        FloorDivide => "__floordiv__",
         Equal => "__eq__",
         NotEqual => "__ne__",
         Less => "__lt__",
@@ -527,6 +529,32 @@ fn arithmetic(left: Value, operator: BinaryOperator, right: Value) -> Result<Val
                 Multiply => left.checked_mul(right),
                 Divide if right != 0 => left.checked_div(right),
                 Remainder if right != 0 => left.checked_rem(right),
+                FloorDivide if right != 0 => {
+                    let quotient = left / right;
+                    // Round toward negative infinity; truncated division is off
+                    // by one exactly when the signs differ and a remainder exists.
+                    let rounded = if (left % right != 0) && ((left < 0) != (right < 0)) {
+                        quotient - 1
+                    } else {
+                        quotient
+                    };
+                    Some(rounded)
+                }
+                Power if right >= 0 && right <= u32::MAX as i64 => {
+                    left.checked_pow(right as u32)
+                }
+                Power => {
+                    return Err(RuntimeError::typed(
+                        "IntegerOverflowError",
+                        "integer exponent must be in 0..=4294967295",
+                    ));
+                }
+                FloorDivide => {
+                    return Err(RuntimeError::typed(
+                        "IntegerDivisionByZeroError",
+                        "integer floor division by zero",
+                    ));
+                }
                 Divide => {
                     return Err(RuntimeError::typed(
                         "IntegerDivisionByZeroError",
@@ -569,6 +597,8 @@ fn float_arithmetic(left: f64, operator: BinaryOperator, right: f64) -> f64 {
         BinaryOperator::Multiply => left * right,
         BinaryOperator::Divide => left / right,
         BinaryOperator::Remainder => left % right,
+        BinaryOperator::Power => left.powf(right),
+        BinaryOperator::FloorDivide => (left / right).floor(),
         _ => unreachable!(),
     }
 }

@@ -1,203 +1,112 @@
-/// Candle 语言关键字模板
-/// 展示所有关键字的使用方法
+/// 语法模板 01：关键字总览
+///
+/// 本文件只使用当前 Lexer/Parser 真实接受的关键字。
+/// 冻结说明：控制流只保留 `when`（Candle 的前测循环，取代传统 while）；
+/// `switch/case` 与 `enum` 属于已冻结、暂不引入的设计。
 
-// ==================== 类型关键字 ====================
+// ==================== 类型与声明关键字 ====================
 
-int i = 42;                    // 整数类型
-double d = 3.14;               // 浮点数类型
-bool b = true;                 // 布尔类型
-char c = 'A';                  // 字符类型
-String s = "Hello";            // 字符串类型
+typedef Text = String;
 
-// ==================== 控制流关键字 ====================
+// 异常类需要自己声明：运行时没有内置 Exception 基类
+class AppError {
+    String message;
 
-// if-else
-if (i > 0) {
-    print("正数\n");
-} else if (i < 0) {
-    print("负数\n");
-} else {
-    print("零\n");
+    AppError(this.message);
 }
 
-// while
-int count = 0;
-while (count < 5) {
-    print(count);
-    count = count + 1;
-}
-
-// for
-for (int j = 0; j < 10; j = j + 1) {
-    print(j);
-}
-
-// for-in (迭代器)
-List<int> numbers = List<int>();
-numbers.add(1);
-numbers.add(2);
-numbers.add(3);
-for (int num in numbers) {
-    print(num);
-}
-
-// break 和 continue
-for (int k = 0; k < 10; k = k + 1) {
-    if (k == 3) {
-        continue;  // 跳过当前迭代
-    }
-    if (k == 7) {
-        break;     // 终止循环
-    }
-    print(k);
-}
-
-// ==================== 函数关键字 ====================
-
-// return - 返回值
-int add(int a, int b) {
-    return a + b;
-}
-
-// void - 无返回值函数
-void sayHello() {
-    print("Hello!\n");
-}
-
-// ==================== 类和继承关键字 ====================
-
-// class - 定义类
 class Animal {
     String name;
+    int legs;
 
-    Animal(String name) {
-        this.name = name;
-    }
+    Animal(this.name, this.legs);
 
-    void speak() {
-        print("Animal speaks\n");
-    }
+    String speak() => "...";
 }
 
-// inherit - 继承
 class Dog inherit Animal {
-    Dog(String name) : super(name) {
-    }
+    Dog(String name) : super(name, 4);
 
-    // 重写父类方法
-    void speak() {
-        print("Woof!\n");
-    }
+    @override
+    String speak() => "woof";
 }
 
-// ==================== 访问修饰符关键字 ====================
-
-class MyClass {
-    // public - 公开访问（默认）
-    public int publicField;
-
-    // private - 私有访问
-    private int privateField;
-
-    // static - 静态成员
-    static int staticField = 0;
-
-    // final - 不可变
-    final int finalField = 100;
+ellipsis class Greeter {
+    String greet(String who);
 }
 
-// ==================== 异常处理关键字 ====================
-
-// try-catch-finally
-void divideExample(int a, int b) {
-    try {
-        int result = a / b;
-        print(result);
-    } catch (Exception e) {
-        print("发生错误\n");
-    } finally {
-        print("清理资源\n");
-    }
+class LoudGreeter implement Greeter {
+    // 注意：implement 接口的方法不能标 @override，
+    // 否则会报 S0072「marked @override but no superclass method exists」。
+    String greet(String who) => "HELLO " + who;
 }
 
-// throw - 抛出异常
-void throwExample() {
-    throw Exception("自定义错误");
+// ==================== reflect：类型扩展 ====================
+
+reflect int {
+    bool isEven() => this % 2 == 0;
 }
 
-// ==================== 空值处理关键字 ====================
-
-// null - 空值
-String? nullableString = null;
-
-// ==================== 其他关键字 ====================
-
-// this - 当前对象引用
-class Person {
-    String name;
-
-    Person(String name) {
-        this.name = name;  // this 指向当前对象
-    }
-}
-
-// super - 父类引用
-class Cat inherit Animal {
-    Cat(String name) : super(name) {  // 调用父类构造函数
-    }
-
-    void speak() {
-        super.speak();  // 调用父类方法
-        print("Meow!\n");
-    }
-}
-
-// new - 创建对象（可选）
-Dog dog = Dog("Buddy");        // 推荐写法
-Dog dog2 = new Dog("Max");     // 显式 new（可选）
-
-// interface - 定义接口
-interface Drawable {
-    void draw();
-}
-
-// implements - 实现接口
-class Circle implements Drawable {
-    void draw() {
-        print("绘制圆形\n");
-    }
-}
-
-// extension - 类型扩展
-extension int {
-    bool isEven() {
-        return this % 2 == 0;
-    }
-}
-
-// import - 导入模块
-// import path.to.module;
-
-// export - 导出符号
-// export class MyClass;
-
-// ==================== 主函数 ====================
+// ==================== 变量声明 ====================
 
 int main() {
-    print("=== Candle 关键字演示 ===\n");
+    alias inferred = 10;
+    int explicitInt = 20;
+    final int immutable = 30;
+    const constant = 40;
 
-    // 测试各种关键字
-    Dog myDog = Dog("Buddy");
-    myDog.speak();
+    print(inferred + explicitInt + immutable + constant);
 
-    int result = add(10, 20);
-    print("结果: ");
-    print(result);
-    print("\n");
+    // ==================== 控制流关键字 ====================
 
-    // 测试扩展方法
-    if (4.isEven()) {
-        print("4 是偶数\n");
+    int count = 0;
+    when (count < 3) {
+        count++;
+    }
+
+    for (int i = 0; i < 3; i++) {
+        count += i;
+    }
+
+    List<int> items = [1, 2, 3];
+    for (int item in items) {
+        if (item == 2) {
+            continue;
+        }
+        count += item;
+    }
+
+    // ==================== 空值关键字 ====================
+
+    int? missing = null;
+    print(missing ?? -1);          // ?? 走右侧默认值
+    int present = 5;
+    print(present!);                // ! 非空断言，仅对非 null 值安全
+    print(true ? "yes" : "no");
+
+    // ==================== 函数与 lambda ====================
+
+    int Function(int) doubler = lambda (int value) => value * 2;
+    print(doubler(21));
+
+    // ==================== 类与接口 ====================
+
+    Dog dog = Dog("Buddy");
+    print(dog.speak());
+    print(4.isEven());
+
+    Greeter greeter = LoudGreeter();
+    print(greeter.greet("Candle"));
+
+    // ==================== 异常关键字 ====================
+
+    // 注意：运行时没有内置的 Exception 基类，需要自己声明（见 06_exceptions.candle）。
+    try {
+        throw AppError("boom");
+    } catch (AppError error) {
+        print(error.message);
+    } final {
+        print("cleanup");
     }
 
     return 0;

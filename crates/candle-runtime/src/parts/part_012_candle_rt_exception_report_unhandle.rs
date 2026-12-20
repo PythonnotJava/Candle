@@ -17,15 +17,233 @@ pub unsafe extern "C" fn candle_rt_exception_report_unhandled() {
     }
 }
 
-fn pending_exception() -> &'static Mutex<usize> {
-    static PENDING: OnceLock<Mutex<usize>> = OnceLock::new();
-    PENDING.get_or_init(|| Mutex::new(0))
+// --- Per-thread pending exception ---
+//
+// A Candle `throw` inside a parallel task must not clobber the exception of
+// the thread that started the parallel region, and two workers throwing at the
+// same time must not lose one another's error. So the pending exception lives
+// in a thread-local slot instead of a process-wide mutex.
+//
+// The slot address is registered as a GC root the first time a thread touches
+// the exception API, so a pending exception can never be swept while it is
+// still in flight.
+struct PendingExceptionSlot {
+    value: std::cell::Cell<*mut CandleObject>,
+    registered: std::cell::Cell<bool>,
+}
+
+thread_local! {
+    static PENDING_EXCEPTION: PendingExceptionSlot = const {
+        PendingExceptionSlot {
+            value: std::cell::Cell::new(std::ptr::null_mut()),
+            registered: std::cell::Cell::new(false),
+        }
+    };
+}
+
+/// Address of the calling thread's pending-exception slot. Registers the slot
+/// as a GC root on first use (cheap afterwards: one thread-local bool check).
+fn pending_exception() -> *mut *mut CandleObject {
+    PENDING_EXCEPTION.with(|slot| {
+        let address = slot.value.as_ptr();
+        if !slot.registered.get() {
+            slot.registered.set(true);
+            let mut heap = heap().lock().expect("Candle heap lock poisoned");
+            heap.roots.push(address as usize);
+        }
+        address
+    })
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn candle_rt_exception_set(value: *mut CandleObject) {
-    *pending_exception().lock().expect("exception lock poisoned") = value as usize;
+    // SAFETY: `pending_exception` returns this thread's live TLS slot.
+    unsafe { *pending_exception() = value };
 }
+// ---------------------------------------------------------------- OS builtins
+//
+// Minimal host surface for GUI / agent programs: wall clock, sleep, environment,
+// directories, command-line arguments and process exit. Every one of them is a
+// plain runtime call (no new syntax), mirroring the existing `chr` / `ord` style.
+
+fn heap_string(text: String) -> *mut CandleObject {
+    heap()
+        .lock()
+        .expect("Candle heap lock poisoned")
+        .allocate(ObjectPayload::String(text.into_bytes()), TYPE_STRING)
+}
+
+fn string_bytes<'a>(value: *mut CandleObject) -> Option<&'a [u8]> {
+    if value.is_null() {
+        return None;
+    }
+    match &unsafe { &*value }.payload {
+        ObjectPayload::String(bytes) => Some(bytes),
+        _ => None,
+    }
+}
+
+/// Milliseconds since the Unix epoch.
+#[unsafe(no_mangle)]
+pub extern "C" fn candle_rt_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn candle_rt_sleep(milliseconds: i64) {
+    if milliseconds > 0 {
+        std::thread::sleep(std::time::Duration::from_millis(milliseconds as u64));
+    }
+}
+
+/// Returns the variable's value, or the empty string when it is not set.
+#[unsafe(no_mangle)]
+pub extern "C" fn candle_rt_getenv(name: *mut CandleObject) -> *mut CandleObject {
+    let value = string_bytes(name)
+        .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
+        .and_then(|name| std::env::var(name).ok())
+        .unwrap_or_default();
+    heap_string(value)
+}
+
+/// `mkdir -p`: true when the directory exists afterwards.
+#[unsafe(no_mangle)]
+pub extern "C" fn candle_rt_mkdir(path: *mut CandleObject) -> bool {
+    let Some(path) = string_bytes(path) else {
+        return false;
+    };
+    let path = String::from_utf8_lossy(path).into_owned();
+    std::fs::create_dir_all(path).is_ok()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn candle_rt_remove(path: *mut CandleObject) -> bool {
+    let Some(path) = string_bytes(path) else {
+        return false;
+    };
+    let path = String::from_utf8_lossy(path).into_owned();
+    if std::fs::metadata(&path).map(|item| item.is_dir()).unwrap_or(false) {
+        std::fs::remove_dir_all(path).is_ok()
+    } else {
+        std::fs::remove_file(path).is_ok()
+    }
+}
+
+/// Directory listing, sorted for determinism. `type_id` is the specialized
+/// `List__String` class id supplied by the compiler.
+#[unsafe(no_mangle)]
+pub extern "C" fn candle_rt_list_dir(path: *mut CandleObject, type_id: u32) -> *mut CandleObject {
+    let mut names: Vec<String> = Vec::new();
+    if let Some(path) = string_bytes(path) {
+        let path = String::from_utf8_lossy(path).into_owned();
+        if let Ok(entries) = std::fs::read_dir(path) {
+            for entry in entries.flatten() {
+                names.push(entry.file_name().to_string_lossy().into_owned());
+            }
+        }
+    }
+    names.sort();
+    let mut elements = Vec::with_capacity(names.len());
+    for name in names {
+        let object = heap_string(name);
+        elements.push(object as u64);
+    }
+    heap()
+        .lock()
+        .expect("Candle heap lock poisoned")
+        .allocate(
+            ObjectPayload::List {
+                elements,
+                elements_are_references: true,
+            },
+            type_id,
+        )
+}
+
+/// Command-line arguments (the program path first, like C's `argv[0]`).
+#[unsafe(no_mangle)]
+pub extern "C" fn candle_rt_argv(type_id: u32) -> *mut CandleObject {
+    let arguments: Vec<String> = std::env::args().collect();
+    let mut elements = Vec::with_capacity(arguments.len());
+    for argument in arguments {
+        let object = heap_string(argument);
+        elements.push(object as u64);
+    }
+    heap()
+        .lock()
+        .expect("Candle heap lock poisoned")
+        .allocate(
+            ObjectPayload::List {
+                elements,
+                elements_are_references: true,
+            },
+            type_id,
+        )
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn candle_rt_exit(code: i64) -> ! {
+    std::process::exit(code as i32)
+}
+
+// --------------------------------------------------------------- math builtins
+//
+// Candle has no `Math` class and no numeric methods on `double`, so the
+// primitive transcendentals live here as plain runtime calls.
+
+#[unsafe(no_mangle)]
+pub extern "C" fn candle_rt_math_sqrt(value: f64) -> f64 {
+    value.sqrt()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn candle_rt_math_exp(value: f64) -> f64 {
+    value.exp()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn candle_rt_math_log(value: f64) -> f64 {
+    value.ln()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn candle_rt_math_sin(value: f64) -> f64 {
+    value.sin()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn candle_rt_math_cos(value: f64) -> f64 {
+    value.cos()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn candle_rt_math_floor(value: f64) -> f64 {
+    value.floor()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn candle_rt_math_ceil(value: f64) -> f64 {
+    value.ceil()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn candle_rt_math_abs(value: f64) -> f64 {
+    value.abs()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn candle_rt_math_pow(base: f64, exponent: f64) -> f64 {
+    base.powf(exponent)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn candle_rt_unimplemented() {
+    set_typed_exception(TYPE_UNIMPLEMENTED_ERROR, "unimplemented");
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn candle_rt_int_divide(left: i64, right: i64) -> i64 {
     if right == 0 {
@@ -63,8 +281,67 @@ pub extern "C" fn candle_rt_int_remainder(left: i64, right: i64) -> i64 {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn candle_rt_int_pow(left: i64, right: i64) -> i64 {
+    if right < 0 || right > u32::MAX as i64 {
+        set_typed_exception(
+            TYPE_STATE_ERROR,
+            "integer exponent must be in 0..=4294967295",
+        );
+        return 0;
+    }
+    match left.checked_pow(right as u32) {
+        Some(value) => value,
+        None => {
+            set_typed_exception(TYPE_STATE_ERROR, "integer overflow");
+            0
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn candle_rt_int_floordiv(left: i64, right: i64) -> i64 {
+    if right == 0 {
+        set_typed_exception(
+            TYPE_INTEGER_DIVISION_BY_ZERO_ERROR,
+            "integer floor division by zero",
+        );
+        return 0;
+    }
+    match left.checked_div(right) {
+        Some(quotient) => {
+            if (left % right != 0) && ((left < 0) != (right < 0)) {
+                match quotient.checked_sub(1) {
+                    Some(value) => value,
+                    None => {
+                        set_typed_exception(TYPE_STATE_ERROR, "integer overflow");
+                        0
+                    }
+                }
+            } else {
+                quotient
+            }
+        }
+        None => {
+            set_typed_exception(TYPE_STATE_ERROR, "integer overflow");
+            0
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn candle_rt_double_pow(left: f64, right: f64) -> f64 {
+    left.powf(right)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn candle_rt_double_floordiv(left: f64, right: f64) -> f64 {
+    (left / right).floor()
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn candle_rt_exception_has() -> bool {
-    *pending_exception().lock().expect("exception lock poisoned") != 0
+    // SAFETY: `pending_exception` returns this thread's live TLS slot.
+    unsafe { !(*pending_exception()).is_null() }
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn candle_rt_exception_matches(
@@ -95,10 +372,13 @@ pub extern "C" fn candle_rt_exception_matches(
 
 #[unsafe(no_mangle)]
 pub extern "C" fn candle_rt_exception_take() -> *mut CandleObject {
-    let mut pending = pending_exception().lock().expect("exception lock poisoned");
-    let value = *pending as *mut CandleObject;
-    *pending = 0;
-    value
+    // SAFETY: `pending_exception` returns this thread's live TLS slot.
+    unsafe {
+        let slot = pending_exception();
+        let value = *slot;
+        *slot = std::ptr::null_mut();
+        value
+    }
 }
 
 fn heap() -> &'static Mutex<Heap> {

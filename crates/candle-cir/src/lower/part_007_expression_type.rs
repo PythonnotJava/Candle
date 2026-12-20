@@ -67,6 +67,11 @@ impl<'a> FunctionBuilder<'a> {fn expression_type(&self, expression: &Expression)
                 if matches!(name.text.as_str(), "stdout" | "stderr" | "stdin") {
                     return Ok(CirType::Ptr);
                 }
+                if let Some(class) = self.classes.get(&name.text) {
+                    // A class name used as a value: only meaningful for static
+                    // member access (`Class.staticField` / `Class.staticMethod()`).
+                    return Ok(CirType::Object(class.id));
+                }
                 if name.text == "super" {
                     let current = self
                         .current_class
@@ -123,8 +128,7 @@ impl<'a> FunctionBuilder<'a> {fn expression_type(&self, expression: &Expression)
                         "length" => Ok(CirType::Int),
                         "isEmpty" => Ok(CirType::Bool),
                         _ => self
-                            .extension_for(receiver)
-                            .and_then(|extension| extension.getters.get(&member.text))
+                            .extension_getter(receiver, &member.text)
                             .map(|value| value.1)
                             .ok_or_else(|| {
                                 error(format!("unknown String member `{}`", member.text))
@@ -133,8 +137,7 @@ impl<'a> FunctionBuilder<'a> {fn expression_type(&self, expression: &Expression)
                 }
                 let CirType::Object(class_id) = receiver else {
                     return self
-                        .extension_for(receiver)
-                        .and_then(|extension| extension.getters.get(&member.text))
+                        .extension_getter(receiver, &member.text)
                         .map(|value| value.1)
                         .ok_or_else(|| error("field access requires an object"));
                 };
@@ -224,7 +227,12 @@ impl<'a> FunctionBuilder<'a> {fn expression_type(&self, expression: &Expression)
                     return match member.text.as_str() {
                         "length" => Ok(CirType::Int),
                         "isEmpty" => Ok(CirType::Bool),
-                        _ => Err(error(format!("unknown List member `{}`", member.text))),
+                        _ => self
+                            .extension_getter(CirType::Object(class_id), &member.text)
+                            .map(|(_, ty)| ty)
+                            .ok_or_else(|| {
+                                error(format!("unknown List member `{}`", member.text))
+                            }),
                     };
                 }
                 if member.text == "hashCode" {
@@ -238,8 +246,7 @@ impl<'a> FunctionBuilder<'a> {fn expression_type(&self, expression: &Expression)
                     .get(&member.text)
                     .map(|(_, ty)| *ty)
                     .or_else(|| {
-                        self.extension_for(receiver)
-                            .and_then(|extension| extension.getters.get(&member.text))
+                        self.extension_getter(receiver, &member.text)
                             .map(|value| value.1)
                     })
                     .ok_or_else(|| error(format!("unknown field `{}`", member.text)))
@@ -452,9 +459,8 @@ impl<'a> FunctionBuilder<'a> {fn expression_type(&self, expression: &Expression)
                                 .map(|class| CirType::Object(class.id))
                                 .ok_or_else(|| error("missing Iterator__char")),
                             _ => self
-                                .extension_for(receiver)
-                                .and_then(|extension| extension.methods.get(&member.text))
-                                .and_then(|hidden| self.signatures.get(hidden))
+                                .extension_method(receiver, &member.text)
+                                .and_then(|hidden| self.signatures.get(&hidden).cloned())
                                 .map(|signature| signature.return_type)
                                 .ok_or_else(|| {
                                     error(format!("unknown String method `{}`", member.text))
@@ -463,9 +469,8 @@ impl<'a> FunctionBuilder<'a> {fn expression_type(&self, expression: &Expression)
                     }
                     let CirType::Object(class_id) = receiver else {
                         return self
-                            .extension_for(receiver)
-                            .and_then(|extension| extension.methods.get(&member.text))
-                            .and_then(|hidden| self.signatures.get(hidden))
+                            .extension_method(receiver, &member.text)
+                            .and_then(|hidden| self.signatures.get(&hidden).cloned())
                             .map(|signature| signature.return_type)
                             .ok_or_else(|| error("method call requires object"));
                     };
@@ -520,7 +525,16 @@ impl<'a> FunctionBuilder<'a> {fn expression_type(&self, expression: &Expression)
                         return match member.text.as_str() {
                             "add" => Ok(CirType::Void),
                             "contains" | "remove" => Ok(CirType::Bool),
-                            _ => Err(error(format!("unknown List method `{}`", member.text))),
+                            _ => {
+                                // `reflect List<int> { ... }` methods live in the
+                                // extension table keyed by the concrete class type.
+                                self.extension_method(CirType::Object(class_id), &member.text)
+                                    .and_then(|hidden| self.signatures.get(&hidden).cloned())
+                                    .map(|signature| signature.return_type)
+                                    .ok_or_else(|| {
+                                        error(format!("unknown List method `{}`", member.text))
+                                    })
+                            }
                         };
                     }
                     if class.name == "File" {

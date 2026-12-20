@@ -9,39 +9,33 @@ final class LinAlg inherit Object {
     /// 矩阵乘法（优化的 BLAS）
     ///
     /// C = A @ B
-    @parallel
-    static Array<float> matmul(Array<float> A, Array<float> B) {
-        ellipsis;
+        static Array<double> matmul(Array<double> A, Array<double> B) {
+        unimplemented();
     }
 
     /// 向量点积
-    @parallel
-    static float dot(Array<float> a, Array<float> b) {
-        ellipsis;
+        static double dot(Array<double> a, Array<double> b) {
+        unimplemented();
     }
 
     /// 向量外积
-    @parallel
-    static Array<float> outer(Array<float> a, Array<float> b) {
-        ellipsis;
+        static Array<double> outer(Array<double> a, Array<double> b) {
+        unimplemented();
     }
 
     /// 向量内积
-    @parallel
-    static float inner(Array<float> a, Array<float> b) {
-        ellipsis;
+        static double inner(Array<double> a, Array<double> b) {
+        unimplemented();
     }
 
     /// 张量缩并
-    @parallel
-    static Array<float> tensordot(Array<float> a, Array<float> b, List<int> axes) {
-        ellipsis;
+        static Array<double> tensordot(Array<double> a, Array<double> b, List<int> axes) {
+        unimplemented();
     }
 
     /// Einstein 求和约定
-    @parallel
-    static Array<float> einsum(String subscripts, List<Array<float>> operands) {
-        ellipsis;
+        static Array<double> einsum(String subscripts, List<Array<double>> operands) {
+        unimplemented();
     }
 
     // ==================== 矩阵分解 ====================
@@ -49,9 +43,8 @@ final class LinAlg inherit Object {
     /// Cholesky 分解
     ///
     /// 将正定矩阵分解为 A = L @ L.T
-    @parallel
-    static Array<float> cholesky(Array<float> A) {
-        ellipsis;
+        static Array<double> cholesky(Array<double> A) {
+        unimplemented();
     }
 
     /// QR 分解
@@ -61,9 +54,8 @@ final class LinAlg inherit Object {
     /// # 返回
     /// - Q: 正交矩阵
     /// - R: 上三角矩阵
-    @parallel
-    static (Array<float>, Array<float>) qr(Array<float> A) {
-        ellipsis;
+        static Array<double> qr(Array<double> A) {
+        unimplemented();
     }
 
     /// LU 分解
@@ -74,9 +66,8 @@ final class LinAlg inherit Object {
     /// - P: 置换矩阵
     /// - L: 下三角矩阵
     /// - U: 上三角矩阵
-    @parallel
-    static (Array<float>, Array<float>, Array<float>) lu(Array<float> A) {
-        ellipsis;
+        static Array<double> lu(Array<double> A) {
+        unimplemented();
     }
 
     /// 奇异值分解（SVD）
@@ -87,12 +78,11 @@ final class LinAlg inherit Object {
     /// - U: 左奇异向量
     /// - Sigma: 奇异值（对角矩阵）
     /// - V: 右奇异向量
-    @parallel
-    static (Array<float>, Array<float>, Array<float>) svd(
-        Array<float> A,
+        static Array<double> svd(
+        Array<double> A,
         {bool full_matrices = true}
     ) {
-        ellipsis;
+        unimplemented();
     }
 
     /// 特征值分解
@@ -100,15 +90,13 @@ final class LinAlg inherit Object {
     /// # 返回
     /// - eigenvalues: 特征值数组
     /// - eigenvectors: 特征向量矩阵（列向量）
-    @parallel
-    static (Array<float>, Array<float>) eig(Array<float> A) {
-        ellipsis;
+        static Array<double> eig(Array<double> A) {
+        unimplemented();
     }
 
     /// 对称矩阵特征值分解
-    @parallel
-    static (Array<float>, Array<float>) eigh(Array<float> A) {
-        ellipsis;
+        static Array<double> eigh(Array<double> A) {
+        unimplemented();
     }
 
     // ==================== 矩阵求解 ====================
@@ -116,57 +104,51 @@ final class LinAlg inherit Object {
     /// 求解线性方程组 Ax = b
     ///
     /// 使用 LU 分解求解。
-    @parallel
-    static Array<float> solve(Array<float> A, Array<float> b) {
-        ellipsis;
+        static Array<double> solve(Array<double> A, Array<double> b) {
+        unimplemented();
     }
 
     /// 求解三角形方程组
-    @parallel
-    static Array<float> solve_triangular(
-        Array<float> A,
-        Array<float> b,
+        static Array<double> solve_triangular(
+        Array<double> A,
+        Array<double> b,
         {bool lower = true}
     ) {
-        ellipsis;
+        unimplemented();
     }
 
     /// 最小二乘法求解 Ax ≈ b
     ///
     /// 求 ||Ax - b||^2 的最小值
-    @parallel
-    static Array<float> lstsq(Array<float> A, Array<float> b) {
-        ellipsis;
+        static Array<double> lstsq(Array<double> A, Array<double> b) {
+        unimplemented();
     }
 
     // ==================== 矩阵性质 ====================
 
     /// 矩阵的迹（对角线元素之和）
-    static float trace(Array<float> A) {
-        ellipsis;
+    static double trace(Array<double> A) {
+        unimplemented();
     }
 
     /// 行列式
-    @parallel
-    static float det(Array<float> A) {
-        ellipsis;
+        static double det(Array<double> A) {
+        unimplemented();
     }
 
     /// 矩阵的秩
-    @parallel
-    static int rank(Array<float> A, {float tol = 1e-10}) {
-        ellipsis;
+        static int rank(Array<double> A, {double tol = 0.0000000001}) {
+        unimplemented();
     }
 
     /// 条件数
-    @parallel
-    static float cond(Array<float> A, {String ord = "2"}) {
-        ellipsis;
+        static double cond(Array<double> A, {double ord = "2"}) {
+        unimplemented();
     }
 
     /// 矩阵的 Frobenius 范数
-    static float norm_fro(Array<float> A) {
-        ellipsis;
+    static double norm_fro(Array<double> A) {
+        unimplemented();
     }
 
     /// 矩阵/向量范数
@@ -177,115 +159,109 @@ final class LinAlg inherit Object {
     ///   - "1": 1-范数（列和最大值）
     ///   - "2": 2-范数（最大奇异值）
     ///   - "inf": 无穷范数（行和最大值）
-    @parallel
-    static float norm(Array<float> A, {String ord = "2"}) {
-        ellipsis;
+        static double norm(Array<double> A, {double ord = "2"}) {
+        unimplemented();
     }
 
     // ==================== 矩阵变换 ====================
 
     /// 矩阵求逆
-    @parallel
-    static Array<float> inv(Array<float> A) {
-        ellipsis;
+        static Array<double> inv(Array<double> A) {
+        unimplemented();
     }
 
     /// Moore-Penrose 伪逆
-    @parallel
-    static Array<float> pinv(Array<float> A, {float rcond = 1e-15}) {
-        ellipsis;
+        static Array<double> pinv(Array<double> A, {double rcond = 0.000000000000001}) {
+        unimplemented();
     }
 
     /// 矩阵幂运算 A^n
-    @parallel
-    static Array<float> matrix_power(Array<float> A, int n) {
-        ellipsis;
+        static Array<double> matrix_power(Array<double> A, int n) {
+        unimplemented();
     }
 
     /// 矩阵指数 exp(A)
-    @parallel
-    static Array<float> expm(Array<float> A) {
-        ellipsis;
+        static Array<double> expm(Array<double> A) {
+        unimplemented();
     }
 
     /// 矩阵对数 log(A)
-    @parallel
-    static Array<float> logm(Array<float> A) {
-        ellipsis;
+        static Array<double> logm(Array<double> A) {
+        unimplemented();
     }
 
     // ==================== 向量运算 ====================
 
     /// 向量的 L2 范数（欧几里得范数）
-    static float vector_norm(Array<float> v) {
-        ellipsis;
+    static double vector_norm(Array<double> v) {
+        unimplemented();
     }
 
     /// 向量归一化
-    static Array<float> normalize(Array<float> v) {
-        ellipsis;
+    static Array<double> normalize(Array<double> v) {
+        unimplemented();
     }
 
     /// 叉积（3D 向量）
-    static Array<float> cross(Array<float> a, Array<float> b) {
-        ellipsis;
+    static Array<double> cross(Array<double> a, Array<double> b) {
+        unimplemented();
     }
 
     // ==================== 特殊矩阵 ====================
 
     /// 创建对角矩阵
-    static Array<float> diag(Array<float> v, {int k = 0}) {
-        ellipsis;
+    static Array<double> diag(Array<double> v, {int k = 0}) {
+        unimplemented();
     }
 
     /// 提取对角线
-    static Array<float> diagonal(Array<float> A, {int offset = 0}) {
-        ellipsis;
+    static Array<double> diagonal(Array<double> A, {int offset = 0}) {
+        unimplemented();
     }
 
     /// 创建三对角矩阵
-    static Array<float> tri_diag(
-        Array<float> lower,
-        Array<float> diag,
-        Array<float> upper
+    static Array<double> tri_diag(
+        Array<double> lower,
+        Array<double> diag,
+        Array<double> upper
     ) {
-        ellipsis;
+        unimplemented();
     }
 
     /// 创建 Toeplitz 矩阵
-    static Array<float> toeplitz(Array<float> c, {Array<float> r = null}) {
-        ellipsis;
+    static Array<double> toeplitz(Array<double> c, {Array<double> r = null}) {
+        unimplemented();
     }
 
     /// 创建 Hankel 矩阵
-    static Array<float> hankel(Array<float> c, {Array<float> r = null}) {
-        ellipsis;
+    static Array<double> hankel(Array<double> c, {Array<double> r = null}) {
+        unimplemented();
     }
 
     /// 创建 Vandermonde 矩阵
-    static Array<float> vandermonde(Array<float> x, {int n = -1}) {
-        ellipsis;
+    static Array<double> vandermonde(Array<double> x, {int n = -1}) {
+        unimplemented();
     }
 
     // ==================== 矩阵判定 ====================
 
     /// 判断是否为对称矩阵
-    static bool is_symmetric(Array<float> A, {float tol = 1e-10}) {
-        ellipsis;
+    static bool is_symmetric(Array<double> A, {double tol = 0.0000000001}) {
+        unimplemented();
     }
 
     /// 判断是否为正定矩阵
-    static bool is_positive_definite(Array<float> A) {
-        ellipsis;
+    static bool is_positive_definite(Array<double> A) {
+        unimplemented();
     }
 
     /// 判断是否为奇异矩阵
-    static bool is_singular(Array<float> A, {float tol = 1e-10}) {
-        ellipsis;
+    static bool is_singular(Array<double> A, {double tol = 0.0000000001}) {
+        unimplemented();
     }
 
     /// 判断是否为正交矩阵
-    static bool is_orthogonal(Array<float> A, {float tol = 1e-10}) {
-        ellipsis;
+    static bool is_orthogonal(Array<double> A, {double tol = 0.0000000001}) {
+        unimplemented();
     }
 }

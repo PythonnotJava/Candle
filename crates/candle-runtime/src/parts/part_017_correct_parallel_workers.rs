@@ -56,6 +56,56 @@ fn parallel_worker_limit() -> usize {
     }
 }
 
+/// Shared abort state for one parallel region.
+///
+/// A worker that hits a Candle `throw` records the exception object here
+/// (first writer wins) and flips `cancelled`, so the remaining workers stop
+/// pulling new iterations. After `join` the starter thread re-raises it as its
+/// own pending exception, which lets `try { parallel for ... } catch` work
+/// instead of aborting the process.
+struct ParallelFailure {
+    error: AtomicUsize,
+    cancelled: std::sync::atomic::AtomicBool,
+}
+
+impl ParallelFailure {
+    fn new() -> Self {
+        Self {
+            error: AtomicUsize::new(0),
+            cancelled: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    /// Take the calling worker's pending exception (if any) into `self`.
+    fn record(&self) {
+        // SAFETY: `candle_rt_exception_take` returns this thread's exception slot.
+        let taken = unsafe { candle_rt_exception_take() };
+        if taken.is_null() {
+            return;
+        }
+        let _ = self.error.compare_exchange(
+            0,
+            taken as usize,
+            Ordering::AcqRel,
+            Ordering::Relaxed,
+        );
+        self.cancelled
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.cancelled.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Re-raise the recorded exception on the calling (starter) thread.
+    fn propagate(&self) {
+        let value = self.error.load(Ordering::Acquire);
+        if value != 0 {
+            candle_rt_exception_set(value as *mut CandleObject);
+        }
+    }
+}
+
 fn parallel_workers_for(work_items: usize) -> usize {
     parallel_worker_limit().min(work_items.max(1)).max(1)
 }
@@ -73,6 +123,7 @@ fn parallel_run_with_workers(tasks: &[usize], workers: usize) -> bool {
     }
     let workers = workers.min(tasks.len()).max(1);
     let barrier = SafepointBarrier::new();
+    let failure = ParallelFailure::new();
     let next = std::sync::atomic::AtomicUsize::new(0);
     let done = AtomicUsize::new(0);
     std::thread::scope(|scope| {
@@ -81,15 +132,25 @@ fn parallel_run_with_workers(tasks: &[usize], workers: usize) -> bool {
             let next = &next;
             let barrier = &barrier;
             let done = &done;
+            let failure = &failure;
             handles.push(scope.spawn(move || {
                 loop {
                     safepoint_barrier_poll(barrier, workers);
+                    if failure.is_cancelled() {
+                        break;
+                    }
                     let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     let Some(address) = tasks.get(index).copied() else {
                         break;
                     };
                     let function: unsafe extern "C" fn() = unsafe { std::mem::transmute(address) };
                     unsafe { function() };
+                    // A task may `throw`; take its exception into the shared slot
+                    // and cancel the rest of this region.
+                    if unsafe { candle_rt_exception_has() } {
+                        failure.record();
+                        break;
+                    }
                 }
                 // Mark self as done. Then spin-poll until all workers are done
                 // so that any late safepoint requests can still reach consensus.
@@ -103,7 +164,9 @@ fn parallel_run_with_workers(tasks: &[usize], workers: usize) -> bool {
                 safepoint_barrier_poll(barrier, workers);
             }));
         }
-        handles.into_iter().all(|handle| handle.join().is_ok())
+        let ok = handles.into_iter().all(|handle| handle.join().is_ok());
+        failure.propagate();
+        ok
     })
 }
 
@@ -131,17 +194,23 @@ fn parallel_for_with_workers(task: usize, start: i64, end: i64, workers: usize) 
     }
     let workers = workers.min((end - start) as usize).max(1);
     let barrier = SafepointBarrier::new();
+    let failure = ParallelFailure::new();
     let done = AtomicUsize::new(0);
     std::thread::scope(|scope| {
         let mut handles = Vec::with_capacity(workers);
         for worker in 0..workers {
             let barrier = &barrier;
             let done = &done;
+            let failure = &failure;
             handles.push(scope.spawn(move || {
                 let function: unsafe extern "C" fn(i64) = unsafe { std::mem::transmute(task) };
                 let mut index = start + worker as i64;
-                while index < end {
+                while index < end && !failure.is_cancelled() {
                     unsafe { function(index) };
+                    if unsafe { candle_rt_exception_has() } {
+                        failure.record();
+                        break;
+                    }
                     index += workers as i64;
                     safepoint_barrier_poll(barrier, workers);
                 }
@@ -153,7 +222,9 @@ fn parallel_for_with_workers(task: usize, start: i64, end: i64, workers: usize) 
                 safepoint_barrier_poll(barrier, workers);
             }));
         }
-        handles.into_iter().all(|handle| handle.join().is_ok())
+        let ok = handles.into_iter().all(|handle| handle.join().is_ok());
+        failure.propagate();
+        ok
     })
 }
 
@@ -172,19 +243,25 @@ fn parallel_for_reduce_add_with_workers(
     }
     let workers = workers.min((end - start) as usize).max(1);
     let barrier = SafepointBarrier::new();
+    let failure = ParallelFailure::new();
     let done = AtomicUsize::new(0);
     std::thread::scope(|scope| {
         let mut handles = Vec::with_capacity(workers);
         for worker in 0..workers {
             let barrier = &barrier;
             let done = &done;
+            let failure = &failure;
             handles.push(scope.spawn(move || {
                 let function: unsafe extern "C" fn(i64) -> i64 =
                     unsafe { std::mem::transmute(task) };
                 let mut subtotal = 0i64;
                 let mut index = start + worker as i64;
-                while index < end {
+                while index < end && !failure.is_cancelled() {
                     subtotal = subtotal.wrapping_add(unsafe { function(index) });
+                    if unsafe { candle_rt_exception_has() } {
+                        failure.record();
+                        break;
+                    }
                     index += workers as i64;
                     safepoint_barrier_poll(barrier, workers);
                 }
@@ -201,6 +278,7 @@ fn parallel_for_reduce_add_with_workers(
         for handle in handles {
             total = total.wrapping_add(handle.join().ok()?);
         }
+        failure.propagate();
         Some(total)
     })
 }
@@ -226,6 +304,112 @@ pub unsafe extern "C" fn candle_rt_parallel_for_reduce_add(
     // SAFETY: generated code passes a valid stack slot that remains live until join completes.
     unsafe { output.write(total) };
     true
+}
+
+/// Worker-local reduction with an explicit combine op.
+///
+/// `op`: 0 = add (also used for `-=`), 1 = multiply, 2 = min, 3 = max.
+/// All four are associative, so each worker folds its own stride subset with
+/// the loop variable's neutral element and the main thread folds the subtotals
+/// (for `-=` the caller subtracts; see codegen).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn candle_rt_parallel_for_reduce(
+    task: *const c_void,
+    start: i64,
+    end: i64,
+    output: *mut i64,
+    op: i64,
+) -> bool {
+    if task.is_null() || output.is_null() {
+        return false;
+    }
+    let Some(total) = parallel_for_reduce_with_workers(
+        task as usize,
+        start,
+        end,
+        parallel_workers_for((end - start).max(0) as usize),
+        op,
+    ) else {
+        return false;
+    };
+    // SAFETY: generated code passes a valid stack slot that remains live until join completes.
+    unsafe { output.write(total) };
+    true
+}
+
+fn parallel_for_reduce_identity(op: i64) -> i64 {
+    match op {
+        1 => 1,
+        2 => i64::MAX,
+        3 => i64::MIN,
+        _ => 0,
+    }
+}
+
+fn parallel_for_reduce_combine(op: i64, left: i64, right: i64) -> i64 {
+    match op {
+        1 => left.wrapping_mul(right),
+        2 => left.min(right),
+        3 => left.max(right),
+        _ => left.wrapping_add(right),
+    }
+}
+
+fn parallel_for_reduce_with_workers(
+    task: usize,
+    start: i64,
+    end: i64,
+    workers: usize,
+    op: i64,
+) -> Option<i64> {
+    let _region = ParallelRegionGuard::enter();
+    if task == 0 {
+        return None;
+    }
+    if start >= end {
+        return Some(parallel_for_reduce_identity(op));
+    }
+    let workers = workers.min((end - start) as usize).max(1);
+    let barrier = SafepointBarrier::new();
+    let failure = ParallelFailure::new();
+    let done = AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(workers);
+        for worker in 0..workers {
+            let barrier = &barrier;
+            let done = &done;
+            let failure = &failure;
+            handles.push(scope.spawn(move || {
+                let function: unsafe extern "C" fn(i64) -> i64 =
+                    unsafe { std::mem::transmute(task) };
+                let mut subtotal = parallel_for_reduce_identity(op);
+                let mut index = start + worker as i64;
+                while index < end && !failure.is_cancelled() {
+                    let contribution = unsafe { function(index) };
+                    if unsafe { candle_rt_exception_has() } {
+                        failure.record();
+                        break;
+                    }
+                    subtotal = parallel_for_reduce_combine(op, subtotal, contribution);
+                    index += workers as i64;
+                    safepoint_barrier_poll(barrier, workers);
+                }
+                done.fetch_add(1, Ordering::Release);
+                while done.load(Ordering::Acquire) < workers {
+                    safepoint_barrier_poll(barrier, workers);
+                    std::hint::spin_loop();
+                }
+                safepoint_barrier_poll(barrier, workers);
+                subtotal
+            }));
+        }
+        let mut total = parallel_for_reduce_identity(op);
+        for handle in handles {
+            total = parallel_for_reduce_combine(op, total, handle.join().ok()?);
+        }
+        failure.propagate();
+        Some(total)
+    })
 }
 
 /// Executes a canonical integer range loop across the configured CPU workers.

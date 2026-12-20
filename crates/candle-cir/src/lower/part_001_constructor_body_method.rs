@@ -469,6 +469,15 @@ pub fn lower(unit: &CompilationUnit) -> Result<Module, LowerError> {
     }
 
     let mut signatures = HashMap::new();
+    for name in ["unimplemented"] {
+        signatures.insert(
+            name.into(),
+            Signature {
+                return_type: CirType::Void,
+                parameters: vec![],
+            },
+        );
+    }
     signatures.insert(
         "chr".into(),
         Signature {
@@ -476,6 +485,56 @@ pub fn lower(unit: &CompilationUnit) -> Result<Module, LowerError> {
             parameters: vec![CirType::Int],
         },
     );
+    // --- OS builtins (same set as the semantic table) ---
+    for (name, return_type, parameters) in [
+        ("now", CirType::Int, vec![]),
+        ("sleep", CirType::Void, vec![CirType::Int]),
+        ("getenv", CirType::String, vec![CirType::String]),
+        ("mkdir", CirType::Bool, vec![CirType::String]),
+        ("removePath", CirType::Bool, vec![CirType::String]),
+        ("exit", CirType::Void, vec![CirType::Int]),
+    ] {
+        signatures.insert(
+            name.into(),
+            Signature {
+                return_type,
+                parameters,
+            },
+        );
+    }
+    // `listDir` / `argv` return a specialized `List<String>`.
+    for (name, parameters) in [
+        ("mathSqrt", vec![CirType::Double]),
+        ("mathExp", vec![CirType::Double]),
+        ("mathLog", vec![CirType::Double]),
+        ("mathSin", vec![CirType::Double]),
+        ("mathCos", vec![CirType::Double]),
+        ("mathFloor", vec![CirType::Double]),
+        ("mathCeil", vec![CirType::Double]),
+        ("mathAbs", vec![CirType::Double]),
+        ("mathPow", vec![CirType::Double, CirType::Double]),
+    ] {
+        signatures.insert(
+            name.into(),
+            Signature {
+                return_type: CirType::Double,
+                parameters,
+            },
+        );
+    }
+    for name in ["listDir", "argv"] {
+        signatures.insert(
+            name.into(),
+            Signature {
+                return_type: CirType::Ptr,
+                parameters: if name == "listDir" {
+                    vec![CirType::String]
+                } else {
+                    vec![]
+                },
+            },
+        );
+    }
     signatures.insert(
         "candle_rt_char_to_string".into(),
         Signature {

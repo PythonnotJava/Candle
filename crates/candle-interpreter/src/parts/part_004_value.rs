@@ -21,6 +21,15 @@ pub enum Value {
         body: String,
     },
     Set(Vec<Value>),
+    /// Panum numeric array: flat `f64` storage plus shape (row-major).
+    ///
+    /// The buffer is shared (`Rc<RefCell<..>>`) because the runtime mutates the
+    /// array object in place: `a._set_flat(i, v)` has to be visible through
+    /// every alias of `a`, exactly like the native backend's shared payload.
+    Array {
+        data: Rc<std::cell::RefCell<Vec<f64>>>,
+        shape: Vec<i64>,
+    },
     Map(Vec<(Value, Value)>),
     Function(String),
     Closure {

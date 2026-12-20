@@ -888,6 +888,50 @@ impl<'a> FunctionBuilder<'a> {
         self.current = continue_block;
     }
 
+    /// Propagate an exception that a runtime call has already raised into
+    /// `pending_exception`.  Unlike `throw` (which always raises) this must
+    /// branch: continue normally when nothing is pending.
+    fn propagate_pending_exception_now(&mut self) -> Result<(), LowerError> {
+        if self.exception_targets.last().is_some() {
+            self.check_pending_exception_now();
+            return Ok(());
+        }
+        let pending = self.value(CirType::Bool);
+        self.emit(Instruction::ExceptionHas { result: pending });
+        let continue_block = self.new_block();
+        let failed_block = self.new_block();
+        self.terminate(Terminator::Branch {
+            condition: pending,
+            then_block: failed_block,
+            else_block: continue_block,
+        });
+        self.current = failed_block;
+        self.lower_active_finalizers()?;
+        if self.current_block().terminator.is_none() {
+            if self.async_resume {
+                let exception = self.value(CirType::Ptr);
+                self.emit(Instruction::ExceptionTake { result: exception });
+                let owner_local = self
+                    .async_owner
+                    .ok_or_else(|| error("async owner missing"))?;
+                let owner = self.value(CirType::Ptr);
+                self.emit(Instruction::Load {
+                    result: owner,
+                    local: owner_local,
+                });
+                if self.generator_resume {
+                    self.terminate(Terminator::StreamFail { owner, error: exception });
+                } else {
+                    self.terminate(Terminator::AsyncFail { owner, error: exception });
+                }
+            } else {
+                self.terminate(Terminator::ExceptionReturn);
+            }
+        }
+        self.current = continue_block;
+        Ok(())
+    }
+
     fn propagate_await_exception(&mut self) -> Result<(), LowerError> {
         if let Some((_, _, finalizer_depth)) = self.exception_targets.last().copied() {
             self.lower_active_finalizers_to(finalizer_depth)?;

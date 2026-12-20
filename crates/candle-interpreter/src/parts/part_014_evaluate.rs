@@ -281,14 +281,26 @@ impl<'a> Interpreter<'a> {fn evaluate(&mut self, expression: &Expression) -> Res
                     )));
                 }
                 if let Value::List(values) = evaluated.clone() {
-                    return match member.text.as_str() {
-                        "length" => Ok(Value::Int(values.len() as i64)),
-                        "isEmpty" => Ok(Value::Bool(values.is_empty())),
-                        _ => Err(RuntimeError::new(format!(
-                            "unknown List member `{}`",
-                            member.text
-                        ))),
-                    };
+                    // Fall through on unknown names so that
+                    // `reflect List<int> { int count => ...; }` getters work.
+                    match member.text.as_str() {
+                        "length" => return Ok(Value::Int(values.len() as i64)),
+                        "isEmpty" => return Ok(Value::Bool(values.is_empty())),
+                        _ => {}
+                    }
+                }
+                if let Value::Array { data, shape } = evaluated.clone() {
+                    match member.text.as_str() {
+                        "size" => return Ok(Value::Int(data.borrow().len() as i64)),
+                        "ndim" => return Ok(Value::Int(shape.len() as i64)),
+                        "shape" => {
+                            return Ok(Value::List(
+                                shape.iter().map(|value| Value::Int(*value)).collect(),
+                            ))
+                        }
+                        "dtype" => return Ok(Value::Int(2)),
+                        _ => {}
+                    }
                 }
                 if let Value::String(value) = evaluated.clone() {
                     match member.text.as_str() {
@@ -524,6 +536,13 @@ impl<'a> Interpreter<'a> {fn evaluate(&mut self, expression: &Expression) -> Res
                         if let Expression::Name(class_name) = object.as_ref() {
                             if let Some(class) = self.classes.get(class_name.text.as_str()).copied()
                             {
+                                if let Some(value) = self.call_array_static(
+                                    &class.name.text,
+                                    &member.text,
+                                    &arguments,
+                                )? {
+                                    return Ok(value);
+                                }
                                 if let Some(method) = class.methods.iter().find(|method| {
                                     method.is_static && method.function.name.text == member.text
                                 }) {
@@ -573,12 +592,44 @@ impl<'a> Interpreter<'a> {fn evaluate(&mut self, expression: &Expression) -> Res
                                 .ok_or_else(|| RuntimeError::new("class has no superclass"))?;
                             return self.call_method_from(id, &parent, &member.text, arguments);
                         }
+                        // `Class.staticAtomic.add(1)` — the receiver is a *static field*
+                        // holding an AtomicInt. The generic Member path below would try to
+                        // evaluate `Class` as a variable and fail with "undefined variable".
                         if let Expression::Member {
                             object: owner,
                             member: field,
                             ..
                         } = object.as_ref()
                         {
+                            if let Expression::Name(class_name) = owner.as_ref() {
+                                if let Some(class) = self
+                                    .classes
+                                    .get(class_name.text.as_str())
+                                    .copied()
+                                {
+                                    if class.fields.iter().any(|candidate| {
+                                        candidate.is_static
+                                            && candidate.name.text == field.text
+                                    }) {
+                                        let receiver = self
+                                            .static_fields
+                                            .get(&format!("{}::{}", class.name.text, field.text))
+                                            .map(|slot| slot.value.clone())
+                                            .ok_or_else(|| {
+                                                RuntimeError::new(
+                                                    "static field is not initialized",
+                                                )
+                                            })?;
+                                        if let Value::AtomicInt(atom) = receiver {
+                                            return atomic_int_method(
+                                                &atom,
+                                                &member.text,
+                                                &arguments,
+                                            );
+                                        }
+                                    }
+                                }
+                            }
                             if member.text == "add" {
                                 let value = arguments.first().cloned().ok_or_else(|| {
                                     RuntimeError::new("List.add requires one argument")
@@ -846,6 +897,13 @@ impl<'a> Interpreter<'a> {fn evaluate(&mut self, expression: &Expression) -> Res
                                 let result = file_method(state, &member.text, &arguments);
                                 return result;
                             }
+                            Value::Array { .. } => {
+                                return self.call_array_method(
+                                    &receiver,
+                                    &member.text,
+                                    arguments,
+                                );
+                            }
                             _ => {}
                         }
                         if member.text == "iterator" && arguments.is_empty() {
@@ -934,6 +992,9 @@ impl<'a> Interpreter<'a> {fn evaluate(&mut self, expression: &Expression) -> Res
                             if matches!(receiver, Value::Iterator { .. }) {
                                 return Ok(Value::Void);
                             }
+                        }
+                        if matches!(receiver, Value::Array { .. }) {
+                            return self.call_array_method(&receiver, &member.text, arguments);
                         }
                         if let Value::Object(id) = receiver.clone() {
                             if self.has_instance_method(id, &member.text) {
@@ -1033,3 +1094,56 @@ impl<'a> Interpreter<'a> {fn evaluate(&mut self, expression: &Expression) -> Res
 
     }
 
+
+/// Dispatch an `AtomicInt` method call. Shared by the whole-value receiver path
+/// and the `Class.staticAtomic.add(...)` path.
+fn atomic_int_method(
+    atom: &AtomicIntValue,
+    name: &str,
+    arguments: &[Value],
+) -> Result<Value, RuntimeError> {
+    let ordering = std::sync::atomic::Ordering::SeqCst;
+    Ok(match name {
+        "load" => Value::Int(atom.0.load(ordering)),
+        "store" => {
+            let Some(Value::Int(value)) = arguments.first() else {
+                return Err(RuntimeError::new("store requires int"));
+            };
+            atom.0.store(*value, ordering);
+            Value::Void
+        }
+        "fetchAdd" => {
+            let Some(Value::Int(value)) = arguments.first() else {
+                return Err(RuntimeError::new("fetchAdd requires int"));
+            };
+            Value::Int(atom.0.fetch_add(*value, ordering))
+        }
+        "add" => {
+            let Some(Value::Int(value)) = arguments.first() else {
+                return Err(RuntimeError::new("add requires int"));
+            };
+            atom.0.fetch_add(*value, ordering);
+            Value::Void
+        }
+        "subtract" => {
+            let Some(Value::Int(value)) = arguments.first() else {
+                return Err(RuntimeError::new("subtract requires int"));
+            };
+            atom.0.fetch_sub(*value, ordering);
+            Value::Void
+        }
+        "compareAndSwap" => {
+            let (Some(Value::Int(expected)), Some(Value::Int(desired))) =
+                (arguments.first(), arguments.get(1))
+            else {
+                return Err(RuntimeError::new("compareAndSwap requires two ints"));
+            };
+            Value::Bool(
+                atom.0
+                    .compare_exchange(*expected, *desired, ordering, ordering)
+                    .is_ok(),
+            )
+        }
+        _ => return Err(RuntimeError::new(format!("AtomicInt has no method '{}'", name))),
+    })
+}

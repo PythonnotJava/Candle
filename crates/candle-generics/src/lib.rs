@@ -323,7 +323,7 @@ impl<'a> Monomorphizer<'a> {
                     self.rewrite_expression(expression, substitutions)?;
                 }
             }
-            Statement::Ellipsis(_) | Statement::Break(_) | Statement::Continue(_) => {}
+            Statement::Break(_) | Statement::Continue(_) => {}
             Statement::Throw(value) => self.rewrite_expression(&mut value.value, substitutions)?,
             Statement::Parallel(value) => {
                 for section in &mut value.sections {
@@ -376,9 +376,26 @@ impl<'a> Monomorphizer<'a> {
                 let Expression::Name(name) = callee.as_ref() else {
                     return Err(err("generic call target must be a name"));
                 };
+                // `Name<T>` may be a generic class that is declared in this
+                // compilation unit or a prelude generic. `Array` in particular is
+                // only declared when the panum bootstrap file is loaded, so a
+                // `Array<float>._allocate(...)` reference also specializes it
+                // through the prelude path (the runtime owns its layout).
                 let is_class =
                     self.generic_classes.contains_key(&name.text) || is_prelude_generic(&name.text);
                 if !is_class && !self.generic_functions.contains_key(&name.text) {
+                    // Unknown but *looks* like a generic class: `Array<float>._x()`.
+                    // Monomorphization cannot invent the class, but the reference
+                    // must still resolve to the specialized name so downstream
+                    // passes see `Array__float`.
+                    if is_prelude_generic(&name.text) {
+                        let concrete = self.enqueue(&name.text, arguments, true);
+                        *expression = Expression::Name(Name {
+                            text: concrete,
+                            span: *span,
+                        });
+                        return Ok(());
+                    }
                     return Err(err(format!("`{}` is not generic", name.text)));
                 }
                 let concrete = self.enqueue(&name.text, arguments, is_class);

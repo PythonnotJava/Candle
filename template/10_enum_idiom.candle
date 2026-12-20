@@ -1,0 +1,75 @@
+/// 语法模板 10：没有 enum —— 用常量类代替（已冻结的设计）
+///
+/// Candle 的 43 个关键字里**没有** `enum`，也没有 `switch` / `case`（都已冻结、不引入）。
+/// 需要「枚举」语义时，用 `final class` + `static final` 常量表达。
+/// 这也是 lib/panum 里的 DKind 的做法。
+
+final class DKind {
+    static final int Int = 0;
+    static final int Float = 1;
+    static final int Double = 2;
+    static final int Bool = 3;
+    static final int Complex = 4;
+
+    /// 反向查名字，代替 enum 的 name()
+    static String nameOf(int value) {
+        if (value == DKind.Int) {
+            return "Int";
+        }
+        if (value == DKind.Float) {
+            return "Float";
+        }
+        if (value == DKind.Double) {
+            return "Double";
+        }
+        if (value == DKind.Bool) {
+            return "Bool";
+        }
+        if (value == DKind.Complex) {
+            return "Complex";
+        }
+        return "Unknown";
+    }
+}
+
+final class OrderState {
+    static final int Pending = 0;
+    static final int Paid = 1;
+    static final int Shipped = 2;
+    static final int Cancelled = 3;
+}
+
+class Order {
+    int state;
+
+    Order(this.state);
+
+    String describe() {
+        if (this.state == OrderState.Pending) {
+            return "pending";
+        }
+        if (this.state == OrderState.Paid) {
+            return "paid";
+        }
+        if (this.state == OrderState.Shipped) {
+            return "shipped";
+        }
+        return "cancelled";
+    }
+}
+
+int main() {
+    int dtype = DKind.Float;
+    print(dtype);
+    print(DKind.nameOf(dtype));
+    print(DKind.nameOf(99));
+
+    Order order = Order(OrderState.Paid);
+    print(order.describe());
+    print(OrderState.Cancelled);
+
+    // 一个可增长的「枚举集合」：只要 int 值互不相同就行
+    List<int> allStates = [OrderState.Pending, OrderState.Paid, OrderState.Shipped, OrderState.Cancelled];
+    print(allStates.length);
+    return 0;
+}

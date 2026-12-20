@@ -1,0 +1,67 @@
+/// 标准库（可用层）：基础类型转换
+///
+/// 注意：`int` 上目前没有 `toString()` 方法（调用会报 S0057
+/// "method call requires a class instance"），所以这里提供顶层函数。
+///
+/// 用法：`import lib.core.convert;`
+
+/// int -> String，支持负数
+String intToString(int value) {
+    if (value == 0) {
+        return "0";
+    }
+    bool negative = value < 0;
+    int rest = negative ? -value : value;
+    String out = "";
+    when (rest > 0) {
+        int digit = rest % 10;
+        rest = rest / 10;
+        out = digitToChar(digit) + out;
+    }
+    if (negative) {
+        return "-" + out;
+    }
+    return out;
+}
+
+/// 0..9 -> '0'..'9'
+char digitToChar(int digit) => chr(48 + digit);
+
+/// String -> int，解析失败返回 0（不做异常）
+int stringToInt(String text) {
+    int value = 0;
+    bool negative = false;
+    Iterator<char> it = text.iterator();
+    when (it.moveNext()) {
+        char c = it.current;
+        if (c == '-') {
+            negative = true;
+            break;
+        }
+        if (c == '+') {
+            break;
+        }
+        break;
+    }
+    Iterator<char> digits = text.iterator();
+    when (digits.moveNext()) {
+        char c = digits.current;
+        if (c >= '0' && c <= '9') {
+            value = value * 10 + (ord(c) - 48);
+        }
+    }
+    if (negative) {
+        return -value;
+    }
+    return value;
+}
+
+/// bool -> String
+String boolToString(bool value) => value ? "true" : "false";
+
+/// char -> String（用字符串拼接的既有转换路径）
+String charToString(char value) {
+    String out = "";
+    out = out + value;
+    return out;
+}

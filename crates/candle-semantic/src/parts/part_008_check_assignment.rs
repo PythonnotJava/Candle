@@ -39,10 +39,10 @@ impl Checker {fn check_assignment(
                     if index_type != Type::Int && index_type != Type::Error {
                         self.type_error(index.span(), "index must have type `int`", &index_type);
                     }
-                    prelude_mangled_type(name.trim_start_matches("List__"))
+                    prelude_mangled_type(name.strip_prefix("List__").unwrap_or(name.as_str()))
                 }
                 Type::Class(name, _) if name.starts_with("Map__") => {
-                    let suffix = name.trim_start_matches("Map__");
+                    let suffix = name.strip_prefix("Map__").unwrap_or(name.as_str());
                     let mut parts = suffix.splitn(2, "__");
                     let key = prelude_mangled_type(parts.next().unwrap_or("Object"));
                     let mapped = prelude_mangled_type(parts.next().unwrap_or("Object"));
@@ -83,6 +83,64 @@ impl Checker {fn check_assignment(
             return element;
         }
         if let Expression::Member { object, member, .. } = target {
+            // `Class.staticField = value`
+            if let Expression::Name(class_name) = object.as_ref() {
+                if let Some(class) = self.classes.get(&class_name.text).cloned() {
+                    if let Some(field) = class.fields.get(&member.text).cloned() {
+                        if field.is_static {
+                            if !self.can_access(field.visibility, field.owner.as_deref()) {
+                                self.report_private("field", &class_name.text, member);
+                                return Type::Error;
+                            }
+                            if !field.mutable {
+                                self.diagnostics.push(Diagnostic::error(
+                                    "S0026",
+                                    member.span,
+                                    format!("cannot assign to immutable field `{}`", member.text),
+                                ));
+                            }
+                            let actual = self.check_expression(value);
+                            match operator {
+                                AssignmentOperator::Assign => {
+                                    self.require_assignable(&field.ty, &actual, value.span());
+                                }
+                                AssignmentOperator::NullCoalesce => {
+                                    let expected = match &field.ty {
+                                        Type::Nullable(inner) => inner.as_ref(),
+                                        Type::Null => &actual,
+                                        other => other,
+                                    };
+                                    self.require_assignable(expected, &actual, value.span());
+                                }
+                                AssignmentOperator::BitwiseAnd
+                                | AssignmentOperator::BitwiseOr
+                                | AssignmentOperator::BitwiseXor
+                                | AssignmentOperator::ShiftLeft
+                                | AssignmentOperator::ShiftRight
+                                | AssignmentOperator::UnsignedShiftRight => {
+                                    if field.ty != Type::Int || actual != Type::Int {
+                                        self.diagnostics.push(Diagnostic::error(
+                                            "S0096",
+                                            span,
+                                            "bitwise compound assignment requires `int` operands",
+                                        ));
+                                    }
+                                }
+                                _ => {
+                                    if !field.ty.is_numeric() || !actual.is_numeric() {
+                                        self.diagnostics.push(Diagnostic::error(
+                                            "S0027",
+                                            span,
+                                            "compound arithmetic assignment requires numeric operands",
+                                        ));
+                                    }
+                                }
+                            }
+                            return field.ty;
+                        }
+                    }
+                }
+            }
             let receiver = self.check_expression(object);
             let field = match receiver {
                 Type::Class(name, _) => self
@@ -132,6 +190,42 @@ impl Checker {fn check_assignment(
                 return Type::Error;
             }
         };
+        // Static field of the enclosing class, written bare inside a static method.
+        if let Some(class_name) = self.current_class.clone() {
+            if let Some(field) = self
+                .classes
+                .get(&class_name)
+                .and_then(|info| info.fields.get(&target_name.text))
+                .filter(|field| field.is_static)
+                .cloned()
+            {
+                if !field.mutable {
+                    self.diagnostics.push(Diagnostic::error(
+                        "S0026",
+                        target_name.span,
+                        format!("cannot assign to immutable field `{}`", target_name.text),
+                    ));
+                }
+                let value_ty = self.check_expression(value);
+                if operator == AssignmentOperator::NullCoalesce {
+                    let expected = match &field.ty {
+                        Type::Nullable(inner) => inner.as_ref(),
+                        Type::Null => &value_ty,
+                        other => other,
+                    };
+                    self.require_assignable(expected, &value_ty, value.span());
+                } else if operator == AssignmentOperator::Assign {
+                    self.require_assignable(&field.ty, &value_ty, value.span());
+                } else if !field.ty.is_numeric() || !value_ty.is_numeric() {
+                    self.diagnostics.push(Diagnostic::error(
+                        "S0027",
+                        span,
+                        "compound arithmetic assignment requires numeric operands",
+                    ));
+                }
+                return field.ty;
+            }
+        }
         let Some(variable) = self.find_variable(target_name).cloned().or_else(|| {
             // Bootstrap: in constructor body, bare field name resolves to this.field
             self.current_class.as_ref().and_then(|class_name| {

@@ -148,7 +148,6 @@ fn statement_span(statement: &Statement) -> Span {
         Statement::Break(value) | Statement::Continue(value) => *value,
         Statement::Return(value) => value.span,
         Statement::Yield(value) => value.span,
-        Statement::Ellipsis(value) => *value,
         Statement::Throw(value) => value.span,
         Statement::Try(value) => value.span,
         Statement::Parallel(value) => value.span,
@@ -206,6 +205,9 @@ fn binary_operator(kind: TokenKind) -> Option<(BinaryOperator, u8)> {
         TokenKind::Star => (BinaryOperator::Multiply, 11),
         TokenKind::Slash => (BinaryOperator::Divide, 11),
         TokenKind::Percent => (BinaryOperator::Remainder, 11),
+        TokenKind::TildeSlash => (BinaryOperator::FloorDivide, 11),
+        // Right-associative, tighter than * / % but looser than unary (12).
+        TokenKind::StarStar => (BinaryOperator::Power, 12),
         _ => return None,
     })
 }
@@ -550,6 +552,11 @@ sync* int statements(Stream<int> stream) {
         let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
         for relative in ["../../lib", "../../examples", "../../bootstrap"] {
             let root = manifest.join(relative);
+            // `bootstrap/` is not part of every checkout (it is not shipped in
+            // the public repository), so its absence must not fail this test.
+            if !root.is_dir() {
+                continue;
+            }
             let mut files = Vec::new();
             collect_candle_files(&root, &mut files);
             files.sort();
@@ -705,6 +712,73 @@ sync* int statements(Stream<int> stream) {
     }
 
     #[test]
+    fn power_is_right_associative_and_tighter_than_unary() {
+        // 2 ** 3 ** 2 == 2 ** (3 ** 2)
+        let result = parse_source("int main() { alias value = 2 ** 3 ** 2; return value; }");
+        assert!(result.diagnostics.is_empty());
+        let Declaration::Function(function) = &result.unit.unwrap().declarations[0] else {
+            panic!()
+        };
+        let Statement::Variable(variable) = &function.body.statements[0] else {
+            panic!()
+        };
+        let Expression::Binary {
+            operator: BinaryOperator::Power,
+            right,
+            ..
+        } = variable.initializer.as_ref().unwrap()
+        else {
+            panic!("expected outermost **")
+        };
+        assert!(matches!(
+            right.as_ref(),
+            Expression::Binary {
+                operator: BinaryOperator::Power,
+                ..
+            }
+        ));
+
+        // -2 ** 2 == -(2 ** 2)
+        let result = parse_source("int main() { alias value = -2 ** 2; return value; }");
+        assert!(result.diagnostics.is_empty());
+        let Declaration::Function(function) = &result.unit.unwrap().declarations[0] else {
+            panic!()
+        };
+        let Statement::Variable(variable) = &function.body.statements[0] else {
+            panic!()
+        };
+        let Expression::Unary { operand, .. } = variable.initializer.as_ref().unwrap() else {
+            panic!("expected unary negation to bind looser than **")
+        };
+        assert!(matches!(
+            operand.as_ref(),
+            Expression::Binary {
+                operator: BinaryOperator::Power,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn parses_floor_divide_token() {
+        let result = parse_source("int main() { alias value = 7 ~/ 2; return value; }");
+        assert!(result.diagnostics.is_empty());
+        let Declaration::Function(function) = &result.unit.unwrap().declarations[0] else {
+            panic!()
+        };
+        let Statement::Variable(variable) = &function.body.statements[0] else {
+            panic!()
+        };
+        assert!(matches!(
+            variable.initializer.as_ref().unwrap(),
+            Expression::Binary {
+                operator: BinaryOperator::FloorDivide,
+                ..
+            }
+        ));
+    }
+
+    #[test]
     fn parses_control_flow_and_assignments() {
         let result = parse_source(
             "int main() { int sum = 0; for (alias i = 0; i < 3; i++) { sum += i; } when (sum < 10) { sum++; } if (sum == 10) { return 0; } else { return 1; } }",
@@ -747,7 +821,7 @@ sync* int statements(Stream<int> stream) {
         let source = r#"
 ellipsis class Shape { double area(); }
 ellipsis int nativeValue(int input);
-int todo() { ellipsis; return 0; }
+int todo() { unimplemented(); return 0; }
 int main() { try { throw "failure"; } catch (error) { print(error); } final { print("cleanup"); } return todo(); }
 "#;
         let lexed = candle_lexer::lex(candle_source::FileId(0), source);

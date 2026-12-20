@@ -21,31 +21,31 @@ final class Math inherit Object {
     /// 计算 x 的 y 次方
     @builtin
     static double pow(double x, double y) {
-        ellipsis;
+        unimplemented();
     }
 
     /// 计算平方根
     @builtin
     static double sqrt(double x) {
-        ellipsis;
+        unimplemented();
     }
 
     /// 计算立方根
     @builtin
     static double cbrt(double x) {
-        ellipsis;
+        unimplemented();
     }
 
     /// 计算 e^x
     @builtin
     static double exp(double x) {
-        ellipsis;
+        unimplemented();
     }
 
     /// 计算 2^x
     @builtin
     static double exp2(double x) {
-        ellipsis;
+        unimplemented();
     }
 
     // ==================== 对数 ====================
@@ -53,25 +53,25 @@ final class Math inherit Object {
     /// 计算自然对数 ln(x)
     @builtin
     static double log(double x) {
-        ellipsis;
+        unimplemented();
     }
 
     /// 计算以 10 为底的对数
     @builtin
     static double log10(double x) {
-        ellipsis;
+        unimplemented();
     }
 
     /// 计算以 2 为底的对数
     @builtin
     static double log2(double x) {
-        ellipsis;
+        unimplemented();
     }
 
     /// 计算 ln(1 + x)（高精度）
     @builtin
     static double log1p(double x) {
-        ellipsis;
+        unimplemented();
     }
 
     // ==================== 三角函数 ====================
@@ -79,43 +79,43 @@ final class Math inherit Object {
     /// 计算正弦值（弧度）
     @builtin
     static double sin(double x) {
-        ellipsis;
+        unimplemented();
     }
 
     /// 计算余弦值（弧度）
     @builtin
     static double cos(double x) {
-        ellipsis;
+        unimplemented();
     }
 
     /// 计算正切值（弧度）
     @builtin
     static double tan(double x) {
-        ellipsis;
+        unimplemented();
     }
 
     /// 计算反正弦值
     @builtin
     static double asin(double x) {
-        ellipsis;
+        unimplemented();
     }
 
     /// 计算反余弦值
     @builtin
     static double acos(double x) {
-        ellipsis;
+        unimplemented();
     }
 
     /// 计算反正切值
     @builtin
     static double atan(double x) {
-        ellipsis;
+        unimplemented();
     }
 
     /// 计算 atan2(y, x)
     @builtin
     static double atan2(double y, double x) {
-        ellipsis;
+        unimplemented();
     }
 
     // ==================== 双曲函数 ====================
@@ -123,37 +123,37 @@ final class Math inherit Object {
     /// 计算双曲正弦
     @builtin
     static double sinh(double x) {
-        ellipsis;
+        unimplemented();
     }
 
     /// 计算双曲余弦
     @builtin
     static double cosh(double x) {
-        ellipsis;
+        unimplemented();
     }
 
     /// 计算双曲正切
     @builtin
     static double tanh(double x) {
-        ellipsis;
+        unimplemented();
     }
 
     /// 计算反双曲正弦
     @builtin
     static double asinh(double x) {
-        ellipsis;
+        unimplemented();
     }
 
     /// 计算反双曲余弦
     @builtin
     static double acosh(double x) {
-        ellipsis;
+        unimplemented();
     }
 
     /// 计算反双曲正切
     @builtin
     static double atanh(double x) {
-        ellipsis;
+        unimplemented();
     }
 
     // ==================== 取整和绝对值 ====================
@@ -161,37 +161,37 @@ final class Math inherit Object {
     /// 向下取整
     @builtin
     static double floor(double x) {
-        ellipsis;
+        unimplemented();
     }
 
     /// 向上取整
     @builtin
     static double ceil(double x) {
-        ellipsis;
+        unimplemented();
     }
 
     /// 四舍五入
     @builtin
     static double round(double x) {
-        ellipsis;
+        unimplemented();
     }
 
     /// 截断小数部分
     @builtin
     static double trunc(double x) {
-        ellipsis;
+        unimplemented();
     }
 
     /// 计算绝对值
     @builtin
     static double abs(double x) {
-        ellipsis;
+        unimplemented();
     }
 
     /// 计算整数绝对值
     @builtin
     static int abs_int(int x) {
-        ellipsis;
+        unimplemented();
     }
 
     // ==================== 其他函数 ====================
@@ -199,43 +199,43 @@ final class Math inherit Object {
     /// 计算斜边长度 sqrt(x^2 + y^2)
     @builtin
     static double hypot(double x, double y) {
-        ellipsis;
+        unimplemented();
     }
 
     /// 计算 x * 2^n
     @builtin
     static double ldexp(double x, int n) {
-        ellipsis;
+        unimplemented();
     }
 
     /// 取模运算（浮点数）
     @builtin
     static double fmod(double x, double y) {
-        ellipsis;
+        unimplemented();
     }
 
     /// 取余运算
     @builtin
     static double remainder(double x, double y) {
-        ellipsis;
+        unimplemented();
     }
 
     /// 判断是否为 NaN
     @builtin
     static bool isnan(double x) {
-        ellipsis;
+        unimplemented();
     }
 
     /// 判断是否为无穷大
     @builtin
     static bool isinf(double x) {
-        ellipsis;
+        unimplemented();
     }
 
     /// 判断是否为有限数
     @builtin
     static bool isfinite(double x) {
-        ellipsis;
+        unimplemented();
     }
 
     // ==================== 比较函数 ====================
@@ -311,7 +311,7 @@ final class Math inherit Object {
     /// 复制符号：返回具有 y 符号的 |x|
     @builtin
     static double copysign(double x, double y) {
-        ellipsis;
+        unimplemented();
     }
 }
 

@@ -1,443 +1,120 @@
-/// Candle 语言泛型模板
-/// 展示泛型类、泛型函数、类型约束等特性
+/// 语法模板 05：泛型
+///
+/// Candle 的泛型是单态化（monomorphization）：每个实参组合都会生成一份特化代码。
+/// 语法只有 `<T>` 一种形态，不支持 `where` 子句、也不支持显式类型约束表达式。
 
 // ==================== 泛型类 ====================
 
-/// 简单泛型类
 class Box<T> {
     T value;
 
-    Box(T value) {
-        this.value = value;
-    }
+    Box(this.value);
 
-    T get() {
-        return this.value;
-    }
+    T get() => this.value;
 
-    void set(T newValue) {
-        this.value = newValue;
+    void set(T next) {
+        this.value = next;
     }
 }
 
-/// 多类型参数泛型类
-class Pair<K, V> {
-    K key;
-    V value;
+class Pair<A, B> {
+    final A first;
+    final B second;
 
-    Pair(K key, V value) {
-        this.key = key;
-        this.value = value;
-    }
+    Pair(this.first, this.second);
 
-    K getKey() {
-        return this.key;
-    }
-
-    V getValue() {
-        return this.value;
-    }
-
-    void setValue(V newValue) {
-        this.value = newValue;
-    }
-}
-
-/// 泛型容器类
-class Container<T> {
-    List<T> items;
-
-    Container() {
-        this.items = List<T>();
-    }
-
-    void add(T item) {
-        this.items.add(item);
-    }
-
-    T get(int index) {
-        return this.items[index];
-    }
-
-    int size() {
-        return this.items.length();
-    }
-
-    bool isEmpty() {
-        return this.items.length() == 0;
-    }
-
-    void clear() {
-        this.items = List<T>();
-    }
+    A getFirst() => this.first;
+    B getSecond() => this.second;
 }
 
 // ==================== 泛型函数 ====================
 
-/// 泛型函数：交换两个变量
-void swap<T>(T a, T b) {
-    T temp = a;
-    a = b;
-    b = temp;
-}
+T identity<T>(T value) => value;
 
-/// 泛型函数：查找最大值
-T max<T>(T a, T b) {
-    // 注意：实际需要 T 支持比较运算符
-    if (a > b) {
-        return a;
+Pair<A, B> makePair<A, B>(A first, B second) => Pair<A, B>(first, second);
+
+// ==================== 泛型容器（自己实现的栈） ====================
+
+class Stack<T> {
+    List<T> items;
+    int count;
+
+    Stack() {
+        this.items = [];
+        this.count = 0;
     }
-    return b;
-}
 
-/// 泛型函数：列表求和
-T sum<T>(List<T> items) {
-    // 注意：实际需要 T 支持加法运算符
-    if (items.length() == 0) {
-        return 0;  // 需要类型支持
+    void push(T value) {
+        this.items.add(value);
+        this.count = this.count + 1;
     }
-    T result = items[0];
-    for (int i = 1; i < items.length(); i = i + 1) {
-        result = result + items[i];
+
+    // 注意：当前 List<T> 只提供 add / contains / length / isEmpty，没有 remove。
+    // 所以 pop 用「读最后一个元素 + 计数递减」实现。
+    T peek() => this.items[this.count - 1];
+
+    void pop() {
+        this.count = this.count - 1;
     }
-    return result;
+
+    int size() => this.count;
 }
 
-/// 泛型函数：列表映射
-List<R> map<T, R>(List<T> items, R function(T item)) {
-    List<R> result = List<R>();
-    for (T item in items) {
-        result.add(function(item));
-    }
-    return result;
+// ==================== 泛型与接口 ====================
+
+ellipsis class Comparable {
+    int compareTo(Comparable other);
 }
 
-/// 泛型函数：列表过滤
-List<T> filter<T>(List<T> items, bool predicate(T item)) {
-    List<T> result = List<T>();
-    for (T item in items) {
-        if (predicate(item)) {
-            result.add(item);
-        }
-    }
-    return result;
-}
-
-// ==================== 泛型接口 ====================
-
-/// 泛型比较接口
-interface Comparable<T> {
-    int compareTo(T other);
-}
-
-/// 实现泛型接口
-class Person implements Comparable<Person> {
+class Person {
     String name;
     int age;
 
-    Person(String name, int age) {
-        this.name = name;
-        this.age = age;
-    }
+    Person(this.name, this.age);
 
-    int compareTo(Person other) {
-        if (this.age > other.age) {
-            return 1;
-        }
-        if (this.age < other.age) {
-            return -1;
-        }
-        return 0;
-    }
+    int compareTo(Person other) => this.age - other.age;
 }
 
-// ==================== 泛型栈实现 ====================
+// ==================== 别名与泛型别名 ====================
 
-class Stack<T> {
-    List<T> elements;
+typedef Number = int;
+typedef IntList = List<Number>;
 
-    Stack() {
-        this.elements = List<T>();
+Number sum(IntList values) {
+    Number result = 0;
+    for (Number value in values) {
+        result += value;
     }
-
-    void push(T element) {
-        this.elements.add(element);
-    }
-
-    T pop() {
-        int lastIndex = this.elements.length() - 1;
-        T element = this.elements[lastIndex];
-        // 注意：实际需要 List.removeAt() 方法
-        // this.elements.removeAt(lastIndex);
-        return element;
-    }
-
-    T peek() {
-        int lastIndex = this.elements.length() - 1;
-        return this.elements[lastIndex];
-    }
-
-    bool isEmpty() {
-        return this.elements.length() == 0;
-    }
-
-    int size() {
-        return this.elements.length();
-    }
+    return result;
 }
-
-// ==================== 泛型队列实现 ====================
-
-class Queue<T> {
-    List<T> elements;
-
-    Queue() {
-        this.elements = List<T>();
-    }
-
-    void enqueue(T element) {
-        this.elements.add(element);
-    }
-
-    T dequeue() {
-        T element = this.elements[0];
-        // 注意：实际需要 List.removeAt() 方法
-        // this.elements.removeAt(0);
-        return element;
-    }
-
-    T peek() {
-        return this.elements[0];
-    }
-
-    bool isEmpty() {
-        return this.elements.length() == 0;
-    }
-
-    int size() {
-        return this.elements.length();
-    }
-}
-
-// ==================== 泛型树节点 ====================
-
-class TreeNode<T> {
-    T value;
-    List<TreeNode<T>> children;
-
-    TreeNode(T value) {
-        this.value = value;
-        this.children = List<TreeNode<T>>();
-    }
-
-    void addChild(TreeNode<T> child) {
-        this.children.add(child);
-    }
-
-    int childCount() {
-        return this.children.length();
-    }
-}
-
-// ==================== 泛型结果类型（类似 Option/Result）====================
-
-/// 表示可能有值或无值的类型
-class Optional<T> {
-    bool hasValue;
-    T value;
-
-    Optional() {
-        this.hasValue = false;
-    }
-
-    static Optional<T> of<T>(T value) {
-        Optional<T> opt = Optional<T>();
-        opt.hasValue = true;
-        opt.value = value;
-        return opt;
-    }
-
-    static Optional<T> empty<T>() {
-        return Optional<T>();
-    }
-
-    bool isPresent() {
-        return this.hasValue;
-    }
-
-    T get() {
-        return this.value;
-    }
-
-    T orElse(T defaultValue) {
-        if (this.hasValue) {
-            return this.value;
-        }
-        return defaultValue;
-    }
-}
-
-// ==================== 类型别名（如果支持）====================
-
-// typedef IntList = List<int>;
-// typedef StringMap = Map<String, String>;
-// typedef IntPair = Pair<int, int>;
-
-// ==================== 综合示例 ====================
 
 int main() {
-    print("=== Candle 泛型演示 ===\n\n");
+    Box<int> number = Box<int>(42);
+    Box<String> text = Box<String>("Candle");
+    print(number.get());
+    print(text.get());
+    text.set("candle");
+    print(text.get());
 
-    // 1. 泛型类
-    print("1. 泛型类:\n");
-    Box<int> intBox = Box<int>(42);
-    print("Int box: ");
-    print(intBox.get());
-    print("\n");
+    print(identity<int>(7));
+    print(identity<String>("hi"));
 
-    Box<String> stringBox = Box<String>("Hello");
-    print("String box: ");
-    print(stringBox.get());
-    print("\n\n");
+    Pair<int, String> pair = makePair<int, String>(1, "one");
+    print(pair.getFirst());
+    print(pair.getSecond());
 
-    // 2. 多类型参数
-    print("2. 多类型参数:\n");
-    Pair<String, int> pair = Pair<String, int>("age", 25);
-    print("Key: ");
-    print(pair.getKey());
-    print(", Value: ");
-    print(pair.getValue());
-    print("\n\n");
-
-    // 3. 泛型容器
-    print("3. 泛型容器:\n");
-    Container<int> numbers = Container<int>();
-    numbers.add(10);
-    numbers.add(20);
-    numbers.add(30);
-    print("Container size: ");
-    print(numbers.size());
-    print("\n");
-    print("First element: ");
-    print(numbers.get(0));
-    print("\n\n");
-
-    // 4. 泛型栈
-    print("4. 泛型栈:\n");
-    Stack<String> stack = Stack<String>();
-    stack.push("First");
-    stack.push("Second");
-    stack.push("Third");
-    print("Stack size: ");
+    Stack<int> stack = Stack<int>();
+    stack.push(1);
+    stack.push(2);
     print(stack.size());
-    print("\n");
-    print("Peek: ");
     print(stack.peek());
-    print("\n\n");
+    stack.pop();
+    print(stack.size());
 
-    // 5. 泛型队列
-    print("5. 泛型队列:\n");
-    Queue<int> queue = Queue<int>();
-    queue.enqueue(1);
-    queue.enqueue(2);
-    queue.enqueue(3);
-    print("Queue size: ");
-    print(queue.size());
-    print("\n");
-    print("Peek: ");
-    print(queue.peek());
-    print("\n\n");
+    print(sum([1, 2, 3]));
 
-    // 6. 泛型树
-    print("6. 泛型树:\n");
-    TreeNode<String> root = TreeNode<String>("Root");
-    TreeNode<String> child1 = TreeNode<String>("Child 1");
-    TreeNode<String> child2 = TreeNode<String>("Child 2");
-    root.addChild(child1);
-    root.addChild(child2);
-    print("Root value: ");
-    print(root.value);
-    print("\n");
-    print("Children count: ");
-    print(root.childCount());
-    print("\n\n");
-
-    // 7. Optional 类型
-    print("7. Optional 类型:\n");
-    Optional<int> opt1 = Optional.of<int>(100);
-    print("Has value: ");
-    print(opt1.isPresent());
-    print("\n");
-    print("Value: ");
-    print(opt1.get());
-    print("\n");
-
-    Optional<int> opt2 = Optional.empty<int>();
-    print("Empty has value: ");
-    print(opt2.isPresent());
-    print("\n");
-    print("Or else: ");
-    print(opt2.orElse(0));
-    print("\n\n");
-
-    // 8. 嵌套泛型
-    print("8. 嵌套泛型:\n");
-    List<List<int>> matrix = List<List<int>>();
-    List<int> row1 = List<int>();
-    row1.add(1);
-    row1.add(2);
-    row1.add(3);
-    matrix.add(row1);
-    print("Matrix size: ");
-    print(matrix.length());
-    print("\n");
-    print("First row, first element: ");
-    print(matrix[0][0]);
-    print("\n\n");
-
-    // 9. 泛型与继承
-    print("9. 泛型与继承:\n");
-    Person p1 = Person("Alice", 30);
-    Person p2 = Person("Bob", 25);
-    int comparison = p1.compareTo(p2);
-    print("Comparison result: ");
-    print(comparison);
-    print("\n");
-
-    print("\n=== 泛型演示完成 ===\n");
-
+    Person alice = Person("Alice", 30);
+    Person bob = Person("Bob", 25);
+    print(alice.compareTo(bob));
     return 0;
 }
-
-// ==================== 泛型使用建议 ====================
-
-/*
-泛型最佳实践：
-
-1. 使用泛型提高代码复用性
-   - 避免为每种类型写重复代码
-   - 容器类（List, Map, Set）都应该是泛型的
-
-2. 类型参数命名约定
-   - T - 通用类型 (Type)
-   - K - 键类型 (Key)
-   - V - 值类型 (Value)
-   - E - 元素类型 (Element)
-   - R - 返回类型 (Return)
-
-3. 泛型约束
-   - 如果需要类型支持特定操作（如比较、算术），使用接口约束
-   - 例如：<T implements Comparable<T>>
-
-4. 类型擦除
-   - 运行时可能无法获取泛型类型信息
-   - 避免依赖运行时类型检查
-
-5. 泛型与空值
-   - 考虑泛型类型是否可空
-   - 使用 Optional<T> 明确表示可能为空的值
-
-6. 嵌套泛型
-   - 支持 List<List<T>>, Map<K, List<V>> 等嵌套结构
-   - 注意类型参数的传递
-*/

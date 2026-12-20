@@ -73,9 +73,6 @@ impl<'a> Interpreter<'a> {fn execute_statement(&mut self, statement: &Statement)
             Statement::Yield(_) => Err(RuntimeError::new("yield escaped generator execution")),
             Statement::Break(_) => Ok(Flow::Break),
             Statement::Continue(_) => Ok(Flow::LoopContinue),
-            Statement::Ellipsis(_) => {
-                Err(RuntimeError::typed("UnimplementedError", "unimplemented"))
-            }
             Statement::Throw(statement) => {
                 let value = self.evaluate(&statement.value)?;
                 Err(RuntimeError {

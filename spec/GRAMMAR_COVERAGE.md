@@ -10,7 +10,7 @@ python scripts/audit-syntax.py
 
 该脚本检查以下结构性不变量：
 
-- Rust `TokenKind` 的全部枚举编号与 `spec/BOOTSTRAP_LEXER_PROTOCOL.md` 106 条稳定 ABI 表逐项一致；
+- Rust `TokenKind` 的全部枚举编号与 `spec/BOOTSTRAP_LEXER_PROTOCOL.md` 108 条稳定 ABI 表逐项一致；
 - Rust Lexer、Bootstrap Lexer 与协议文档的诊断代码集合严格一致；
 - `crates/`、`bootstrap/`、`scripts/`、`spec/` 活跃文件不得重新出现旧 Bootstrap-Lexer 诊断前缀或旧 thin-arrow Token 名；历史计划记录不参与该规则；
 - Lexer 中每个关键字 Token 都被 Rust Parser 显式引用；
@@ -38,7 +38,7 @@ python scripts/audit-syntax.py
 
 ## 当前结构基线
 
-- TokenKind：106 个；关键字：43 个；符号 Token：53 个。
+- TokenKind：108 个；关键字：43 个；符号 Token：53 个（新增 `StarStar` = 106、`TildeSlash` = 107，追加在末尾，已有编号未重排）。
 - 源 Statement AST：17 个；源 Expression AST：28 个；内部 Expression AST：6 个。
 - grammar templates：45 个，当前 45/45 可解析。
 - `->` 没有 Candle 语法含义，但为保持 Rust/Bootstrap 稳定 Token ABI，保留 `ReservedArrow`（编号 101）；Parser 明确拒绝该 Token。当前生效的箭头语法是 `=>`。

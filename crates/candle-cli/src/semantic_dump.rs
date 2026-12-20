@@ -1587,7 +1587,6 @@ fn statement_span(statement: &Statement) -> Span {
         Statement::Break(v) | Statement::Continue(v) => *v,
         Statement::Return(v) => v.span,
         Statement::Yield(v) => v.span,
-        Statement::Ellipsis(v) => *v,
         Statement::Throw(v) => v.span,
         Statement::Try(v) => v.span,
         Statement::Parallel(v) => v.span,

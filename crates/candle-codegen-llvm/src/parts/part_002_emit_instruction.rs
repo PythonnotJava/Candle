@@ -139,6 +139,8 @@ fn emit_instruction(
         Instruction::MapKeys { result, type_id, object } => writeln!(output, "  %v{result} = call ptr @candle_rt_map_keys(i32 {type_id}, ptr %v{object})").unwrap(),
         Instruction::MapValues { result, type_id, object } => writeln!(output, "  %v{result} = call ptr @candle_rt_map_values(i32 {type_id}, ptr %v{object})").unwrap(),
         Instruction::SetToList { result, type_id, object } => writeln!(output, "  %v{result} = call ptr @candle_rt_set_to_list(i32 {type_id}, ptr %v{object})").unwrap(),
+        Instruction::ListDir { result, path, list_type_id } => writeln!(output, "  %v{result} = call ptr @candle_rt_list_dir(ptr %v{path}, i32 {list_type_id})").unwrap(),
+        Instruction::Argv { result, list_type_id } => writeln!(output, "  %v{result} = call ptr @candle_rt_argv(i32 {list_type_id})").unwrap(),
         Instruction::SetNew { result, type_id, elements_are_references } => writeln!(output, "  %v{result} = call ptr @candle_rt_set_new(i32 {type_id}, i1 {})", if *elements_are_references { "true" } else { "false" }).unwrap(),
         Instruction::SetLength { result, object } => writeln!(output, "  %v{result} = call i64 @candle_rt_set_length(ptr %v{object})").unwrap(),
         Instruction::SetAdd { result, object, value } | Instruction::SetContains { result, object, value } | Instruction::SetRemove { result, object, value } => {
@@ -377,10 +379,24 @@ fn emit_instruction(
             writeln!(output, "  unreachable").unwrap();
             writeln!(output, "parallel_continue_{id}:").unwrap();
         }
-        Instruction::ParallelForRun { id, function: target, start, end, reduction_local } => {
+        Instruction::ParallelForRun { id, function: target, start, end, reduction_local, reduction } => {
             if let Some(local) = reduction_local {
                 writeln!(output, "  %parallel_reduce_slot_{id} = alloca i64, align 8").unwrap();
-                writeln!(output, "  %parallel_for_ok_{id} = call i1 @candle_rt_parallel_for_reduce_add(ptr @{}, i64 %v{start}, i64 %v{end}, ptr %parallel_reduce_slot_{id})", llvm_symbol(native_function_name(target))).unwrap();
+                // `+=` keeps the original ABI symbol; the other associative ops
+                // go through the generic entry point with an op code.
+                let op = matches!(reduction, Some(ParallelReductionOp::Add) | None);
+                if op {
+                    writeln!(output, "  %parallel_for_ok_{id} = call i1 @candle_rt_parallel_for_reduce_add(ptr @{}, i64 %v{start}, i64 %v{end}, ptr %parallel_reduce_slot_{id})", llvm_symbol(native_function_name(target))).unwrap();
+                } else {
+                    let code = match reduction {
+                        Some(ParallelReductionOp::Subtract) => 0,
+                        Some(ParallelReductionOp::Multiply) => 1,
+                        Some(ParallelReductionOp::Min) => 2,
+                        Some(ParallelReductionOp::Max) => 3,
+                        _ => 0,
+                    };
+                    writeln!(output, "  %parallel_for_ok_{id} = call i1 @candle_rt_parallel_for_reduce(ptr @{}, i64 %v{start}, i64 %v{end}, ptr %parallel_reduce_slot_{id}, i64 {code})", llvm_symbol(native_function_name(target))).unwrap();
+                }
                 writeln!(output, "  br i1 %parallel_for_ok_{id}, label %parallel_for_continue_{id}, label %parallel_for_failed_{id}").unwrap();
                 writeln!(output, "parallel_for_failed_{id}:").unwrap();
                 writeln!(output, "  call void @candle_rt_parallel_abort()").unwrap();
@@ -388,7 +404,25 @@ fn emit_instruction(
                 writeln!(output, "parallel_for_continue_{id}:").unwrap();
                 writeln!(output, "  %parallel_reduce_value_{id} = load i64, ptr %parallel_reduce_slot_{id}, align 8").unwrap();
                 writeln!(output, "  %parallel_reduce_initial_{id} = load i64, ptr %local{local}, align 8").unwrap();
-                writeln!(output, "  %parallel_reduce_total_{id} = add i64 %parallel_reduce_initial_{id}, %parallel_reduce_value_{id}").unwrap();
+                match reduction {
+                    Some(ParallelReductionOp::Subtract) => {
+                        writeln!(output, "  %parallel_reduce_total_{id} = sub i64 %parallel_reduce_initial_{id}, %parallel_reduce_value_{id}").unwrap();
+                    }
+                    Some(ParallelReductionOp::Multiply) => {
+                        writeln!(output, "  %parallel_reduce_total_{id} = mul i64 %parallel_reduce_initial_{id}, %parallel_reduce_value_{id}").unwrap();
+                    }
+                    Some(ParallelReductionOp::Min) => {
+                        writeln!(output, "  %parallel_reduce_less_{id} = icmp slt i64 %parallel_reduce_initial_{id}, %parallel_reduce_value_{id}").unwrap();
+                        writeln!(output, "  %parallel_reduce_total_{id} = select i1 %parallel_reduce_less_{id}, i64 %parallel_reduce_initial_{id}, i64 %parallel_reduce_value_{id}").unwrap();
+                    }
+                    Some(ParallelReductionOp::Max) => {
+                        writeln!(output, "  %parallel_reduce_greater_{id} = icmp sgt i64 %parallel_reduce_initial_{id}, %parallel_reduce_value_{id}").unwrap();
+                        writeln!(output, "  %parallel_reduce_total_{id} = select i1 %parallel_reduce_greater_{id}, i64 %parallel_reduce_initial_{id}, i64 %parallel_reduce_value_{id}").unwrap();
+                    }
+                    _ => {
+                        writeln!(output, "  %parallel_reduce_total_{id} = add i64 %parallel_reduce_initial_{id}, %parallel_reduce_value_{id}").unwrap();
+                    }
+                }
                 writeln!(output, "  store i64 %parallel_reduce_total_{id}, ptr %local{local}, align 8").unwrap();
             } else {
                 writeln!(output, "  %parallel_for_ok_{id} = call i1 @candle_rt_parallel_for(ptr @{}, i64 %v{start}, i64 %v{end})", llvm_symbol(native_function_name(target))).unwrap();
@@ -451,9 +485,12 @@ fn emit_instruction(
         Instruction::ArrayMatmul { result, left, right } => {
             writeln!(output, "  %v{result} = call ptr @candle_array_matmul(ptr %v{left}, ptr %v{right})").unwrap();
         }
-        Instruction::ArrayParallelMap { result, array, .. } => {
-            // 简化：暂时不支持 lambda，返回原数组
-            writeln!(output, "  %v{result} = %v{array}").unwrap();
+        Instruction::ArrayParallelMap { result, array, closure } => {
+            writeln!(
+                output,
+                "  %v{result} = call ptr @candle_array_parallel_map_closure(ptr %v{array}, ptr %v{closure})"
+            )
+            .unwrap();
         }
         Instruction::ArrayParallelReduce { result, array, .. } => {
             // 简化：暂时返回第一个元素
@@ -461,6 +498,18 @@ fn emit_instruction(
         }
         Instruction::ArrayView { result, array, new_shape, strides, offset } => {
             writeln!(output, "  %v{result} = call ptr @candle_array_view(ptr %v{array}, ptr %v{new_shape}, ptr %v{strides}, i64 %v{offset})").unwrap();
+        }
+        Instruction::ArraySize { result, array } => {
+            writeln!(output, "  %v{result} = call i64 @candle_array_size(ptr %v{array})").unwrap();
+        }
+        Instruction::ArrayNdim { result, array } => {
+            writeln!(output, "  %v{result} = call i64 @candle_array_ndim(ptr %v{array})").unwrap();
+        }
+        Instruction::ArrayDtype { result, array } => {
+            writeln!(output, "  %v{result} = call i64 @candle_array_dtype(ptr %v{array})").unwrap();
+        }
+        Instruction::ArrayShape { result, array, list_type_id } => {
+            writeln!(output, "  %v{result} = call ptr @candle_array_shape(ptr %v{array}, i32 {list_type_id})").unwrap();
         }
         Instruction::Call {
             result,
@@ -494,8 +543,10 @@ fn emit_instruction(
                     CirType::Ptr | CirType::Object(_) => writeln!(output, "  call void @candle_rt_print_exception(ptr %v{argument})").unwrap(),
                     _ => return Err(error("unsupported print argument type")),
                 }
-            } else if matches!(callee.as_str(), "chr" | "ord" | "typeOf" | "isSubClass" | "identical" | "candle_rt_char_to_string" | "jsonGetInt" | "jsonGetString") {
-                let runtime = match callee.as_str() { "chr" => "candle_rt_chr", "ord" => "candle_rt_ord", "typeOf" => "candle_rt_type_of", "isSubClass" => "candle_rt_is_subclass", "identical" => "candle_rt_identical", "candle_rt_char_to_string" => "candle_rt_char_to_string", "jsonGetInt" => "candle_ext_json_get_int", "jsonGetString" => "candle_ext_json_get_string", _ => unreachable!() };
+            } else if callee == "unimplemented" {
+                writeln!(output, "  call void @candle_rt_unimplemented()").unwrap();
+            } else if matches!(callee.as_str(), "chr" | "ord" | "typeOf" | "isSubClass" | "identical" | "candle_rt_char_to_string" | "jsonGetInt" | "jsonGetString" | "now" | "sleep" | "getenv" | "mkdir" | "removePath" | "exit" | "mathSqrt" | "mathExp" | "mathLog" | "mathSin" | "mathCos" | "mathFloor" | "mathCeil" | "mathAbs" | "mathPow") {
+                let runtime = match callee.as_str() { "chr" => "candle_rt_chr", "ord" => "candle_rt_ord", "typeOf" => "candle_rt_type_of", "isSubClass" => "candle_rt_is_subclass", "identical" => "candle_rt_identical", "candle_rt_char_to_string" => "candle_rt_char_to_string", "jsonGetInt" => "candle_ext_json_get_int", "jsonGetString" => "candle_ext_json_get_string", "now" => "candle_rt_now", "sleep" => "candle_rt_sleep", "getenv" => "candle_rt_getenv", "mkdir" => "candle_rt_mkdir", "removePath" => "candle_rt_remove", "exit" => "candle_rt_exit", "mathSqrt" => "candle_rt_math_sqrt", "mathExp" => "candle_rt_math_exp", "mathLog" => "candle_rt_math_log", "mathSin" => "candle_rt_math_sin", "mathCos" => "candle_rt_math_cos", "mathFloor" => "candle_rt_math_floor", "mathCeil" => "candle_rt_math_ceil", "mathAbs" => "candle_rt_math_abs", "mathPow" => "candle_rt_math_pow", _ => unreachable!() };
                 let return_type = result.map(|value| value_type(function, value)).transpose()?.unwrap_or(CirType::Void);
                 if let Some(result) = result { write!(output, "  %v{result} = ").unwrap(); } else { output.push_str("  "); }
                 write!(output, "call {} @{}(", llvm_type(return_type), runtime).unwrap();
@@ -565,6 +616,23 @@ fn emit_binary(
             "  %v{result} = icmp {predicate} ptr %v{left}, %v{right}"
         )
         .unwrap();
+        return Ok(());
+    }
+    // `**` and `~/` are lowered to runtime calls so that overflow / divide-by-zero
+    // produce Candle exceptions instead of trapping the process.
+    if matches!(operator, Power | FloorDivide) {
+        let (symbol, ty) = if operand_type == CirType::Double {
+            match operator {
+                Power => ("candle_rt_double_pow", "double"),
+                _ => ("candle_rt_double_floordiv", "double"),
+            }
+        } else {
+            match operator {
+                Power => ("candle_rt_int_pow", "i64"),
+                _ => ("candle_rt_int_floordiv", "i64"),
+            }
+        };
+        writeln!(output, "  %v{result} = call {ty} @{symbol}({ty} %v{left}, {ty} %v{right})").unwrap();
         return Ok(());
     }
     let instruction = match (operand_type, operator) {
@@ -1017,6 +1085,8 @@ fn instruction_result(instruction: &Instruction) -> Option<ValueId> {
         | Instruction::MapKeys { result, .. }
         | Instruction::MapValues { result, .. }
         | Instruction::SetToList { result, .. }
+        | Instruction::ListDir { result, .. }
+        | Instruction::Argv { result, .. }
         | Instruction::ObjectNew { result, .. }
         | Instruction::FieldGet { result, .. }
         | Instruction::Load { result, .. }
@@ -1049,7 +1119,11 @@ fn instruction_result(instruction: &Instruction) -> Option<ValueId> {
         | Instruction::ArrayMatmul { result, .. }
         | Instruction::ArrayParallelMap { result, .. }
         | Instruction::ArrayParallelReduce { result, .. }
-        | Instruction::ArrayView { result, .. } => Some(*result),
+        | Instruction::ArrayView { result, .. }
+        | Instruction::ArraySize { result, .. }
+        | Instruction::ArrayNdim { result, .. }
+        | Instruction::ArrayDtype { result, .. }
+        | Instruction::ArrayShape { result, .. } => Some(*result),
         Instruction::Call { result, .. }
         | Instruction::CallIndirect { result, .. }
         | Instruction::VirtualCall { result, .. } => *result,

@@ -702,6 +702,69 @@ impl Checker {
                 },
             );
         }
+        for name in ["unimplemented"] {
+            functions.insert(
+                name.into(),
+                FunctionInfo {
+                    return_type: Type::Void,
+                    parameters: vec![],
+                    span: Span::new(candle_source::FileId(u32::MAX), 0, 0),
+                    builtin: true,
+                    is_static: false,
+                    visibility: Visibility::Public,
+                    owner: None,
+                    is_operator: false,
+                },
+            );
+        }
+        // --- OS builtins: clock, sleep, environment, directories, argv, exit ---
+        let os_builtin_span = Span::new(candle_source::FileId(u32::MAX), 0, 0);
+        let mut os_builtin = |name: &str, return_type: Type, parameters: Vec<Type>| {
+            functions.insert(
+                name.into(),
+                FunctionInfo {
+                    return_type,
+                    parameters,
+                    span: os_builtin_span,
+                    builtin: true,
+                    is_static: false,
+                    visibility: Visibility::Public,
+                    owner: None,
+                    is_operator: false,
+                },
+            );
+        };
+        os_builtin("now", Type::Int, vec![]);
+        os_builtin("sleep", Type::Void, vec![Type::Int]);
+        os_builtin("getenv", Type::String, vec![Type::String]);
+        os_builtin("mkdir", Type::Bool, vec![Type::String]);
+        os_builtin("removePath", Type::Bool, vec![Type::String]);
+        os_builtin(
+            "listDir",
+            Type::Class("List__String".into(), vec![]),
+            vec![Type::String],
+        );
+        os_builtin(
+            "argv",
+            Type::Class("List__String".into(), vec![]),
+            vec![],
+        );
+        os_builtin("exit", Type::Void, vec![Type::Int]);
+        // --- math builtins (double). Names are prefixed so they never collide
+        // with reflect methods like `double.sqrt()` in lib/core/math_ext.candle.
+        for (name, parameters) in [
+            ("mathSqrt", vec![Type::Double]),
+            ("mathExp", vec![Type::Double]),
+            ("mathLog", vec![Type::Double]),
+            ("mathSin", vec![Type::Double]),
+            ("mathCos", vec![Type::Double]),
+            ("mathFloor", vec![Type::Double]),
+            ("mathCeil", vec![Type::Double]),
+            ("mathAbs", vec![Type::Double]),
+            ("mathPow", vec![Type::Double, Type::Double]),
+        ] {
+            os_builtin(name, Type::Double, parameters);
+        }
         functions.insert(
             "chr".into(),
             FunctionInfo {

@@ -192,6 +192,12 @@ impl<'a> FunctionBuilder<'a> {fn initialize_class_fields(
                 left,
                 right,
             });
+            // `**` and `~/` are lowered to runtime calls that may raise a Candle
+            // exception (overflow / divide-by-zero). Check it right away so the
+            // exception surfaces before any surrounding expression uses the value.
+            if matches!(operator, BinaryOperator::Power | BinaryOperator::FloorDivide) {
+                self.check_pending_exception_now();
+            }
         }
         Ok(result)
     }
@@ -402,6 +408,42 @@ impl<'a> FunctionBuilder<'a> {fn initialize_class_fields(
             return Ok(value);
         }
         if let Expression::Member { object, member, .. } = target {
+            // `Class.staticField = value` -> StaticStore
+            if let Expression::Name(class_name) = object.as_ref() {
+                if let Some((static_name, ty, is_getter)) = self
+                    .classes
+                    .get(&class_name.text)
+                    .and_then(|class| class.static_fields.get(&member.text))
+                    .cloned()
+                {
+                    if is_getter {
+                        return Err(error("cannot assign to a static getter"));
+                    }
+                    let right = self.lower_expression_as(value, ty)?;
+                    let result = if operator == AssignmentOperator::Assign {
+                        right
+                    } else {
+                        let left = self.value(ty);
+                        self.emit(Instruction::StaticLoad {
+                            result: left,
+                            name: static_name.clone(),
+                        });
+                        let result = self.value(ty);
+                        self.emit(Instruction::Binary {
+                            result,
+                            operator: assignment_binary(operator),
+                            left,
+                            right,
+                        });
+                        result
+                    };
+                    self.emit(Instruction::StaticStore {
+                        name: static_name,
+                        value: result,
+                    });
+                    return Ok(result);
+                }
+            }
             if operator != AssignmentOperator::Assign {
                 return Err(error("compound field assignment is not implemented"));
             }
@@ -429,6 +471,41 @@ impl<'a> FunctionBuilder<'a> {fn initialize_class_fields(
         let Expression::Name(name) = target else {
             return Err(error("CIR assignment target is not a variable"));
         };
+        // Bare static field name inside a static method of the enclosing class.
+        if let Some((static_name, ty, is_getter)) = self
+            .current_class
+            .as_ref()
+            .and_then(|class| self.classes.get(class))
+            .and_then(|class| class.static_fields.get(&name.text))
+            .cloned()
+        {
+            if is_getter {
+                return Err(error("cannot assign to a static getter"));
+            }
+            let right = self.lower_expression_as(value, ty)?;
+            let result = if operator == AssignmentOperator::Assign {
+                right
+            } else {
+                let left = self.value(ty);
+                self.emit(Instruction::StaticLoad {
+                    result: left,
+                    name: static_name.clone(),
+                });
+                let result = self.value(ty);
+                self.emit(Instruction::Binary {
+                    result,
+                    operator: assignment_binary(operator),
+                    left,
+                    right,
+                });
+                result
+            };
+            self.emit(Instruction::StaticStore {
+                name: static_name,
+                value: result,
+            });
+            return Ok(result);
+        }
         // Bootstrap: bare field name in constructor body -> FieldSet on this
         let local = match self.lookup(&name.text) {
             Ok(id) => id,
@@ -538,6 +615,9 @@ impl<'a> FunctionBuilder<'a> {fn initialize_class_fields(
                     left,
                     right,
                 });
+                if matches!(binary, BinaryOperator::Power | BinaryOperator::FloorDivide) {
+                    self.check_pending_exception_now();
+                }
             }
             result
         };

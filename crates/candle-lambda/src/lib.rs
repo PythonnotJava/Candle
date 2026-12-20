@@ -222,7 +222,7 @@ fn lift_stmt(
             Ok(())
         }
         Statement::Signal(value) => lift_block(&mut value.body, env, out, next),
-        Statement::Break(_) | Statement::Continue(_) | Statement::Ellipsis(_) => Ok(()),
+        Statement::Break(_) | Statement::Continue(_) => Ok(()),
     }
 }
 
@@ -834,7 +834,7 @@ fn collect_referenced_names_statement(statement: &Statement, out: &mut Vec<Strin
             }
         }
         Statement::Signal(value) => collect_referenced_names_block(&value.body, out),
-        Statement::Break(_) | Statement::Continue(_) | Statement::Ellipsis(_) => {}
+        Statement::Break(_) | Statement::Continue(_) => {}
     }
 }
 fn collect_referenced_names(expression: &Expression, out: &mut Vec<String>) {
@@ -1159,7 +1159,7 @@ fn rewrite_captures_statement(
             }
         }
         Statement::Signal(value) => rewrite_captures_block(&mut value.body, slots),
-        Statement::Break(_) | Statement::Continue(_) | Statement::Ellipsis(_) => {}
+        Statement::Break(_) | Statement::Continue(_) => {}
     }
 }
 fn rewrite_captures(expression: &mut Expression, slots: &HashMap<String, (usize, TypeRef)>) {
@@ -1364,6 +1364,35 @@ fn expr_type(expression: &Expression, env: &HashMap<String, TypeRef>) -> Option<
         Expression::Bool { .. } => Some(primitive("bool")),
         Expression::Character { .. } => Some(primitive("char")),
         Expression::String { .. } | Expression::FormattedString { .. } => Some(primitive("String")),
+        // `(x < 0 ? -x : x)` — both branches must agree; take the first that is known.
+        Expression::Conditional {
+            then_expression,
+            else_expression,
+            ..
+        } => expr_type(then_expression, env).or_else(|| expr_type(else_expression, env)),
+        // `-x`, `!flag`, `~bits`: the operand's type is preserved (except `!`).
+        Expression::Unary { operator, operand, .. } => {
+            if matches!(operator, UnaryOperator::Not) {
+                Some(primitive("bool"))
+            } else {
+                expr_type(operand, env)
+            }
+        }
+        // `x ?? y` keeps the left type (its nullable form is stripped by semantic).
+        Expression::NullCoalesce { left, right, .. } => {
+            expr_type(left, env).or_else(|| expr_type(right, env))
+        }
+        Expression::Group { expression, .. } => expr_type(expression, env),
+        Expression::TypeAssert { target, .. } => Some(target.clone()),
+        // `x.pow(e)` / `x.sqrt()` / `this._raw_add(o)` — numeric methods keep the
+        // receiver's type. Without this the lambda return type is unknown and
+        // lifting fails ("must return a directly inferable value"), which is
+        // exactly what panum's `_parallel_map(lambda (T x) => x.sqrt())` hits.
+        Expression::Call { callee, .. } => match callee.as_ref() {
+            Expression::Member { object, .. } => expr_type(object, env),
+            Expression::Name(name) => Some(primitive(&name.text)),
+            _ => None,
+        },
         _ => None,
     }
 }

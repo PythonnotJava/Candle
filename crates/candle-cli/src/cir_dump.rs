@@ -1715,7 +1715,7 @@ fn statement_span(statement: &Statement) -> Span {
         Statement::When(v) => v.span,
         Statement::For(v) | Statement::ParallelFor(v) => v.span,
         Statement::ForEach(v) => v.span,
-        Statement::Break(v) | Statement::Continue(v) | Statement::Ellipsis(v) => *v,
+        Statement::Break(v) | Statement::Continue(v) => *v,
         Statement::Return(v) => v.span,
         Statement::Yield(v) => v.span,
         Statement::Throw(v) => v.span,
@@ -1757,5 +1757,7 @@ fn binary_text(operator: BinaryOperator) -> &'static str {
         BinaryOperator::ShiftLeft => "<<",
         BinaryOperator::ShiftRight => ">>",
         BinaryOperator::UnsignedShiftRight => ">>>",
+        BinaryOperator::Power => "**",
+        BinaryOperator::FloorDivide => "~/",
     }
 }

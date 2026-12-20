@@ -92,6 +92,7 @@ final class LexResult {
 | 100 | UnsignedShiftRightEqual | 101 | ReservedArrow |
 | 102 | FatArrow | 103 | Eof |
 | 104 | Error | 105 | Continue |
+| 106 | StarStar | 107 | TildeSlash |
 
 `ReservedArrow` 是稳定 Token ABI 的保留槽位。Lexer 对 `->` 仍输出 kind 101，以保持 Rust 与 Bootstrap token dump 兼容；Parser 必须拒绝该 Token。Candle 的有效表达式体箭头是 `=>` (`FatArrow`, kind 102)。
 

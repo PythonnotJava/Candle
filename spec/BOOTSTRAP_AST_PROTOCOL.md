@@ -73,7 +73,7 @@ A|depth|kind|start|end|text
 | 56 | ExportDeclaration | `all/only/except` | selection Name nodes |
 | 57 | TypeAliasDeclaration | 别名 | target type |
 | 58 | ExtensionDeclaration | `reflect` | target type, fields, methods |
-| 59 | EllipsisStatement | 空 | 空 |
+| 59 | EllipsisStatement（已废弃，保留编号不复用） | 空 | 空 |
 | 60 | ConstExpression | 空 | expression |
 | 61 | ContinueStatement | 空 | 空 |
 

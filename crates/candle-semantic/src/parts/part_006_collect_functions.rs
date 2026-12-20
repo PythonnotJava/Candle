@@ -194,7 +194,7 @@ impl Checker {fn collect_functions(&mut self, unit: &CompilationUnit) {
                 Some(arguments[0].clone())
             }
             Type::Class(name, _) if !asynchronous && name.starts_with("List__") => {
-                Some(prelude_mangled_type(name.trim_start_matches("List__")))
+                Some(prelude_mangled_type(name.strip_prefix("List__").unwrap_or(name)))
             }
             Type::Class(name, _) if !asynchronous && name.starts_with("Iterable__") => {
                 Some(prelude_mangled_type(name.trim_start_matches("Iterable__")))
@@ -355,8 +355,7 @@ impl Checker {fn collect_functions(&mut self, unit: &CompilationUnit) {
                     self.check_return(statement)
                 }
             }
-            Statement::Ellipsis(_) => {}
-            Statement::Throw(statement) => {
+                        Statement::Throw(statement) => {
                 self.check_expression(&statement.value);
             }
             Statement::Parallel(statement) => {

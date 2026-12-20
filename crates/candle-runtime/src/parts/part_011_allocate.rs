@@ -198,11 +198,6 @@ impl Heap {
 
     unsafe fn collect(&mut self) -> usize {
         let roots = self.roots.clone();
-        let pending =
-            *pending_exception().lock().expect("exception lock poisoned") as *mut CandleObject;
-        unsafe {
-            self.mark_object(pending);
-        }
         let (scheduled_contexts, timer_futures) = {
             let scheduler = scheduler().lock().expect("scheduler lock poisoned");
             (

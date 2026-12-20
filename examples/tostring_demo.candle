@@ -1,0 +1,14 @@
+/// 标准库（可用层）：基础类型 toString()（已进 prelude，无需 import）
+int main() {
+    print(5.toString());
+    print((-42).toString());
+    print(0.toString());
+    print(true.toString());
+    print(false.toString());
+    print('烛'.toString());
+    print(1.5.toString());
+    print(2.0.toString());
+    print("a b".split(' ').length);
+    print("ab".repeat(3));
+    return 0;
+}

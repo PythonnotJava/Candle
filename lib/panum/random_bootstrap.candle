@@ -24,38 +24,38 @@ final class Random inherit Object {
     /// [原语 1] 设置随机数种子
     @builtin
     void _set_seed(int seed) {
-        ellipsis;
+        unimplemented();
     }
 
     /// [原语 2] 生成 [0, 1) 均匀分布随机数
     @builtin
-    float _uniform_01() {
-        ellipsis;
+    double _uniform_01() {
+        unimplemented();
     }
 
     /// [原语 3] 生成标准正态分布随机数 N(0, 1)
     @builtin
-    float _standard_normal() {
-        ellipsis;
+    double _standard_normal() {
+        unimplemented();
     }
 
     /// [辅助] 获取系统时间作为种子
     @builtin
     int _system_time_seed() {
-        ellipsis;
+        unimplemented();
     }
 
     // ==================== 均匀分布（纯 Candle 实现）====================
 
     /// 生成 [low, high) 均匀分布的单个随机数
-    float uniform_single(float low, float high) {
-        float u = this._uniform_01();
+    double uniform_single(double low, double high) {
+        double u = this._uniform_01();
         return low + u * (high - low);
     }
 
     /// 生成均匀分布数组
-    Array<float> uniform(List<int> shape, float low, float high) {
-        Array<float> arr = Array<float>._allocate(shape, DType.Float);
+    Array<double> uniform(List<int> shape, double low, double high) {
+        Array<double> arr = Array<double>._allocate(shape, DType.Float);
 
         int total = 1;
         for (int i = 0; i < shape.length; i = i + 1) {
@@ -63,7 +63,7 @@ final class Random inherit Object {
         }
 
         for (int i = 0; i < total; i = i + 1) {
-            float val = this.uniform_single(low, high);
+            double val = this.uniform_single(low, high);
             arr._set_flat(i, val);
         }
 
@@ -73,14 +73,14 @@ final class Random inherit Object {
     // ==================== 正态分布（纯 Candle 实现）====================
 
     /// 生成 N(mean, std) 正态分布的单个随机数
-    float normal_single(float mean, float std) {
-        float z = this._standard_normal();
+    double normal_single(double mean, double std) {
+        double z = this._standard_normal();
         return mean + z * std;
     }
 
     /// 生成正态分布数组
-    Array<float> normal(List<int> shape, float mean, float std) {
-        Array<float> arr = Array<float>._allocate(shape, DType.Float);
+    Array<double> normal(List<int> shape, double mean, double std) {
+        Array<double> arr = Array<double>._allocate(shape, DType.Float);
 
         int total = 1;
         for (int i = 0; i < shape.length; i = i + 1) {
@@ -88,7 +88,7 @@ final class Random inherit Object {
         }
 
         for (int i = 0; i < total; i = i + 1) {
-            float val = this.normal_single(mean, std);
+            double val = this.normal_single(mean, std);
             arr._set_flat(i, val);
         }
 
@@ -96,7 +96,7 @@ final class Random inherit Object {
     }
 
     /// 标准正态分布 N(0, 1)
-    Array<float> randn(List<int> shape) {
+    Array<double> randn(List<int> shape) {
         return this.normal(shape, 0.0, 1.0);
     }
 
@@ -104,15 +104,15 @@ final class Random inherit Object {
 
     /// 生成指数分布随机数（纯 Candle 实现！）
     ///
-    /// 使用逆变换采样：X = -ln(U) / lambda
-    float exponential_single(float scale) {
-        float u = this._uniform_01();
-        return -Math.log(u) / scale;
+    /// 使用逆变换采样：X = -ln(U) / lambda_value
+    double exponential_single(double scale) {
+        double u = this._uniform_01();
+        return -mathLog(u) / scale;
     }
 
     /// 生成指数分布数组
-    Array<float> exponential(List<int> shape, float scale) {
-        Array<float> arr = Array<float>._allocate(shape, DType.Float);
+    Array<double> exponential(List<int> shape, double scale) {
+        Array<double> arr = Array<double>._allocate(shape, DType.Float);
 
         int total = 1;
         for (int i = 0; i < shape.length; i = i + 1) {
@@ -120,7 +120,7 @@ final class Random inherit Object {
         }
 
         for (int i = 0; i < total; i = i + 1) {
-            float val = this.exponential_single(scale);
+            double val = this.exponential_single(scale);
             arr._set_flat(i, val);
         }
 
@@ -132,14 +132,14 @@ final class Random inherit Object {
     /// 生成伽马分布随机数（纯 Candle 实现！）
     ///
     /// 使用 Marsaglia and Tsang 方法
-    float gamma_single(float shape, float scale) {
+    double gamma_single(double shape, double scale) {
         // 简化版：使用指数分布近似（shape=1 时精确）
         if (shape == 1.0) {
             return this.exponential_single(1.0 / scale);
         }
 
         // TODO: 实现完整的 Marsaglia-Tsang 算法
-        float sum = 0.0;
+        double sum = 0.0;
         for (int i = 0; i < shape; i = i + 1) {
             sum = sum + this.exponential_single(1.0);
         }
@@ -147,8 +147,8 @@ final class Random inherit Object {
     }
 
     /// 生成伽马分布数组
-    Array<float> gamma(List<int> shape, float shape_param, float scale) {
-        Array<float> arr = Array<float>._allocate(shape, DType.Float);
+    Array<double> gamma(List<int> shape, double shape_param, double scale) {
+        Array<double> arr = Array<double>._allocate(shape, DType.Float);
 
         int total = 1;
         for (int i = 0; i < shape.length; i = i + 1) {
@@ -156,7 +156,7 @@ final class Random inherit Object {
         }
 
         for (int i = 0; i < total; i = i + 1) {
-            float val = this.gamma_single(shape_param, scale);
+            double val = this.gamma_single(shape_param, scale);
             arr._set_flat(i, val);
         }
 
@@ -168,15 +168,15 @@ final class Random inherit Object {
     /// 生成贝塔分布随机数（纯 Candle 实现！）
     ///
     /// 使用两个独立的伽马分布
-    float beta_single(float alpha, float beta_param) {
-        float x = this.gamma_single(alpha, 1.0);
-        float y = this.gamma_single(beta_param, 1.0);
+    double beta_single(double alpha, double beta_param) {
+        double x = this.gamma_single(alpha, 1.0);
+        double y = this.gamma_single(beta_param, 1.0);
         return x / (x + y);
     }
 
     /// 生成贝塔分布数组
-    Array<float> beta(List<int> shape, float alpha, float beta_param) {
-        Array<float> arr = Array<float>._allocate(shape, DType.Float);
+    Array<double> beta(List<int> shape, double alpha, double beta_param) {
+        Array<double> arr = Array<double>._allocate(shape, DType.Float);
 
         int total = 1;
         for (int i = 0; i < shape.length; i = i + 1) {
@@ -184,7 +184,7 @@ final class Random inherit Object {
         }
 
         for (int i = 0; i < total; i = i + 1) {
-            float val = this.beta_single(alpha, beta_param);
+            double val = this.beta_single(alpha, beta_param);
             arr._set_flat(i, val);
         }
 
@@ -196,14 +196,14 @@ final class Random inherit Object {
     /// 生成泊松分布随机数（纯 Candle 实现！）
     ///
     /// 使用 Knuth 算法
-    int poisson_single(float lambda) {
-        float L = Math.exp(-lambda);
+    int poisson_single(double lambda_value) {
+        double L = mathExp(-lambda_value);
         int k = 0;
-        float p = 1.0;
+        double p = 1.0;
 
-        while (p > L) {
+        when (p > L) {
             k = k + 1;
-            float u = this._uniform_01();
+            double u = this._uniform_01();
             p = p * u;
         }
 
@@ -211,7 +211,7 @@ final class Random inherit Object {
     }
 
     /// 生成泊松分布数组
-    Array<int> poisson(List<int> shape, float lambda) {
+    Array<int> poisson(List<int> shape, double lambda_value) {
         Array<int> arr = Array<int>._allocate(shape, DType.Int);
 
         int total = 1;
@@ -220,7 +220,7 @@ final class Random inherit Object {
         }
 
         for (int i = 0; i < total; i = i + 1) {
-            int val = this.poisson_single(lambda);
+            int val = this.poisson_single(lambda_value);
             arr._set_flat(i, val);
         }
 
@@ -230,10 +230,10 @@ final class Random inherit Object {
     // ==================== 二项分布（纯 Candle！）====================
 
     /// 生成二项分布随机数（纯 Candle 实现！）
-    int binomial_single(int n, float p) {
+    int binomial_single(int n, double p) {
         int count = 0;
         for (int i = 0; i < n; i = i + 1) {
-            float u = this._uniform_01();
+            double u = this._uniform_01();
             if (u < p) {
                 count = count + 1;
             }
@@ -242,7 +242,7 @@ final class Random inherit Object {
     }
 
     /// 生成二项分布数组
-    Array<int> binomial(List<int> shape, int n, float p) {
+    Array<int> binomial(List<int> shape, int n, double p) {
         Array<int> arr = Array<int>._allocate(shape, DType.Int);
 
         int total = 1;
@@ -261,13 +261,13 @@ final class Random inherit Object {
     // ==================== 几何分布（纯 Candle！）====================
 
     /// 生成几何分布随机数（纯 Candle 实现！）
-    int geometric_single(float p) {
-        float u = this._uniform_01();
-        return Math.floor(Math.log(u) / Math.log(1.0 - p)) + 1.0;
+    int geometric_single(double p) {
+        double u = this._uniform_01();
+        return Math.floor(mathLog(u) / mathLog(1.0 - p)) + 1.0;
     }
 
     /// 生成几何分布数组
-    Array<int> geometric(List<int> shape, float p) {
+    Array<int> geometric(List<int> shape, double p) {
         Array<int> arr = Array<int>._allocate(shape, DType.Int);
 
         int total = 1;
@@ -297,7 +297,7 @@ final class Random inherit Object {
         if (replace) {
             // 有放回抽样
             for (int i = 0; i < total; i = i + 1) {
-                float u = this._uniform_01();
+                double u = this._uniform_01();
                 int idx = Math.floor(u * n);
                 arr._set_flat(i, idx);
             }
@@ -305,7 +305,7 @@ final class Random inherit Object {
             // 无放回抽样（简化版：使用 Fisher-Yates）
             // TODO: 实现完整的无放回抽样
             for (int i = 0; i < total; i = i + 1) {
-                float u = this._uniform_01();
+                double u = this._uniform_01();
                 int idx = Math.floor(u * n);
                 arr._set_flat(i, idx);
             }
@@ -315,16 +315,16 @@ final class Random inherit Object {
     }
 
     /// 打乱数组（纯 Candle 实现！）
-    void shuffle(Array<float> arr) {
+    void shuffle(Array<double> arr) {
         int n = arr.size;
 
         // Fisher-Yates 洗牌算法
         for (int i = n - 1; i > 0; i = i - 1) {
-            float u = this._uniform_01();
+            double u = this._uniform_01();
             int j = Math.floor(u * (i + 1));
 
             // 交换 arr[i] 和 arr[j]
-            float temp = arr._get_flat(i);
+            double temp = arr._get_flat(i);
             arr._set_flat(i, arr._get_flat(j));
             arr._set_flat(j, temp);
         }
@@ -334,7 +334,7 @@ final class Random inherit Object {
 
     /// 生成 [low, high) 范围内的随机整数
     int randint_single(int low, int high) {
-        float u = this._uniform_01();
+        double u = this._uniform_01();
         return low + Math.floor(u * (high - low));
     }
 

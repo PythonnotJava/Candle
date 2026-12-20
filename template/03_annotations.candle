@@ -1,249 +1,92 @@
-/// Candle 语言 @注解模板
-/// 展示所有内置注解的使用方法
+/// 语法模板 03：注解（annotation）
+///
+/// 当前实际被 Semantic 识别的注解只有 4 个：
+///   @operator      —— 标注运算符重载方法（方法名必须是 __add__ / __eq__ 这类协议名）
+///   @override      —— 标注重写父类方法（父类没有同名方法会报 S0072）
+///   @deprecated("...") —— 标记弃用（使用处产生 W0001 警告）
+///   @builtin       —— 标记内置实现（由编译器注入，用户代码不写）
+/// 注意：注解只能写在类成员（字段 / 方法 / 构造器）上，不能写在顶层函数上。
 
-// ==================== @builtin 注解 ====================
-// 用于标记由运行时实现的内置函数/方法
-// 编译器会将这些调用直接链接到 Rust runtime
+class Vec2 {
+    final int x;
+    final int y;
 
-class ArrayFloat inherit Object {
-    /// @builtin 标记静态方法由运行时实现
-    @builtin
-    static ArrayFloat _allocate(List<int> shape, int dtype);
+    Vec2(this.x, this.y);
 
-    /// @builtin 标记实例方法由运行时实现
-    @builtin
-    double _get_flat(int index);
-
-    @builtin
-    void _set_flat(int index, double value);
-
-    @builtin
-    double _raw_sum();
-}
-
-// ==================== @operator 注解 ====================
-// 用于运算符重载，定义类的运算符行为
-
-class Vector inherit Object {
-    double x;
-    double y;
-
-    Vector(double x, double y) {
-        this.x = x;
-        this.y = y;
-    }
-
-    /// 重载加法运算符 +
     @operator
-    Vector __add__(Vector other) {
-        return Vector(this.x + other.x, this.y + other.y);
-    }
+    Vec2 __add__(Vec2 other) => Vec2(this.x + other.x, this.y + other.y);
 
-    /// 重载减法运算符 -
     @operator
-    Vector __sub__(Vector other) {
-        return Vector(this.x - other.x, this.y - other.y);
-    }
+    Vec2 __sub__(Vec2 other) => Vec2(this.x - other.x, this.y - other.y);
 
-    /// 重载乘法运算符 *
     @operator
-    Vector __mul__(double scalar) {
-        return Vector(this.x * scalar, this.y * scalar);
-    }
+    Vec2 __mul__(Vec2 other) => Vec2(this.x * other.x, this.y * other.y);
 
-    /// 重载除法运算符 /
     @operator
-    Vector __div__(double scalar) {
-        return Vector(this.x / scalar, this.y / scalar);
-    }
+    Vec2 __div__(Vec2 other) => Vec2(this.x / other.x, this.y / other.y);
 
-    /// 重载等于运算符 ==
     @operator
-    bool __eq__(Vector other) {
-        return this.x == other.x && this.y == other.y;
-    }
+    Vec2 __mod__(Vec2 other) => Vec2(this.x % other.x, this.y % other.y);
 
-    /// 重载不等于运算符 !=
     @operator
-    bool __ne__(Vector other) {
-        return this.x != other.x || this.y != other.y;
-    }
+    Vec2 __pow__(Vec2 other) => Vec2(this.x ** other.x, this.y ** other.y);
 
-    /// 重载索引访问运算符 []
     @operator
-    double __get__(int index) {
-        if (index == 0) {
-            return this.x;
-        }
-        return this.y;
-    }
+    Vec2 __floordiv__(Vec2 other) => Vec2(this.x ~/ other.x, this.y ~/ other.y);
 
-    /// 重载索引赋值运算符 []=
     @operator
-    void __set__(int index, double value) {
-        if (index == 0) {
-            this.x = value;
-        } else {
-            this.y = value;
-        }
-    }
-}
+    bool __eq__(Vec2 other) => other.x == this.x && other.y == this.y;
 
-// ==================== @deprecated 注解 ====================
-// 标记已废弃的函数/类，编译器会发出警告
+    @operator
+    bool __ne__(Vec2 other) => !(other == this);
 
-/// @deprecated 标记废弃的函数
-@deprecated
-void oldFunction() {
-    print("这个函数已废弃，请使用 newFunction\n");
-}
+    @operator
+    bool __lt__(Vec2 other) => this.x < other.x;
 
-/// 替代函数
-void newFunction() {
-    print("这是新函数\n");
-}
+    @operator
+    bool __le__(Vec2 other) => this.x <= other.x;
 
-/// @deprecated 标记废弃的类
-@deprecated
-class OldClass {
-    void doSomething() {
-        print("旧类实现\n");
-    }
-}
+    @operator
+    bool __gt__(Vec2 other) => this.x > other.x;
 
-// ==================== @override 注解 ====================
-// 标记重写父类方法（可选，但推荐用于代码清晰）
+    @operator
+    bool __ge__(Vec2 other) => this.x >= other.x;
 
-class Animal inherit Object {
-    void speak() {
-        print("Animal speaks\n");
-    }
-}
+    @deprecated("use describe")
+    String oldDescribe() => "Vec2";
 
-class Dog inherit Animal {
-    /// @override 明确标记这是重写方法
+    String describe() => "Vec2";
+
     @override
-    void speak() {
-        print("Woof!\n");
-    }
+    String toString() => "Vec2";
 }
 
-// ==================== @async 注解 ====================
-// 标记异步函数（如果 Candle 支持异步编程）
+class Point3D {
+    final int x;
+    Point3D(this.x);
 
-// @async
-// Future<String> fetchData(String url) {
-//     // 异步操作
-//     return Future.delayed("data");
-// }
-
-// ==================== @parallel 注解 ====================
-// 标记可并行执行的代码（如果 Candle 支持并行编程）
-
-// @parallel
-// void parallelTask() {
-//     // 并行执行的代码
-// }
-
-// ==================== @inline 注解 ====================
-// 建议编译器内联函数（优化提示）
-
-// @inline
-// int fastAdd(int a, int b) {
-//     return a + b;
-// }
-
-// ==================== @pure 注解 ====================
-// 标记纯函数（无副作用，相同输入总是产生相同输出）
-
-// @pure
-// int multiply(int a, int b) {
-//     return a * b;
-// }
-
-// ==================== @test 注解 ====================
-// 标记测试函数（测试框架使用）
-
-// @test
-// void testAddition() {
-//     assert(add(2, 3) == 5);
-// }
-
-// ==================== 综合示例 ====================
+    @override
+    String toString() => "Point3D";
+}
 
 int main() {
-    print("=== Candle 注解演示 ===\n");
+    Vec2 a = Vec2(6, 4);
+    Vec2 b = Vec2(2, 3);
 
-    // 测试 @builtin
-    List<int> shape = List<int>();
-    shape.add(3);
-    ArrayFloat arr = ArrayFloat._allocate(shape, 2);
-    arr._set_flat(0, 1.0);
-    arr._set_flat(1, 2.0);
-    arr._set_flat(2, 3.0);
-    print("Array sum: ");
-    print(arr._raw_sum());
-    print("\n");
+    print((a + b).x);
+    print((a - b).y);
+    print((a * b).x);
+    print((a / b).x);
+    print((a % b).y);
+    print((a ** b).x);
+    print((a ~/ b).x);
 
-    // 测试 @operator
-    Vector v1 = Vector(1.0, 2.0);
-    Vector v2 = Vector(3.0, 4.0);
-    Vector v3 = v1 + v2;  // 调用 __add__
-    print("Vector addition: (");
-    print(v3.x);
-    print(", ");
-    print(v3.y);
-    print(")\n");
-
-    // 测试索引运算符重载
-    print("v1[0] = ");
-    print(v1[0]);
-    print("\n");
-
-    v1[1] = 5.0;  // 调用 __set__
-    print("v1[1] = ");
-    print(v1[1]);
-    print("\n");
-
-    // 测试 @deprecated（会产生编译警告）
-    // oldFunction();  // 取消注释会看到警告
-
-    // 测试 @override
-    Dog dog = Dog();
-    dog.speak();
-
-    print("\n=== 注解演示完成 ===\n");
+    print(a == Vec2(6, 4));
+    print(a != b);
+    print(b < a);
+    print(a >= b);
+    print(a.describe());
+    print(a.oldDescribe());   // 触发 W0001
 
     return 0;
 }
-
-// ==================== 注解总结 ====================
-
-/*
-Candle 语言主要注解：
-
-1. @builtin - 标记运行时实现的函数
-   - 用于核心库和性能关键代码
-   - 编译器直接链接到 Rust runtime
-
-2. @operator - 运算符重载
-   - __add__, __sub__, __mul__, __div__ (算术)
-   - __eq__, __ne__, __lt__, __gt__ (比较)
-   - __get__, __set__ (索引)
-   - __call__ (可调用对象)
-
-3. @deprecated - 标记废弃代码
-   - 编译器发出警告
-   - 用于平滑过渡 API 变更
-
-4. @override - 标记重写方法
-   - 提高代码可读性
-   - 帮助捕获签名错误
-
-其他可能支持的注解：
-- @async - 异步函数
-- @parallel - 并行执行
-- @inline - 内联优化
-- @pure - 纯函数
-- @test - 测试函数
-*/

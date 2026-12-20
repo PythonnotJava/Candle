@@ -9,14 +9,21 @@ from pathlib import Path
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
+# Each crate was split into `src/parts/*.rs` (and `src/lower/*.rs`) long ago;
+# scanning only `lib.rs` produced 34 false negatives. Glob every `.rs` file.
 LAYERS = {
-    "semantic": ROOT / "crates/candle-semantic/src/lib.rs",
-    "interpreter": ROOT / "crates/candle-interpreter/src/lib.rs",
-    "cir": ROOT / "crates/candle-cir/src/lib.rs",
-    "llvm": ROOT / "crates/candle-codegen-llvm/src/lib.rs",
-    "runtime": ROOT / "crates/candle-runtime/src/lib.rs",
+    "semantic": ROOT / "crates/candle-semantic/src",
+    "interpreter": ROOT / "crates/candle-interpreter/src",
+    "cir": ROOT / "crates/candle-cir/src",
+    "llvm": ROOT / "crates/candle-codegen-llvm/src",
+    "runtime": ROOT / "crates/candle-runtime/src",
 }
-SOURCES = {name: path.read_text(encoding="utf-8") for name, path in LAYERS.items()}
+SOURCES = {
+    name: "\n".join(
+        path.read_text(encoding="utf-8") for path in sorted(directory.rglob("*.rs"))
+    )
+    for name, directory in LAYERS.items()
+}
 
 # api: declaration file, declaration marker, required implementation markers by layer
 APIS = {

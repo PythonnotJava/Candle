@@ -259,7 +259,7 @@ fn rewrite_statement(
             }
         }
         Statement::Signal(value) => rewrite_block(&mut value.body, aliases)?,
-        Statement::Break(_) | Statement::Continue(_) | Statement::Ellipsis(_) => {}
+        Statement::Break(_) | Statement::Continue(_) => {}
     }
     Ok(())
 }

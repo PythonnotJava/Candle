@@ -412,7 +412,6 @@ impl Dumper<'_> {
                 self.node(depth, 49, statement.span, "")?;
                 self.expression(&statement.value, depth + 1)
             }
-            Statement::Ellipsis(span) => self.node(depth, 59, *span, ""),
             Statement::Try(statement) => {
                 self.node(depth, 47, statement.span, "")?;
                 self.block(&statement.body, depth + 1)?;
@@ -676,6 +675,8 @@ fn binary_text(operator: BinaryOperator) -> &'static str {
         BinaryOperator::ShiftLeft => "<<",
         BinaryOperator::ShiftRight => ">>",
         BinaryOperator::UnsignedShiftRight => ">>>",
+        BinaryOperator::Power => "**",
+        BinaryOperator::FloorDivide => "~/",
     }
 }
 

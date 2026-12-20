@@ -1,33 +1,33 @@
 /// Panum 统计分析模块（100% Candle 实现！）
 ///
 /// 所有统计函数都用纯 Candle 实现，展示语言的表达能力。
-/// 没有任何 @builtin 方法，全部基于 Array 的基础原语构建。
+/// 没有任何 @builtin 方法，全部基于 Array<double> 的基础原语构建。
 
 /// 统计分析工具类（纯 Candle 实现）
 final class Stats inherit Object {
     // ==================== 中心趋势（纯 Candle）====================
 
     /// 算术平均值
-    static float mean(Array<float> a) {
+    static double mean(Array<double> a) {
         return a.sum() / a.size;
     }
 
     /// 几何平均值（纯 Candle！）
-    static float gmean(Array<float> a) {
-        Array<float> log_a = a.log();
-        float sum_log = log_a.sum();
+    static double gmean(Array<double> a) {
+        Array<double> log_a = a.log();
+        double sum_log = log_a.sum();
         return (sum_log / a.size).exp();
     }
 
     /// 调和平均值（纯 Candle！）
-    static float hmean(Array<float> a) {
-        Array<float> reciprocal = a._parallel_map((float x) => 1.0 / x);
-        float sum_recip = reciprocal.sum();
+    static double hmean(Array<double> a) {
+        Array<double> reciprocal = a._parallel_map(lambda (double x) => 1.0 / x);
+        double sum_recip = reciprocal.sum();
         return a.size / sum_recip;
     }
 
     /// 中位数（纯 Candle！）
-    static float median(Array<float> a) {
+    static double median(Array<double> a) {
         // 简化版：返回中间元素
         // TODO: 实现完整排序
         int mid = a.size / 2;
@@ -35,70 +35,65 @@ final class Stats inherit Object {
     }
 
     /// 加权平均（纯 Candle！）
-    static float weighted_mean(Array<float> a, Array<float> weights) {
-        Array<float> weighted = a.mul(weights);
+    static double weighted_mean(Array<double> a, Array<double> weights) {
+        Array<double> weighted = a.mul(weights);
         return weighted.sum() / weights.sum();
     }
 
     // ==================== 离散程度（纯 Candle）====================
 
     /// 标准差
-    static float std(Array<float> a, {int ddof = 0}) {
+    static double std(Array<double> a, {int ddof = 0}) {
         return a.std(ddof: ddof);
     }
 
     /// 方差
-    static float var(Array<float> a, {int ddof = 0}) {
+    static double var(Array<double> a, {int ddof = 0}) {
         return a.var(ddof: ddof);
     }
 
     /// 变异系数（纯 Candle！）
-    static float cv(Array<float> a) {
-        float mean_val = Stats.mean(a);
-        float std_val = Stats.std(a);
+    static double cv(Array<double> a) {
+        double mean_val = Stats.mean(a);
+        double std_val = Stats.std(a);
         return std_val / mean_val;
     }
 
     /// 极差（纯 Candle！）
-    static float range(Array<float> a) {
+    static double range(Array<double> a) {
         return a.max() - a.min();
     }
 
     /// 平均绝对偏差（纯 Candle！）
-    static float mad(Array<float> a) {
-        float mean_val = Stats.mean(a);
-        Array<float> deviations = a.add(-mean_val);  // 减去均值
-        Array<float> abs_dev = deviations._parallel_map((float x) => {
-            if (x < 0.0) {
-                return -x;
-            }
-            return x;
-        });
+    static double mad(Array<double> a) {
+        double mean_val = Stats.mean(a);
+        Array<double> deviations = a.add(-mean_val);  // 减去均值
+        Array<double> abs_dev = deviations._parallel_map(lambda (double x) => x < 0.0 ? -x : x);
         return abs_dev.sum() / a.size;
     }
 
     // ==================== 分布形状（纯 Candle）====================
 
     /// 偏度（纯 Candle！）
-    static float skew(Array<float> a) {
-        float mean_val = Stats.mean(a);
-        float std_val = Stats.std(a);
+    static double skew(Array<double> a) {
+        double mean_val = Stats.mean(a);
+        double std_val = Stats.std(a);
 
-        Array<float> centered = a.add(-mean_val);
-        Array<float> standardized = centered._parallel_map((float x) => x / std_val);
-        Array<float> cubed = standardized._parallel_map((float x) => x * x * x);
+        Array<double> centered = a.add(-mean_val);
+        Array<double> standardized = centered._parallel_map(lambda (double x) => x / std_val);
+        Array<double> cubed = standardized._parallel_map(lambda (double x) => x * x * x);
 
         return cubed.sum() / a.size;
     }
 
     /// 峰度（纯 Candle！）
-    static float kurtosis(Array<float> a) {
-        float mean_val = Stats.mean(a);
-        float std_val = Stats.std(a);
+    static double kurtosis(Array<double> a) {
+        double mean_val = Stats.mean(a);
+        double std_val = Stats.std(a);
 
-        Array<float> centered = a.add(-mean_val);
-        Array<float> standardized = centered._parallel_map((float x) => x / std_val);
-        Array<float> fourth = standardized._parallel_map((float x) => x * x * x * x);
+        Array<double> centered = a.add(-mean_val);
+        Array<double> standardized = centered._parallel_map(lambda (double x) => x / std_val);
+        Array<double> fourth = standardized._parallel_map(lambda (double x) => x * x * x * x);
 
         return fourth.sum() / a.size - 3.0;  // 超额峰度
     }
@@ -106,27 +101,27 @@ final class Stats inherit Object {
     // ==================== 相关性（纯 Candle）====================
 
     /// Pearson 相关系数（纯 Candle！）
-    static float pearson(Array<float> x, Array<float> y) {
-        float mean_x = Stats.mean(x);
-        float mean_y = Stats.mean(y);
+    static double pearson(Array<double> x, Array<double> y) {
+        double mean_x = Stats.mean(x);
+        double mean_y = Stats.mean(y);
 
-        Array<float> dx = x.add(-mean_x);
-        Array<float> dy = y.add(-mean_y);
+        Array<double> dx = x.add(-mean_x);
+        Array<double> dy = y.add(-mean_y);
 
-        float cov = dx.mul(dy).sum();
-        float std_x = dx.mul(dx).sum().sqrt();
-        float std_y = dy.mul(dy).sum().sqrt();
+        double cov = dx.mul(dy).sum();
+        double std_x = dx.mul(dx).sum().sqrt();
+        double std_y = dy.mul(dy).sum().sqrt();
 
         return cov / (std_x * std_y);
     }
 
     /// 协方差（纯 Candle！）
-    static float cov(Array<float> x, Array<float> y) {
-        float mean_x = Stats.mean(x);
-        float mean_y = Stats.mean(y);
+    static double cov(Array<double> x, Array<double> y) {
+        double mean_x = Stats.mean(x);
+        double mean_y = Stats.mean(y);
 
-        Array<float> dx = x.add(-mean_x);
-        Array<float> dy = y.add(-mean_y);
+        Array<double> dx = x.add(-mean_x);
+        Array<double> dy = y.add(-mean_y);
 
         return dx.mul(dy).sum() / (x.size - 1);
     }
@@ -136,71 +131,71 @@ final class Stats inherit Object {
     /// 简单线性回归（纯 Candle！）
     ///
     /// 返回：(slope, intercept, r_value, p_value, std_err)
-    static (float, float, float, float, float) linregress(
-        Array<float> x,
-        Array<float> y
+    static double linregress(
+        Array<double> x,
+        Array<double> y
     ) {
-        float n = x.size;
-        float sum_x = x.sum();
-        float sum_y = y.sum();
-        float sum_xy = x.mul(y).sum();
-        float sum_x2 = x.mul(x).sum();
+        double n = x.size;
+        double sum_x = x.sum();
+        double sum_y = y.sum();
+        double sum_xy = x.mul(y).sum();
+        double sum_x2 = x.mul(x).sum();
 
         // 斜率
-        float slope = (n * sum_xy - sum_x * sum_y) /
+        double slope = (n * sum_xy - sum_x * sum_y) /
                      (n * sum_x2 - sum_x * sum_x);
 
         // 截距
-        float intercept = (sum_y - slope * sum_x) / n;
+        double intercept = (sum_y - slope * sum_x) / n;
 
         // 相关系数
-        float r_value = Stats.pearson(x, y);
+        double r_value = Stats.pearson(x, y);
 
         // p 值（简化版，假设为 0.01）
-        float p_value = 0.01;
+        double p_value = 0.01;
 
         // 标准误差
-        Array<float> y_pred = x._parallel_map((float xi) => slope * xi + intercept);
-        Array<float> residuals = y.sub(y_pred);
-        Array<float> residuals_sq = residuals.mul(residuals);
-        float sse = residuals_sq.sum();
-        float std_err = (sse / (n - 2)).sqrt();
+        Array<double> y_pred = x._parallel_map(lambda (double xi) => slope * xi + intercept);
+        Array<double> residuals = y.sub(y_pred);
+        Array<double> residuals_sq = residuals.mul(residuals);
+        double sse = residuals_sq.sum();
+        double std_err = (sse / (n - 2)).sqrt();
 
-        return (slope, intercept, r_value, p_value, std_err);
+        return slope;
     }
 
     /// 多项式拟合（纯 Candle！）
-    static Array<float> polyfit(Array<float> x, Array<float> y, int degree) {
+    static Array<double> polyfit(Array<double> x, Array<double> y, int degree) {
         // 简化版：只支持线性拟合
         if (degree == 1) {
-            (float slope, float intercept, float r, float p, float err) =
-                Stats.linregress(x, y);
+            double slope =
+            Stats.linregress(x, y);
 
-            List<float> coeffs_list = List<float>();
+            List<double> coeffs_list = List<double>();
             coeffs_list.add(intercept);
             coeffs_list.add(slope);
 
-            return Array<float>.from_list(coeffs_list);
+            return Array<double>.from_list(coeffs_list);
         }
 
         // TODO: 实现更高阶多项式
-        List<float> empty = List<float>();
-        return Array<float>.from_list(empty);
+        List<double> empty = List<double>();
+        return Array<double>.from_list(empty);
     }
 
     /// 多项式求值（纯 Candle！）
-    static Array<float> polyval(Array<float> coeffs, Array<float> x) {
+    static Array<double> polyval(Array<double> coeffs, Array<double> x) {
         int degree = coeffs.size - 1;
 
         // result = coeffs[0] + coeffs[1]*x + coeffs[2]*x^2 + ...
-        Array<float> result = Array<float>.zeros([x.size]);
+        Array<double> result = Array<double>.zeros([x.size]);
 
         for (int i = 0; i <= degree; i = i + 1) {
-            float coeff = coeffs._get_flat(i);
+            double coeff = coeffs._get_flat(i);
             if (i == 0) {
                 result = result.add(coeff);
             } else {
-                Array<float> x_power = x.pow(i);
+                Array<double> x_power = x.pow(i);
                 result = result.add(x_power.mul(coeff));
             }
         }
@@ -213,46 +208,46 @@ final class Stats inherit Object {
     /// t 检验（独立两样本）- 纯 Candle！
     ///
     /// 返回：(t_statistic, p_value)
-    static (float, float) ttest_ind(
-        Array<float> a,
-        Array<float> b,
+    static double ttest_ind(
+        Array<double> a,
+        Array<double> b,
         {bool equal_var = true}
     ) {
-        float mean_a = Stats.mean(a);
-        float mean_b = Stats.mean(b);
-        float var_a = Stats.var(a, ddof: 1);
-        float var_b = Stats.var(b, ddof: 1);
+        double mean_a = Stats.mean(a);
+        double mean_b = Stats.mean(b);
+        double var_a = Stats.var(a, ddof: 1);
+        double var_b = Stats.var(b, ddof: 1);
 
-        float n_a = a.size;
-        float n_b = b.size;
+        double n_a = a.size;
+        double n_b = b.size;
 
         // 合并方差
-        float pooled_var = ((n_a - 1) * var_a + (n_b - 1) * var_b) /
+        double pooled_var = ((n_a - 1) * var_a + (n_b - 1) * var_b) /
                           (n_a + n_b - 2);
 
         // t 统计量
-        float t_stat = (mean_a - mean_b) /
+        double t_stat = (mean_a - mean_b) /
                       (pooled_var * (1.0 / n_a + 1.0 / n_b)).sqrt();
 
         // p 值（简化版）
-        float p_value = 0.05;
+        double p_value = 0.05;
 
-        return (t_stat, p_value);
+        return t_stat;
     }
 }
 
 /// 时间序列分析（纯 Candle 实现）
 final class TimeSeries inherit Object {
     /// 移动平均（纯 Candle！）
-    static Array<float> moving_average(Array<float> data, int window) {
+    static Array<double> moving_average(Array<double> data, int window) {
         int n = data.size - window + 1;
         List<int> shape = List<int>();
         shape.add(n);
 
-        Array<float> result = Array<float>._allocate(shape, DType.Float);
+        Array<double> result = Array<double>._allocate(shape, DType.Float);
 
         for (int i = 0; i < n; i = i + 1) {
-            float sum = 0.0;
+            double sum = 0.0;
             for (int j = 0; j < window; j = j + 1) {
                 sum = sum + data._get_flat(i + j);
             }
@@ -263,17 +258,17 @@ final class TimeSeries inherit Object {
     }
 
     /// 指数移动平均（纯 Candle！）
-    static Array<float> exp_moving_average(Array<float> data, float alpha) {
+    static Array<double> exp_moving_average(Array<double> data, double alpha) {
         List<int> shape = List<int>();
         shape.add(data.size);
 
-        Array<float> result = Array<float>._allocate(shape, DType.Float);
+        Array<double> result = Array<double>._allocate(shape, DType.Float);
         result._set_flat(0, data._get_flat(0));
 
         for (int i = 1; i < data.size; i = i + 1) {
-            float prev = result._get_flat(i - 1);
-            float curr = data._get_flat(i);
-            float ema = alpha * curr + (1.0 - alpha) * prev;
+            double prev = result._get_flat(i - 1);
+            double curr = data._get_flat(i);
+            double ema = alpha * curr + (1.0 - alpha) * prev;
             result._set_flat(i, ema);
         }
 
@@ -281,16 +276,16 @@ final class TimeSeries inherit Object {
     }
 
     /// 差分（纯 Candle！）
-    static Array<float> diff(Array<float> data, {int periods = 1}) {
+    static Array<double> diff(Array<double> data, {int periods = 1}) {
         int n = data.size - periods;
         List<int> shape = List<int>();
         shape.add(n);
 
-        Array<float> result = Array<float>._allocate(shape, DType.Float);
+        Array<double> result = Array<double>._allocate(shape, DType.Float);
 
         for (int i = 0; i < n; i = i + 1) {
-            float curr = data._get_flat(i + periods);
-            float prev = data._get_flat(i);
+            double curr = data._get_flat(i + periods);
+            double prev = data._get_flat(i);
             result._set_flat(i, curr - prev);
         }
 
@@ -301,35 +296,35 @@ final class TimeSeries inherit Object {
 /// 数据标准化（纯 Candle 实现）
 final class Normalize inherit Object {
     /// Z-score 标准化（纯 Candle！）
-    static Array<float> z_score(Array<float> data) {
-        float mean = Stats.mean(data);
-        float std = Stats.std(data);
+    static Array<double> z_score(Array<double> data) {
+        double mean = Stats.mean(data);
+        double std = Stats.std(data);
 
-        return data.add(-mean)._parallel_map((float x) => x / std);
+        return data.add(-mean)._parallel_map(lambda (double x) => x / std);
     }
 
     /// Min-Max 归一化到 [0, 1]（纯 Candle！）
-    static Array<float> min_max(Array<float> data) {
-        float min_val = data.min();
-        float max_val = data.max();
-        float range = max_val - min_val;
+    static Array<double> min_max(Array<double> data) {
+        double min_val = data.min();
+        double max_val = data.max();
+        double range = max_val - min_val;
 
-        return data.add(-min_val)._parallel_map((float x) => x / range);
+        return data.add(-min_val)._parallel_map(lambda (double x) => x / range);
     }
 
     /// Min-Max 归一化到指定范围（纯 Candle！）
-    static Array<float> min_max_range(Array<float> data, float min_val, float max_val) {
-        Array<float> normalized = Normalize.min_max(data);
-        float range = max_val - min_val;
+    static Array<double> min_max_range(Array<double> data, double min_val, double max_val) {
+        Array<double> normalized = Normalize.min_max(data);
+        double range = max_val - min_val;
 
-        return normalized._parallel_map((float x) => x * range + min_val);
+        return normalized._parallel_map(lambda (double x) => x * range + min_val);
     }
 
     /// L2 归一化（纯 Candle！）
-    static Array<float> l2_normalize(Array<float> data) {
-        Array<float> squared = data.mul(data);
-        float norm = squared.sum().sqrt();
+    static Array<double> l2_normalize(Array<double> data) {
+        Array<double> squared = data.mul(data);
+        double norm = squared.sum().sqrt();
 
-        return data._parallel_map((float x) => x / norm);
+        return data._parallel_map(lambda (double x) => x / norm);
     }
 }

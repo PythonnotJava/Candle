@@ -341,9 +341,9 @@ impl Checker {fn check_expression(&mut self, expression: &Expression) -> Type {
                                     &index_type,
                                 );
                             }
-                            prelude_mangled_type(name.trim_start_matches("List__"))
+                            prelude_mangled_type(name.strip_prefix("List__").unwrap_or(name.as_str()))
                         } else if name.starts_with("Map__") {
-                            let suffix = name.trim_start_matches("Map__");
+                            let suffix = name.strip_prefix("Map__").unwrap_or(name.as_str());
                             let mut parts = suffix.splitn(2, "__");
                             let key = prelude_mangled_type(parts.next().unwrap_or("Object"));
                             let value = prelude_mangled_type(parts.next().unwrap_or("Object"));
@@ -446,10 +446,10 @@ impl Checker {fn check_expression(&mut self, expression: &Expression) -> Type {
                                 &index_type,
                             );
                         }
-                        prelude_mangled_type(name.trim_start_matches("List__"))
+                        prelude_mangled_type(name.strip_prefix("List__").unwrap_or(name.as_str()))
                     }
                     Type::Class(name, _) if name.starts_with("Map__") => {
-                        let suffix = name.trim_start_matches("Map__");
+                        let suffix = name.strip_prefix("Map__").unwrap_or(name.as_str());
                         let mut parts = suffix.splitn(2, "__");
                         let key = prelude_mangled_type(parts.next().unwrap_or("Object"));
                         let value = prelude_mangled_type(parts.next().unwrap_or("Object"));
@@ -755,7 +755,7 @@ impl Checker {fn check_expression(&mut self, expression: &Expression) -> Type {
         }
         use BinaryOperator::*;
         match operator {
-            Add | Subtract | Multiply | Divide | Remainder => {
+            Add | Subtract | Multiply | Divide | Remainder | Power | FloorDivide => {
                 if operator == Add && left_ty == Type::String && right_ty == Type::String {
                     return Type::String;
                 }

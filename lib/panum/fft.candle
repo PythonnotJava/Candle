@@ -10,116 +10,102 @@ final class FFT inherit Object {
     ///
     /// # 示例
     /// ```candle
-    /// Array<float> signal = Array<float>.sin_wave(1000, 10.0);
-    /// Array<complex> spectrum = FFT.fft(signal);
+    /// Array<double> samples = Array<double>.sin_wave(1000, 10.0);
+    /// Array<double> spectrum = FFT.fft(samples);
     /// ```
-    @parallel
-    static Array<complex> fft(Array<float> x) {
-        ellipsis;
+        static Array<double> fft(Array<double> x) {
+        unimplemented();
     }
 
     /// 一维逆 FFT
-    @parallel
-    static Array<float> ifft(Array<complex> X) {
-        ellipsis;
+        static Array<double> ifft(Array<double> X) {
+        unimplemented();
     }
 
     /// 实数序列 FFT（输出对称谱）
-    @parallel
-    static Array<complex> rfft(Array<float> x) {
-        ellipsis;
+        static Array<double> rfft(Array<double> x) {
+        unimplemented();
     }
 
     /// 实数序列逆 FFT
-    @parallel
-    static Array<float> irfft(Array<complex> X) {
-        ellipsis;
+        static Array<double> irfft(Array<double> X) {
+        unimplemented();
     }
 
     /// FFT 频率
-    static Array<float> fftfreq(int n, float d) {
-        ellipsis;
+    static Array<double> fftfreq(int n, double d) {
+        unimplemented();
     }
 
     /// 实数 FFT 频率
-    static Array<float> rfftfreq(int n, float d) {
-        ellipsis;
+    static Array<double> rfftfreq(int n, double d) {
+        unimplemented();
     }
 
     /// FFT 移位（零频率移到中心）
-    static Array<complex> fftshift(Array<complex> x) {
-        ellipsis;
+    static Array<double> fftshift(Array<double> x) {
+        unimplemented();
     }
 
     /// FFT 逆移位
-    static Array<complex> ifftshift(Array<complex> x) {
-        ellipsis;
+    static Array<double> ifftshift(Array<double> x) {
+        unimplemented();
     }
 
     // ==================== 二维 FFT ====================
 
     /// 二维 FFT
-    @parallel
-    static Array<complex> fft2(Array<float> x) {
-        ellipsis;
+        static Array<double> fft2(Array<double> x) {
+        unimplemented();
     }
 
     /// 二维逆 FFT
-    @parallel
-    static Array<float> ifft2(Array<complex> X) {
-        ellipsis;
+        static Array<double> ifft2(Array<double> X) {
+        unimplemented();
     }
 
     /// 二维实数 FFT
-    @parallel
-    static Array<complex> rfft2(Array<float> x) {
-        ellipsis;
+        static Array<double> rfft2(Array<double> x) {
+        unimplemented();
     }
 
     /// 二维实数逆 FFT
-    @parallel
-    static Array<float> irfft2(Array<complex> X) {
-        ellipsis;
+        static Array<double> irfft2(Array<double> X) {
+        unimplemented();
     }
 
     // ==================== 多维 FFT ====================
 
     /// N 维 FFT
-    @parallel
-    static Array<complex> fftn(Array<float> x, {List<int> axes = null}) {
-        ellipsis;
+        static Array<double> fftn(Array<double> x, {List<int> axes = null}) {
+        unimplemented();
     }
 
     /// N 维逆 FFT
-    @parallel
-    static Array<float> ifftn(Array<complex> X, {List<int> axes = null}) {
-        ellipsis;
+        static Array<double> ifftn(Array<double> X, {List<int> axes = null}) {
+        unimplemented();
     }
 
     // ==================== 离散余弦变换 DCT ====================
 
     /// 离散余弦变换 Type II（常用）
-    @parallel
-    static Array<float> dct(Array<float> x, {int type = 2}) {
-        ellipsis;
+        static Array<double> dct(Array<double> x, {int type = 2}) {
+        unimplemented();
     }
 
     /// 逆 DCT
-    @parallel
-    static Array<float> idct(Array<float> X, {int type = 2}) {
-        ellipsis;
+        static Array<double> idct(Array<double> X, {int type = 2}) {
+        unimplemented();
     }
 
     /// 离散正弦变换
-    @parallel
-    static Array<float> dst(Array<float> x, {int type = 2}) {
-        ellipsis;
+        static Array<double> dst(Array<double> x, {int type = 2}) {
+        unimplemented();
     }
 
     /// 逆 DST
-    @parallel
-    static Array<float> idst(Array<float> X, {int type = 2}) {
-        ellipsis;
+        static Array<double> idst(Array<double> X, {int type = 2}) {
+        unimplemented();
     }
 }
 
@@ -132,43 +118,39 @@ final class Convolve inherit Object {
     ///   - "full": 完整卷积
     ///   - "same": 与输入同长度
     ///   - "valid": 只输出完全重叠部分
-    @parallel
-    static Array<float> convolve(
-        Array<float> a,
-        Array<float> v,
+        static Array<double> convolve(
+        Array<double> a,
+        Array<double> v,
         {String mode = "full"}
     ) {
-        ellipsis;
+        unimplemented();
     }
 
     /// 二维卷积
-    @parallel
-    static Array<float> convolve2d(
-        Array<float> a,
-        Array<float> kernel,
+        static Array<double> convolve2d(
+        Array<double> a,
+        Array<double> kernel,
         {String mode = "same"}
     ) {
-        ellipsis;
+        unimplemented();
     }
 
     /// 一维互相关
-    @parallel
-    static Array<float> correlate(
-        Array<float> a,
-        Array<float> v,
+        static Array<double> correlate(
+        Array<double> a,
+        Array<double> v,
         {String mode = "full"}
     ) {
-        ellipsis;
+        unimplemented();
     }
 
     /// 二维互相关
-    @parallel
-    static Array<float> correlate2d(
-        Array<float> a,
-        Array<float> kernel,
+        static Array<double> correlate2d(
+        Array<double> a,
+        Array<double> kernel,
         {String mode = "same"}
     ) {
-        ellipsis;
+        unimplemented();
     }
 }
 
@@ -177,223 +159,213 @@ final class Filter inherit Object {
     // ==================== 窗函数 ====================
 
     /// Hamming 窗
-    static Array<float> hamming(int M) {
-        ellipsis;
+    static Array<double> hamming(int M) {
+        unimplemented();
     }
 
     /// Hanning 窗
-    static Array<float> hanning(int M) {
-        ellipsis;
+    static Array<double> hanning(int M) {
+        unimplemented();
     }
 
     /// Blackman 窗
-    static Array<float> blackman(int M) {
-        ellipsis;
+    static Array<double> blackman(int M) {
+        unimplemented();
     }
 
     /// Kaiser 窗
-    static Array<float> kaiser(int M, float beta) {
-        ellipsis;
+    static Array<double> kaiser(int M, double beta) {
+        unimplemented();
     }
 
     /// 矩形窗
-    static Array<float> rectangular(int M) {
-        ellipsis;
+    static Array<double> rectangular(int M) {
+        unimplemented();
     }
 
     /// Bartlett 窗
-    static Array<float> bartlett(int M) {
-        ellipsis;
+    static Array<double> bartlett(int M) {
+        unimplemented();
     }
 
     // ==================== FIR 滤波器 ====================
 
     /// 低通 FIR 滤波器
-    static Array<float> firwin_lowpass(
+    static Array<double> firwin_lowpass(
         int numtaps,
-        float cutoff,
-        float fs
+        double cutoff,
+        double fs
     ) {
-        ellipsis;
+        unimplemented();
     }
 
     /// 高通 FIR 滤波器
-    static Array<float> firwin_highpass(
+    static Array<double> firwin_highpass(
         int numtaps,
-        float cutoff,
-        float fs
+        double cutoff,
+        double fs
     ) {
-        ellipsis;
+        unimplemented();
     }
 
     /// 带通 FIR 滤波器
-    static Array<float> firwin_bandpass(
+    static Array<double> firwin_bandpass(
         int numtaps,
-        float low,
-        float high,
-        float fs
+        double low,
+        double high,
+        double fs
     ) {
-        ellipsis;
+        unimplemented();
     }
 
     /// 应用 FIR 滤波器
-    @parallel
-    static Array<float> apply_fir(Array<float> signal, Array<float> coeffs) {
-        ellipsis;
+        static Array<double> apply_fir(Array<double> samples, Array<double> coeffs) {
+        unimplemented();
     }
 
     // ==================== IIR 滤波器 ====================
 
     /// Butterworth 低通滤波器
-    static (Array<float>, Array<float>) butter_lowpass(
+    static Array<double> butter_lowpass(
         int order,
-        float cutoff,
-        float fs
+        double cutoff,
+        double fs
     ) {
-        ellipsis;
+        unimplemented();
     }
 
     /// Butterworth 高通滤波器
-    static (Array<float>, Array<float>) butter_highpass(
+    static Array<double> butter_highpass(
         int order,
-        float cutoff,
-        float fs
+        double cutoff,
+        double fs
     ) {
-        ellipsis;
+        unimplemented();
     }
 
     /// 应用 IIR 滤波器
-    @parallel
-    static Array<float> apply_iir(
-        Array<float> signal,
-        Array<float> b,
-        Array<float> a
+        static Array<double> apply_iir(
+        Array<double> samples,
+        Array<double> b,
+        Array<double> a
     ) {
-        ellipsis;
+        unimplemented();
     }
 
     // ==================== 中值滤波 ====================
 
     /// 中值滤波（去噪）
-    @parallel
-    static Array<float> median_filter(Array<float> signal, int kernel_size) {
-        ellipsis;
+        static Array<double> median_filter(Array<double> samples, int kernel_size) {
+        unimplemented();
     }
 
     /// 二维中值滤波
-    @parallel
-    static Array<float> median_filter_2d(Array<float> image, int kernel_size) {
-        ellipsis;
+        static Array<double> median_filter_2d(Array<double> image, int kernel_size) {
+        unimplemented();
     }
 }
 
 /// 频谱分析
 final class Spectrum inherit Object {
     /// 功率谱密度（Welch 方法）
-    @parallel
-    static (Array<float>, Array<float>) welch(
-        Array<float> x,
-        float fs,
+        static Array<double> welch(
+        Array<double> x,
+        double fs,
         {int nperseg = 256}
     ) {
-        ellipsis;
+        unimplemented();
     }
 
     /// 短时傅里叶变换（STFT）
-    @parallel
-    static (Array<float>, Array<float>, Array<complex>) stft(
-        Array<float> x,
-        float fs,
+        static Array<double> stft(
+        Array<double> x,
+        double fs,
         {int nperseg = 256, int noverlap = -1}
     ) {
-        ellipsis;
+        unimplemented();
     }
 
     /// 逆 STFT
-    @parallel
-    static Array<float> istft(
-        Array<complex> Zxx,
-        float fs,
+        static Array<double> istft(
+        Array<double> Zxx,
+        double fs,
         {int nperseg = 256}
     ) {
-        ellipsis;
+        unimplemented();
     }
 
     /// 频谱图
-    @parallel
-    static (Array<float>, Array<float>, Array<float>) spectrogram(
-        Array<float> x,
-        float fs,
+        static Array<double> spectrogram(
+        Array<double> x,
+        double fs,
         {int nperseg = 256}
     ) {
-        ellipsis;
+        unimplemented();
     }
 
     /// 梅尔频谱
-    @parallel
-    static Array<float> melspectrogram(
-        Array<float> x,
-        float fs,
+        static Array<double> melspectrogram(
+        Array<double> x,
+        double fs,
         {int n_mels = 128}
     ) {
-        ellipsis;
+        unimplemented();
     }
 
     /// MFCC（梅尔频率倒谱系数）
-    @parallel
-    static Array<float> mfcc(
-        Array<float> x,
-        float fs,
+        static Array<double> mfcc(
+        Array<double> x,
+        double fs,
         {int n_mfcc = 13}
     ) {
-        ellipsis;
+        unimplemented();
     }
 }
 
 /// 信号生成
 final class SignalGen inherit Object {
     /// 正弦波
-    static Array<float> sine(int n, float freq, float fs, {float phase = 0.0}) {
-        ellipsis;
+    static Array<double> sine(int n, double freq, double fs, {double phase = 0.0}) {
+        unimplemented();
     }
 
     /// 余弦波
-    static Array<float> cosine(int n, float freq, float fs, {float phase = 0.0}) {
-        ellipsis;
+    static Array<double> cosine(int n, double freq, double fs, {double phase = 0.0}) {
+        unimplemented();
     }
 
     /// 方波
-    static Array<float> square(int n, float freq, float fs, {float duty = 0.5}) {
-        ellipsis;
+    static Array<double> square(int n, double freq, double fs, {double duty = 0.5}) {
+        unimplemented();
     }
 
     /// 锯齿波
-    static Array<float> sawtooth(int n, float freq, float fs) {
-        ellipsis;
+    static Array<double> sawtooth(int n, double freq, double fs) {
+        unimplemented();
     }
 
     /// 三角波
-    static Array<float> triangle(int n, float freq, float fs) {
-        ellipsis;
+    static Array<double> triangle(int n, double freq, double fs) {
+        unimplemented();
     }
 
     /// 啁啾信号（线性调频）
-    static Array<float> chirp(
+    static Array<double> chirp(
         int n,
-        float f0,
-        float f1,
-        float fs
+        double f0,
+        double f1,
+        double fs
     ) {
-        ellipsis;
+        unimplemented();
     }
 
     /// 高斯脉冲
-    static Array<float> gaussian_pulse(int n, float fc, float bw) {
-        ellipsis;
+    static Array<double> gaussian_pulse(int n, double fc, double bw) {
+        unimplemented();
     }
 
     /// 白噪声
-    static Array<float> white_noise(int n, float amplitude) {
-        ellipsis;
+    static Array<double> white_noise(int n, double amplitude) {
+        unimplemented();
     }
 }

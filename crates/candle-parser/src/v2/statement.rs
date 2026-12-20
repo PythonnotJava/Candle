@@ -71,17 +71,6 @@ impl StatementParser<'_, '_> {
             TokenKind::Break => self.parse_break(),
             TokenKind::Continue => self.parse_continue(),
             TokenKind::Return => self.parse_return(),
-            TokenKind::Ellipsis => {
-                let start = self.advance().span;
-                let end = self
-                    .expect(
-                        TokenKind::Semicolon,
-                        "P0110",
-                        "expected `;` after `ellipsis`",
-                    )?
-                    .span;
-                Some(Statement::Ellipsis(join(start, end)))
-            }
             TokenKind::Throw => self.parse_throw(),
             TokenKind::Try => self.parse_try(),
             TokenKind::Parallel => self.parse_parallel(),

@@ -1,0 +1,157 @@
+/// 标准库（可用层）：String 扩展方法
+///
+/// 背景：`lib/*.candle` 目前只是「公开 API 规范源」，编译器不加载它们。
+/// 这个文件是**可 import 的实现**：`import lib.core.string_ext;`
+///
+/// 实现方式：`reflect String { ... }` —— 只加方法、不改内存布局。
+/// 已确认 reflect String 在解释器与原生后端都可用。
+
+reflect String {
+    /// 重复若干次："ab".repeat(3) == "ababab"
+    String repeat(int times) {
+        String out = "";
+        int i = 0;
+        when (i < times) {
+            out = out + this;
+            i = i + 1;
+        }
+        return out;
+    }
+
+    /// 按单个字符分隔："a b c".split(' ') 每个元素为 "a" / "b" / "c"
+    List<String> split(char separator) {
+        List<String> parts = [];
+        String current = "";
+        Iterator<char> it = this.iterator();
+        when (it.moveNext()) {
+            char c = it.current;
+            if (c == separator) {
+                parts.add(current);
+                current = "";
+            } else {
+                current = current + c;
+            }
+        }
+        parts.add(current);
+        return parts;
+    }
+
+    /// 去掉首尾空白（空格 / 制表 / 换行）
+    String trim() {
+        int start = 0;
+        int end = this.length;
+        List<char> chars = [];
+        Iterator<char> it = this.iterator();
+        when (it.moveNext()) {
+            chars.add(it.current);
+        }
+        when (start < end) {
+            char c = chars[start];
+            if (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
+                start = start + 1;
+            } else {
+                break;
+            }
+        }
+        when (start < end) {
+            char c = chars[end - 1];
+            if (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
+                end = end - 1;
+            } else {
+                break;
+            }
+        }
+        String out = "";
+        int i = start;
+        when (i < end) {
+            out = out + chars[i];
+            i = i + 1;
+        }
+        return out;
+    }
+
+    /// 子串首次出现的位置（按字符计），找不到返回 -1
+    int indexOf(String needle) {
+        List<char> chars = [];
+        Iterator<char> it = this.iterator();
+        when (it.moveNext()) {
+            chars.add(it.current);
+        }
+        List<char> target = [];
+        Iterator<char> second = needle.iterator();
+        when (second.moveNext()) {
+            target.add(second.current);
+        }
+        if (target.isEmpty) {
+            return 0;
+        }
+        int i = 0;
+        when (i + target.length <= chars.length) {
+            bool matched = true;
+            int j = 0;
+            when (j < target.length) {
+                if (chars[i + j] != target[j]) {
+                    matched = false;
+                    break;
+                }
+                j = j + 1;
+            }
+            if (matched) {
+                return i;
+            }
+            i = i + 1;
+        }
+        return -1;
+    }
+
+    /// 是否包含子串（用 indexOf 实现，用来验证上面那套逻辑）
+    bool containsSlow(String needle) => this.indexOf(needle) >= 0;
+
+    /// 把子串全部替换掉
+    String replaceAll(String needle, String replacement) {
+        int position = this.indexOf(needle);
+        if (position < 0) {
+            return this;
+        }
+        String head = this.substring(0, position);
+        String tail = this.substring(position + needle.length, this.length);
+        return head + replacement + tail.replaceAll(needle, replacement);
+    }
+
+    /// 在左侧补齐到给定长度
+    String padLeft(int total, char pad) {
+        if (this.length >= total) {
+            return this;
+        }
+        String out = "";
+        int i = this.length;
+        when (i < total) {
+            out = out + pad;
+            i = i + 1;
+        }
+        return out + this;
+    }
+
+    /// 字典序比较
+    int compareTo(String other) {
+        List<char> left = [];
+        Iterator<char> it = this.iterator();
+        when (it.moveNext()) {
+            left.add(it.current);
+        }
+        List<char> right = [];
+        Iterator<char> second = other.iterator();
+        when (second.moveNext()) {
+            right.add(second.current);
+        }
+        int limit = left.length < right.length ? left.length : right.length;
+        int i = 0;
+        when (i < limit) {
+            if (left[i] != right[i]) {
+                return ord(left[i]) - ord(right[i]);
+            }
+            i = i + 1;
+        }
+        return left.length - right.length;
+    }
+}

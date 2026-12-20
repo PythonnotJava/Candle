@@ -88,10 +88,35 @@ pub fn emit_llvm(module: &Module, module_name: &str) -> Result<String, CodegenEr
     writeln!(output, "declare void @candle_rt_print_double(double)").unwrap();
     writeln!(output, "declare void @candle_rt_print_char(i32)").unwrap();
     writeln!(output, "declare i32 @candle_rt_chr(i64)").unwrap();
+    writeln!(output, "declare i64 @candle_rt_now()").unwrap();
+    writeln!(output, "declare double @candle_rt_math_sqrt(double)").unwrap();
+    writeln!(output, "declare double @candle_rt_math_exp(double)").unwrap();
+    writeln!(output, "declare double @candle_rt_math_log(double)").unwrap();
+    writeln!(output, "declare double @candle_rt_math_sin(double)").unwrap();
+    writeln!(output, "declare double @candle_rt_math_cos(double)").unwrap();
+    writeln!(output, "declare double @candle_rt_math_floor(double)").unwrap();
+    writeln!(output, "declare double @candle_rt_math_ceil(double)").unwrap();
+    writeln!(output, "declare double @candle_rt_math_abs(double)").unwrap();
+    writeln!(output, "declare double @candle_rt_math_pow(double, double)").unwrap();
+    writeln!(output, "declare void @candle_rt_sleep(i64)").unwrap();
+    writeln!(output, "declare ptr @candle_rt_getenv(ptr)").unwrap();
+    writeln!(output, "declare i1 @candle_rt_mkdir(ptr)").unwrap();
+    writeln!(output, "declare i1 @candle_rt_remove(ptr)").unwrap();
+    writeln!(output, "declare void @candle_rt_exit(i64)").unwrap();
+    writeln!(output, "declare ptr @candle_rt_list_dir(ptr, i32)").unwrap();
+    writeln!(output, "declare ptr @candle_rt_argv(i32)").unwrap();
+    writeln!(output, "declare void @candle_rt_unimplemented()").unwrap();
     writeln!(output, "declare ptr @candle_rt_char_to_string(i32)").unwrap();
+    writeln!(output, "declare ptr @candle_rt_int_to_string(i64)").unwrap();
+    writeln!(output, "declare ptr @candle_rt_bool_to_string(i1)").unwrap();
+    writeln!(output, "declare ptr @candle_rt_double_to_string(double)").unwrap();
     writeln!(output, "declare i64 @candle_rt_ord(i32)").unwrap();
     writeln!(output, "declare i64 @candle_rt_int_divide(i64, i64)").unwrap();
     writeln!(output, "declare i64 @candle_rt_int_remainder(i64, i64)").unwrap();
+    writeln!(output, "declare i64 @candle_rt_int_pow(i64, i64)").unwrap();
+    writeln!(output, "declare i64 @candle_rt_int_floordiv(i64, i64)").unwrap();
+    writeln!(output, "declare double @candle_rt_double_pow(double, double)").unwrap();
+    writeln!(output, "declare double @candle_rt_double_floordiv(double, double)").unwrap();
     writeln!(output, "declare ptr @candle_rt_type_of(ptr)").unwrap();
     writeln!(output, "declare i64 @candle_rt_object_hash(ptr)").unwrap();
     writeln!(output, "declare i64 @candle_rt_type_id(ptr)").unwrap();
@@ -225,6 +250,11 @@ pub fn emit_llvm(module: &Module, module_name: &str) -> Result<String, CodegenEr
         "declare i1 @candle_rt_parallel_for_reduce_add(ptr, i64, i64, ptr)"
     )
     .unwrap();
+    writeln!(
+        output,
+        "declare i1 @candle_rt_parallel_for_reduce(ptr, i64, i64, ptr, i64)"
+    )
+    .unwrap();
     writeln!(output, "declare void @candle_rt_parallel_abort() noreturn").unwrap();
     writeln!(output, "declare ptr @candle_rt_box_int(i64)").unwrap();
     writeln!(output, "declare ptr @candle_rt_box_double(double)").unwrap();
@@ -321,7 +351,12 @@ pub fn emit_llvm(module: &Module, module_name: &str) -> Result<String, CodegenEr
     writeln!(output, "declare ptr @candle_array_matmul(ptr, ptr)").unwrap();
     writeln!(output, "declare double @candle_array_parallel_reduce(ptr, ptr, double)").unwrap();
     writeln!(output, "declare ptr @candle_array_parallel_map(ptr, ptr)").unwrap();
+    writeln!(output, "declare ptr @candle_array_parallel_map_closure(ptr, ptr)").unwrap();
     writeln!(output, "declare ptr @candle_array_view(ptr, ptr, ptr, i64)").unwrap();
+    writeln!(output, "declare i64 @candle_array_size(ptr)").unwrap();
+    writeln!(output, "declare i64 @candle_array_ndim(ptr)").unwrap();
+    writeln!(output, "declare i64 @candle_array_dtype(ptr)").unwrap();
+    writeln!(output, "declare ptr @candle_array_shape(ptr, i32)").unwrap();
 
     writeln!(output).unwrap();
 

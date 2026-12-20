@@ -30,6 +30,32 @@ pub struct Module {
     pub static_initializers: Vec<StaticInitializer>,
 }
 
+/// Associative combine used by a `parallel for` reduction.
+///
+/// `Subtract` lowers to a plain sum in the runtime and `initial - subtotal`
+/// on the main thread, which is correct because `a -= x` repeated is
+/// `a - (x1 + x2 + ...)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ParallelReductionOp {
+    Add,
+    Subtract,
+    Multiply,
+    Min,
+    Max,
+}
+
+impl ParallelReductionOp {
+    /// Op code passed to `candle_rt_parallel_for_reduce` (worker-local combine).
+    pub fn runtime_op(self) -> i64 {
+        match self {
+            ParallelReductionOp::Add | ParallelReductionOp::Subtract => 0,
+            ParallelReductionOp::Multiply => 1,
+            ParallelReductionOp::Min => 2,
+            ParallelReductionOp::Max => 3,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct StaticField {
     pub name: String,
@@ -387,6 +413,17 @@ pub enum Instruction {
         type_id: u32,
         object: ValueId,
     },
+    /// `listDir(path)` — directory listing as `List<String>`.
+    ListDir {
+        result: ValueId,
+        path: ValueId,
+        list_type_id: u32,
+    },
+    /// `argv()` — command-line arguments as `List<String>`.
+    Argv {
+        result: ValueId,
+        list_type_id: u32,
+    },
     SetToList {
         result: ValueId,
         type_id: u32,
@@ -635,6 +672,8 @@ pub enum Instruction {
         start: ValueId,
         end: ValueId,
         reduction_local: Option<LocalId>,
+        /// Which associative combine `reduction_local` uses (None = plain loop).
+        reduction: Option<ParallelReductionOp>,
     },
     Phi {
         result: ValueId,
@@ -726,8 +765,10 @@ pub enum Instruction {
     ArrayParallelMap {
         result: ValueId,
         array: ValueId,
-        function: String,       // Lambda 函数名
-        result_type: CirType,
+        /// The closure value (a `Value`, not a name): lambdas are lifted to
+        /// `__candle_lambda_N` functions behind a closure object, and only the
+        /// object reaches the runtime.
+        closure: ValueId,
     },
     // Phase 2: 完整运算（5 个）
     /// 并行减法
@@ -779,6 +820,25 @@ pub enum Instruction {
         new_shape: ValueId,     // List<int>
         strides: ValueId,       // List<int>
         offset: ValueId,        // int
+    },
+    /// `Array.size` / `Array.ndim` / `Array.dtype`
+    ArraySize {
+        result: ValueId,
+        array: ValueId,
+    },
+    ArrayNdim {
+        result: ValueId,
+        array: ValueId,
+    },
+    ArrayDtype {
+        result: ValueId,
+        array: ValueId,
+    },
+    /// `Array.shape` as a `List<int>`
+    ArrayShape {
+        result: ValueId,
+        array: ValueId,
+        list_type_id: u32,
     },
 }
 

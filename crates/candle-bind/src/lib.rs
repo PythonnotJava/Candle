@@ -45,6 +45,40 @@ fn collect_signatures(unit: &CompilationUnit) -> HashMap<String, Vec<Parameter>>
                         method.function.parameters.clone(),
                     );
                 }
+                // Constructor calls are ordinary `Name(...)` calls, so the class
+                // name has to resolve to a parameter list for named arguments and
+                // default values to be bound (`C(1, b: 5)`).
+                if class.constructors.len() == 1 {
+                    let constructor = &class.constructors[0];
+                    let mut parameters = Vec::new();
+                    let mut ok = true;
+                    for parameter in &constructor.parameters {
+                        match parameter {
+                            ConstructorParameter::Value(value) => parameters.push(value.clone()),
+                            ConstructorParameter::Field { name, span } => {
+                                let Some(field) = class
+                                    .fields
+                                    .iter()
+                                    .find(|field| field.name.text == name.text)
+                                else {
+                                    ok = false;
+                                    break;
+                                };
+                                parameters.push(Parameter {
+                                    span: *span,
+                                    ty: field.ty.clone(),
+                                    name: name.clone(),
+                                    required: false,
+                                    named: false,
+                                    default_value: None,
+                                });
+                            }
+                        }
+                    }
+                    if ok {
+                        result.insert(class.name.text.clone(), parameters);
+                    }
+                }
             }
             Declaration::TypeAlias(_) | Declaration::Extension(_) => {}
         }
@@ -59,6 +93,17 @@ fn rewrite_declaration(
     match declaration {
         Declaration::Function(function) => rewrite_function(function, signatures),
         Declaration::Class(class) => {
+            // Inside a class body a bare method name (`this.var(ddof:)`) must
+            // resolve to *this* class's method, not to some other class with the
+            // same name, so the class's own signatures take precedence.
+            let mut scoped = signatures.clone();
+            for method in &class.methods {
+                scoped.insert(
+                    method.function.name.text.clone(),
+                    method.function.parameters.clone(),
+                );
+            }
+            let signatures = &scoped;
             for field in &mut class.fields {
                 if let Some(value) = &mut field.initializer {
                     rewrite_expression(value, signatures)?;
@@ -177,7 +222,7 @@ fn rewrite_statement(
             }
         }
         Statement::Signal(value) => rewrite_block(&mut value.body, signatures)?,
-        Statement::Break(_) | Statement::Continue(_) | Statement::Ellipsis(_) => {}
+        Statement::Break(_) | Statement::Continue(_) => {}
     }
     Ok(())
 }
@@ -216,6 +261,29 @@ fn rewrite_expression(
                 });
             } else if let Some(parameters) = key.as_ref().and_then(|key| signatures.get(key)) {
                 *arguments = bind_arguments(key.as_ref().unwrap(), parameters, arguments)?;
+            } else if let Expression::Member { object, member, .. } = callee.as_ref() {
+                // Static call on a class name: `Stats.var(a, ddof: 1)` — the owner
+                // is written out, so the signature is exactly `Class::method`.
+                let qualified = match object.as_ref() {
+                    Expression::Name(class) => Some(format!("{}::{}", class.text, member.text)),
+                    _ => None,
+                };
+                let is_this = matches!(object.as_ref(), Expression::Name(name) if name.text == "this");
+                let resolved = if is_this {
+                    signatures.get(&member.text)
+                } else {
+                    qualified.as_ref().and_then(|key| signatures.get(key))
+                }
+                    // Method calls on a value carry no receiver type here, so the
+                    // signature is looked up by bare member name (`this.var(ddof:)`).
+                    .or_else(|| method_signature(signatures, &member.text, arguments));
+                if let Some(parameters) = resolved {
+                    *arguments = bind_arguments(&member.text, parameters, arguments)?;
+                } else if arguments.iter().any(is_named_argument) {
+                    return Err(BindError::new(
+                        "named arguments require a statically known function target",
+                    ));
+                }
             } else if arguments.iter().any(is_named_argument) {
                 return Err(BindError::new(
                     "named arguments require a statically known function target",
@@ -315,6 +383,74 @@ fn rewrite_expression(
         | Expression::Name(_) => {}
     }
     Ok(())
+}
+
+/// Signature of a method looked up by bare name.
+///
+/// A method name is not scoped by its receiver type at this stage of the
+/// pipeline, so several declarations can share the name (`Array.std` and
+/// `Stats.std`). Candidates are narrowed by the actual call shape: every named
+/// argument must exist in the signature and there may be no more positional
+/// arguments than parameters. Exactly one candidate must survive.
+fn method_signature<'a>(
+    signatures: &'a HashMap<String, Vec<Parameter>>,
+    name: &str,
+    arguments: &[Expression],
+) -> Option<&'a Vec<Parameter>> {
+    let suffix = format!("::{name}");
+    let named: Vec<&str> = arguments
+        .iter()
+        .filter_map(|argument| match argument {
+            Expression::NamedArgument { name, .. } => Some(name.text.as_str()),
+            _ => None,
+        })
+        .collect();
+    let positional = arguments.len() - named.len();
+    let mut found: Option<&Vec<Parameter>> = None;
+    for (key, parameters) in signatures {
+        if key != name && !key.ends_with(&suffix) {
+            continue;
+        }
+        if positional > parameters.len() {
+            continue;
+        }
+        // The candidate must be fully bindable with this call shape: every
+        // positional parameter that no named argument supplies needs a value.
+        let unbound_positional = parameters
+            .iter()
+            .filter(|parameter| {
+                !parameter.named
+                    && !parameter.required
+                    && parameter.default_value.is_none()
+                    && !named.contains(&parameter.name.text.as_str())
+            })
+            .count();
+        if positional < unbound_positional {
+            continue;
+        }
+        if !named
+            .iter()
+            .all(|argument| parameters.iter().any(|p| p.name.text == *argument))
+        {
+            continue;
+        }
+        if let Some(previous) = found {
+            // Generic + specialized copies of the same class both declare the
+            // method (`Array.var` and `Array__double.var`), so identical
+            // parameter lists are not a real ambiguity.
+            let same_shape = previous.len() == parameters.len()
+                && previous
+                    .iter()
+                    .zip(parameters.iter())
+                    .all(|(left, right)| left.name.text == right.name.text);
+            if !same_shape {
+                return None;
+            }
+            continue;
+        }
+        found = Some(parameters);
+    }
+    found
 }
 
 fn is_named_argument(expression: &Expression) -> bool {

@@ -5,7 +5,7 @@ ellipsis class Shape {
 ellipsis int nativeValue(int input);
 
 int todo() {
-    ellipsis;
+    unimplemented();
     return 0;
 }
 

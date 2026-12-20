@@ -1,0 +1,35 @@
+/// 幂 `**` 与整除 `~/` 的示例。
+///
+/// `**` 右结合、比一元负号更紧：2 ** 3 ** 2 == 512，-2 ** 2 == -4
+/// `~/` 向负无穷取整：7 ~/ 2 == 3，-7 ~/ 2 == -4
+int main() {
+    print(2 ** 3);
+    print(2 ** 3 ** 2);
+    print(2 * 3 ** 2);
+    print(-2 ** 2);
+    print(2.0 ** 0.5);
+
+    print(7 ~/ 2);
+    print(-7 ~/ 2);
+    print(7 ~/ -2);
+    print(5.5 ~/ 2.0);
+
+    // 常量折叠路径
+    const folded = 2 ** 10;
+    print(folded);
+
+    // 整数除零在运行时抛异常，不会崩溃
+    try {
+        int zero = 0;
+        print(1 ~/ zero);
+    } catch (error) {
+        print("floor divide by zero caught");
+    }
+
+    try {
+        print(1 ** -1);
+    } catch (error) {
+        print("negative exponent rejected");
+    }
+    return 0;
+}

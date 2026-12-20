@@ -1,0 +1,58 @@
+/// 语法模板 09：ellipsis 与新占位语法（决议 B）
+///
+/// 变更点
+///   1) `ellipsis` 只保留两种语法用法：
+///        - `ellipsis class X { ... }`  声明接口
+///        - `ellipsis T f(...);`        声明无函数体的外部函数
+///   2) 函数体里的 `ellipsis;` 语句已删除（现在写会报 P0051 expected expression）。
+///   3) "待实现"改用 prelude 库函数：`unimplemented();`
+///      它是普通函数调用，不占语法位；运行即抛 UnimplementedError，
+///      可以被 try / catch 捕获，行为和 Rust 的 todo!() 一致。
+
+// ==================== 用法一：接口 ====================
+
+ellipsis class Shape {
+    double area();
+    String name();
+}
+
+class Circle implement Shape {
+    double radius;
+
+    Circle(this.radius);
+
+    // 接口方法不要写 @override（会报 S0072）
+    double area() => 3.141592653589793 * this.radius * this.radius;
+
+    String name() => "circle";
+}
+
+// ==================== 用法二：外部函数声明（无函数体） ====================
+
+ellipsis int MessageBoxW(int hWnd, int lpText);
+
+// ==================== 新占位语法：库函数，不是语句 ====================
+
+int sort(List<int> values) {
+    // TODO: 还没写。用库函数占位，而不是 ellipsis;
+    unimplemented();
+    return 0;
+}
+
+int main() {
+    Shape shape = Circle(2.0);
+    print(shape.name());
+    print(shape.area());
+
+    // 占位函数可以被 catch 住，所以不会把进程打挂
+    try {
+        sort([3, 1, 2]);
+    } catch (error) {
+        print("sort hit UnimplementedError");
+    }
+
+    // 不 catch 就会以 UnimplementedError 结束进程
+    // sort([1]);
+
+    return 0;
+}

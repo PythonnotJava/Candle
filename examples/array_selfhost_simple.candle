@@ -4,32 +4,32 @@
 class ArrayFloat inherit Object {
     @builtin
     static ArrayFloat _allocate(List<int> shape, int dtype) {
-        ellipsis;
+        unimplemented();
     }
 
     @builtin
     double _get_flat(int index) {
-        ellipsis;
+        unimplemented();
     }
 
     @builtin
     void _set_flat(int index, double value) {
-        ellipsis;
+        unimplemented();
     }
 
     @builtin
     double _raw_sum() {
-        ellipsis;
+        unimplemented();
     }
 
     @builtin
     double _raw_max() {
-        ellipsis;
+        unimplemented();
     }
 
     @builtin
     double _raw_min() {
-        ellipsis;
+        unimplemented();
     }
 
     // Self-hosted methods (pure Candle!)
