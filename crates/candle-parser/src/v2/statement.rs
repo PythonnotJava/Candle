@@ -40,11 +40,14 @@ impl StatementParser<'_, '_> {
         let left = self.expect(TokenKind::LeftBrace, "P0010", "expected `{`")?;
         let mut statements = Vec::new();
         while !self.at(TokenKind::RightBrace) && !self.at(TokenKind::Eof) {
-            self.skip_doc_comments();
+            let docs = self.take_docs();
             if self.at(TokenKind::RightBrace) || self.at(TokenKind::Eof) {
                 break;
             }
             if let Some(statement) = self.parse_statement() {
+                if let Statement::Variable(var) = &statement {
+                    self.attach_docs(docs, var.name.span);
+                }
                 statements.push(statement);
             } else {
                 self.synchronize_statement();
@@ -294,7 +297,8 @@ impl StatementParser<'_, '_> {
     fn parse_for(&mut self) -> Option<Statement> {
         let start = self.advance().span;
         self.expect(TokenKind::LeftParen, "P0034", "expected `(` after `for`")?;
-        if let Some(statement) = self.try_parse_for_each(start, false) {
+        let docs = self.take_docs();
+        if let Some(statement) = self.try_parse_for_each(start, false, docs) {
             return Some(statement);
         }
         let initializer = if self.consume(TokenKind::Semicolon) {
@@ -317,6 +321,9 @@ impl StatementParser<'_, '_> {
                 "P0035",
                 "expected `;` after for initializer",
             )?;
+            if let Statement::Variable(var) = &statement {
+                self.attach_docs(docs, var.name.span);
+            }
             Some(Box::new(statement))
         };
         let condition = if self.at(TokenKind::Semicolon) {
@@ -357,7 +364,8 @@ impl StatementParser<'_, '_> {
             "P0162",
             "expected `(` after `await for`",
         )?;
-        match self.try_parse_for_each(start, true) {
+        let docs = self.take_docs();
+        match self.try_parse_for_each(start, true, docs) {
             Some(statement) => Some(statement),
             None => {
                 let span = self.current().span;
@@ -371,7 +379,7 @@ impl StatementParser<'_, '_> {
         }
     }
 
-    fn try_parse_for_each(&mut self, start: Span, is_async: bool) -> Option<Statement> {
+    fn try_parse_for_each(&mut self, start: Span, is_async: bool, docs: Option<Span>) -> Option<Statement> {
         let cursor = self.cursor;
         let diagnostics = self.diagnostics.len();
         let variable_type = match self.parse_type() {
@@ -395,6 +403,7 @@ impl StatementParser<'_, '_> {
             self.diagnostics.truncate(diagnostics);
             return None;
         }
+        self.attach_docs(docs, variable.span);
         let iterable = self.parse_expression()?;
         self.expect(
             TokenKind::RightParen,
@@ -535,6 +544,7 @@ impl StatementParser<'_, '_> {
         while self.consume(TokenKind::Catch) {
             let catch_start = self.previous().span;
             self.expect(TokenKind::LeftParen, "P0112", "expected `(` after `catch`")?;
+            let docs = self.take_docs();
             let first = self.parse_name("P0113", "expected exception variable or type")?;
             let (exception_type, name) = if self.at(TokenKind::Identifier) {
                 let name = self.parse_name("P0114", "expected exception variable")?;
@@ -555,6 +565,7 @@ impl StatementParser<'_, '_> {
                 "P0115",
                 "expected `)` after catch parameter",
             )?;
+            self.attach_docs(docs, name.span);
             let body = self.parse_block()?;
             catches.push(CatchClause {
                 exception_type,

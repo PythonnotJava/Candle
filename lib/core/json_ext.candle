@@ -1,0 +1,225 @@
+/// 标准库：JSON
+///
+/// 底层原语在 Rust 侧（`crates/candle-stdlib/src/json.rs`），这里给出 Candle
+/// 侧的门面：`Json.parse` 得到 `JsonDoc`，用 `get("choices[0].delta.content")`
+/// 按路径取值，数组可以 `len()` / `at(i)`，对象可以 `keys()`，最后 `stringify()`。
+///
+/// ```candle
+/// JsonDoc doc = Json.parse(text);
+/// String content = doc.str("choices[0].delta.content");
+/// ```
+
+class JsonValue {
+    JsonDoc doc = null;
+    int index = -1;
+
+    /// 是不是 null（不存在的路径也算 null）。
+    bool isNull() {
+        if (this.doc == null || this.index < 0) {
+            return true;
+        }
+        return jsonIsNull(this.doc.handle, this.index) != 0;
+    }
+
+    /// 节点类型：0 null / 1 bool / 2 int / 3 double / 4 string / 5 array / 6 object
+    int kind() {
+        if (this.doc == null || this.index < 0) {
+            return 0;
+        }
+        return jsonKind(this.doc.handle, this.index);
+    }
+
+    bool asBool() {
+        if (this.doc == null || this.index < 0) {
+            return false;
+        }
+        return jsonAsBool(this.doc.handle, this.index) != 0;
+    }
+
+    int asInt() {
+        if (this.doc == null || this.index < 0) {
+            return 0;
+        }
+        return jsonAsInt(this.doc.handle, this.index);
+    }
+
+    double asDouble() {
+        if (this.doc == null || this.index < 0) {
+            return 0.0;
+        }
+        return jsonAsDouble(this.doc.handle, this.index);
+    }
+
+    String asString() {
+        if (this.doc == null || this.index < 0) {
+            return "";
+        }
+        return jsonAsString(this.doc.handle, this.index);
+    }
+
+    /// 当前节点是对象 / 数组时有多少个成员。
+    int len() {
+        if (this.doc == null || this.index < 0) {
+            return 0;
+        }
+        return jsonCount(this.doc.handle, this.index);
+    }
+
+    /// 按相对路径取子节点：`get("delta.content")`、`get("[0]")`。
+    JsonValue get(String path) {
+        JsonValue child = JsonValue();
+        child.doc = this.doc;
+        if (this.doc != null && this.index >= 0) {
+            child.index = jsonPath(this.doc.handle, this.index, path);
+        }
+        return child;
+    }
+
+    /// 读取相对路径的字符串，省去中间 JsonValue 的分配。
+    String str(String path) {
+        if (this.doc == null || this.index < 0) { return ""; }
+        int handle = this.doc.handle;
+        return jsonAsString(handle, jsonPath(handle, this.index, path));
+    }
+
+    /// 读取相对路径的整数，路径不存在时返回 0。
+    int number(String path) {
+        if (this.doc == null || this.index < 0) { return 0; }
+        int handle = this.doc.handle;
+        return jsonAsInt(handle, jsonPath(handle, this.index, path));
+    }
+
+    /// 数组第 `position` 个元素。
+    JsonValue at(int position) {
+        JsonValue child = JsonValue();
+        child.doc = this.doc;
+        if (this.doc != null && this.index >= 0) {
+            child.index = jsonAt(this.doc.handle, this.index, position);
+        }
+        return child;
+    }
+
+    /// 对象的 key 列表（按文档顺序）。
+    List<String> keys() {
+        if (this.doc == null || this.index < 0) {
+            return [];
+        }
+        return jsonKeys(this.doc.handle, this.index);
+    }
+
+    /// 对象的 key 列表里是否包含 `key`。
+    bool has(String key) {
+        if (this.doc == null || this.index < 0) {
+            return false;
+        }
+        return jsonChild(this.doc.handle, this.index, key) >= 0;
+    }
+
+    /// 渲染回 JSON 文本（紧凑格式）。
+    String stringify() {
+        if (this.doc == null || this.index < 0) {
+            return "";
+        }
+        return jsonStringify(this.doc.handle, this.index);
+    }
+}
+
+/// 可将已解析的文档交给其他 section 只读使用，所有读取任务汇合后再 release。
+class JsonDoc {
+    int handle = 0;
+
+    /// 是否是有效文档（parse 是否成功）。
+    bool valid() {
+        return this.handle > 0;
+    }
+
+    /// 根节点。
+    JsonValue root() {
+        JsonValue value = JsonValue();
+        value.doc = this;
+        value.index = jsonRoot(this.handle);
+        return value;
+    }
+
+    /// 按路径取节点：`choices[0].delta.content`。
+    JsonValue get(String path) {
+        JsonValue value = JsonValue();
+        value.doc = this;
+        value.index = jsonPath(this.handle, jsonRoot(this.handle), path);
+        return value;
+    }
+
+    /// 顶层字段（旧 API 的替代）。
+    String str(String path) {
+        return jsonAsString(this.handle, jsonPath(this.handle, jsonRoot(this.handle), path));
+    }
+
+    int number(String path) {
+        return jsonAsInt(this.handle, jsonPath(this.handle, jsonRoot(this.handle), path));
+    }
+
+    bool flag(String path) {
+        return jsonAsBool(this.handle, jsonPath(this.handle, jsonRoot(this.handle), path)) != 0;
+    }
+
+    String stringify() {
+        return jsonStringify(this.handle, jsonRoot(this.handle));
+    }
+
+    /// 释放底层文档（否则一直占着内存，直到进程退出）。
+    void release() {
+        if (this.handle > 0) {
+            jsonRelease(this.handle);
+            this.handle = 0;
+        }
+    }
+}
+
+class Json {
+    /// 解析 JSON 文本。失败时返回 handle=0 的文档（`valid()` 为 false）。
+    static JsonDoc parse(String text) {
+        JsonDoc doc = JsonDoc();
+        doc.handle = jsonParse(text);
+        return doc;
+    }
+
+    /// `jsonGetInt` 的现代版本：解析 + 路径。
+    static int number(String text, String path) {
+        JsonDoc doc = Json.parse(text);
+        if (!doc.valid()) {
+            return 0;
+        }
+        int value = doc.get(path).asInt();
+        doc.release();
+        return value;
+    }
+
+    static String text(String text2, String path) {
+        JsonDoc doc = Json.parse(text2);
+        if (!doc.valid()) {
+            return "";
+        }
+        String value = doc.get(path).asString();
+        doc.release();
+        return value;
+    }
+
+    /// 快速构造一个对象：`Json.object(["a", "b"], [1, 2])` → `{"a":1,"b":2}`
+    static String object(List<String> keys, List<String> values) {
+        String out = "{";
+        int i = 0;
+        when (i < keys.length) {
+            if (i > 0) {
+                out = out + ",";
+            }
+            out = out + jsonQuote(keys[i]) + ":" + jsonQuote(values[i]);
+            i = i + 1;
+        }
+        return out + "}";
+    }
+
+        /// 把字符串转成带引号的 JSON 字符串字面量（含转义）。
+    static String quote(String text) {
+        return jsonQuote(text);
+    }
+}

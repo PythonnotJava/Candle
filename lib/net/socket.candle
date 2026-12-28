@@ -1,0 +1,188 @@
+/// 同步 TCP 和 UDP。timeoutMs 以毫秒计，0 表示不限制等待时间。
+class SocketException {
+    String message;
+    bool timedOut;
+    SocketException(this.message, this.timedOut);
+
+    static void check() {
+        if (!stdSocketOk()) {
+            throw SocketException(stdSocketError(), stdSocketTimeoutError());
+        }
+    }
+}
+
+/// 已连接的 TCP 字节流。使用完毕后在 final 中关闭。
+final class Socket {
+    int _id;
+    Socket(this._id);
+
+    static Socket connect(String host, int port, {int timeoutMs = 10000}) {
+        int id = stdSocketConnect(host, port, timeoutMs);
+        SocketException.check();
+        return Socket(id);
+    }
+
+    bool isOpen() { return this._id > 0; }
+
+    String address() {
+        String host = stdSocketHost(this._id, 0);
+        SocketException.check();
+        return host;
+    }
+
+    int port() {
+        int value = stdSocketPort(this._id, 0);
+        SocketException.check();
+        return value;
+    }
+
+    String peerAddress() {
+        String host = stdSocketHost(this._id, 1);
+        SocketException.check();
+        return host;
+    }
+
+    int peerPort() {
+        int value = stdSocketPort(this._id, 1);
+        SocketException.check();
+        return value;
+    }
+
+    void setTimeout(int timeoutMs) {
+        stdSocketSetTimeout(this._id, timeoutMs);
+        SocketException.check();
+    }
+
+    void setNoDelay(bool enabled) {
+        stdSocketNoDelay(this._id, enabled);
+        SocketException.check();
+    }
+
+    /// 最多读取 maxBytes 字节。在正数长度请求下，空列表表示对端已结束发送。
+    List<int> read(int maxBytes) {
+        List<int> bytes = stdSocketRead(this._id, maxBytes, false);
+        SocketException.check();
+        return bytes;
+    }
+
+    /// 读取指定数量的字节。若对端提前关闭则抛出 SocketException。
+    List<int> readExactly(int count) {
+        List<int> bytes = stdSocketRead(this._id, count, true);
+        SocketException.check();
+        return bytes;
+    }
+
+    int writeBytes(List<int> bytes) {
+        int count = stdSocketWrite(this._id, bytes);
+        SocketException.check();
+        return count;
+    }
+
+    int write(String text) { return this.writeBytes(Utf8.encode(text)); }
+
+    /// 半关闭后仍可接收对端响应。
+    void shutdownWrite() {
+        stdSocketFinish(this._id);
+        SocketException.check();
+    }
+
+    void close() {
+        if (this._id > 0) { stdSocketClose(this._id); this._id = 0; }
+    }
+}
+
+final class ServerSocket {
+    int _id;
+    ServerSocket(this._id);
+
+    /// port 为 0 时由操作系统分配端口。accept 返回的连接继承当前超时设置。
+    static ServerSocket bind(String host, int port, {int timeoutMs = 10000}) {
+        int id = stdSocketBind(host, port, timeoutMs, false);
+        SocketException.check();
+        return ServerSocket(id);
+    }
+
+    bool isOpen() { return this._id > 0; }
+    int port() {
+        int value = stdSocketPort(this._id, 0);
+        SocketException.check();
+        return value;
+    }
+
+    String address() {
+        String host = stdSocketHost(this._id, 0);
+        SocketException.check();
+        return host;
+    }
+
+    Socket accept() {
+        int id = stdSocketAccept(this._id);
+        SocketException.check();
+        return Socket(id);
+    }
+
+    void setTimeout(int timeoutMs) {
+        stdSocketSetTimeout(this._id, timeoutMs);
+        SocketException.check();
+    }
+
+    void close() {
+        if (this._id > 0) { stdSocketClose(this._id); this._id = 0; }
+    }
+}
+
+final class Datagram {
+    String address;
+    int port;
+    List<int> data;
+    Datagram(this.address, this.port, this.data);
+    String text() { return Utf8.decode(this.data); }
+}
+
+final class UdpSocket {
+    int _id;
+    UdpSocket(this._id);
+
+    static UdpSocket bind(String host, int port, {int timeoutMs = 10000}) {
+        int id = stdSocketBind(host, port, timeoutMs, true);
+        SocketException.check();
+        return UdpSocket(id);
+    }
+
+    bool isOpen() { return this._id > 0; }
+    String address() {
+        String host = stdSocketHost(this._id, 0);
+        SocketException.check();
+        return host;
+    }
+
+    int port() {
+        int value = stdSocketPort(this._id, 0);
+        SocketException.check();
+        return value;
+    }
+
+    void setTimeout(int timeoutMs) {
+        stdSocketSetTimeout(this._id, timeoutMs);
+        SocketException.check();
+    }
+
+    int sendTo(String host, int port, List<int> data) {
+        int count = stdSocketSendTo(this._id, host, port, data);
+        SocketException.check();
+        return count;
+    }
+
+    Datagram receive() {
+        List<int> bytes = stdSocketReceive(this._id);
+        SocketException.check();
+        String sender = stdSocketHost(this._id, 2);
+        int port = stdSocketPort(this._id, 2);
+        SocketException.check();
+        return Datagram(sender, port, bytes);
+    }
+
+    void close() {
+        if (this._id > 0) { stdSocketClose(this._id); this._id = 0; }
+    }
+}

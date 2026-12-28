@@ -9,3 +9,6 @@ include!("parts/part_006_collect_functions.rs");
 include!("parts/part_007_check_expression.rs");
 include!("parts/part_008_check_assignment.rs");
 include!("parts/part_009_collect_nested_signals.rs");
+
+include!("operators.rs");
+mod protocols;

@@ -1,0 +1,80 @@
+/// 两个终端设置相同的 CANDLE_WS_PORT，再依次以 CANDLE_WS_ROLE=server 和 client 启动。
+/// 未设置角色时只检查参数校验，不访问网络。
+import net.websocket;
+
+void verifyWs(bool ok, String message) {
+    if (!ok) {
+        print("WebSocket failure " + message);
+        throw message;
+    }
+}
+
+int echoServer(int port) {
+    WebSocketServer server = WebSocketServer.bind("127.0.0.1", port, timeoutMs: 10000);
+    verifyWs(server.isOpen(), server.lastError);
+    if (port == 0) {
+        String ready = getenv("CANDLE_WS_READY");
+        if (ready != "") {
+            verifyWs(Fs.writeText(ready, server.port().toString()), "cannot publish listener port");
+        }
+    } else {
+        verifyWs(server.port() == port, "unexpected listener port");
+    }
+    WebSocket peer = server.accept();
+    verifyWs(peer.isOpen(), server.lastError);
+    server.close();
+
+    WebSocketMessage text = peer.receive();
+    verifyWs(text.kind == "text" && text.text == "Candle 你好", "text request");
+    verifyWs(peer.sendText("echo " + text.text), peer.lastError);
+    WebSocketMessage data = peer.receive();
+    verifyWs(data.kind == "binary" && data.bytes.length == 4, "binary request");
+    verifyWs(peer.sendBinary(data.bytes), peer.lastError);
+
+    // 收到 ping 时库会自动回复带原载荷的 pong。
+    WebSocketMessage ping = peer.receive();
+    verifyWs(ping.kind == "ping" && ping.bytes[0] == 42, "ping");
+    verifyWs(peer.pong([7, 8]), peer.lastError);
+    WebSocketMessage end = peer.receive();
+    verifyWs(end.kind == "close" && end.code == 1000 && end.text == "done", "close frame");
+    verifyWs(!peer.isOpen(), "closed connection");
+    print("websocket-server-ok");
+    return 0;
+}
+
+int echoClient(int port) {
+    WebSocket ws = WebSocket.connect(f"ws://127.0.0.1:{port}/echo", maxFrameBytes: 64);
+    verifyWs(ws.isOpen(), ws.lastError);
+    verifyWs(ws.sendText("Candle 你好"), ws.lastError);
+    WebSocketMessage reply = ws.receive();
+    verifyWs(reply.kind == "text" && reply.text == "echo Candle 你好", "text reply");
+    verifyWs(ws.sendBinary([0, 127, 128, 255]), ws.lastError);
+    WebSocketMessage data = ws.receive();
+    verifyWs(data.kind == "binary" && data.bytes.length == 4, "binary reply");
+    verifyWs(data.bytes[0] == 0 && data.bytes[1] == 127 &&
+             data.bytes[2] == 128 && data.bytes[3] == 255, "binary payload");
+    verifyWs(ws.ping([42]), ws.lastError);
+    WebSocketMessage pong = ws.receive();
+    verifyWs(pong.kind == "pong" && pong.bytes[0] == 42, "automatic pong");
+    WebSocketMessage extra = ws.receive();
+    verifyWs(extra.kind == "pong" && extra.bytes[1] == 8, "explicit pong");
+    verifyWs(ws.close(reason: "done"), ws.lastError);
+    verifyWs(!ws.isOpen(), "client still open");
+    print("websocket-client-ok");
+    return 0;
+}
+
+int main() {
+    String role = getenv("CANDLE_WS_ROLE");
+    int port = parseIntOr(getenv("CANDLE_WS_PORT"), 10, 18765);
+    if (role == "server") { return echoServer(port); }
+    if (role == "client") { return echoClient(port); }
+
+    WebSocket bad = WebSocket.connect("ws://127.0.0.1/", timeoutMs: 0);
+    verifyWs(!bad.isOpen() && bad.lastError != "", "invalid timeout");
+    bad.close();
+    WebSocketServer invalid = WebSocketServer.bind("127.0.0.1", -1);
+    verifyWs(!invalid.isOpen() && invalid.lastError != "", "invalid port");
+    print("websocket-api-ok");
+    return 0;
+}

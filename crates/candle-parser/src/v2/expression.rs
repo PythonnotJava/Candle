@@ -205,6 +205,30 @@ impl ExpressionParser<'_, '_> {
                 };
                 continue;
             }
+            // Membership has the same precedence as relational comparison.
+            // Use the ordinary contains method (including its operator fallback).
+            if self.at(TokenKind::In) {
+                if min_precedence > 8 {
+                    break;
+                }
+                let member_span = self.current().span;
+                self.advance();
+                let receiver = self.parse_precedence(9)?;
+                let span = join(left.span(), receiver.span());
+                left = Expression::Call {
+                    callee: Box::new(Expression::Member {
+                        object: Box::new(receiver),
+                        member: Name {
+                            text: "contains".into(),
+                            span: member_span,
+                        },
+                        span,
+                    }),
+                    arguments: vec![left],
+                    span,
+                };
+                continue;
+            }
             let Some((operator, precedence)) = binary_operator(self.current().kind) else {
                 break;
             };
@@ -434,13 +458,44 @@ impl ExpressionParser<'_, '_> {
                     let absolute_offset = token.span.start as usize + 2 + offset;
                     let nested_source = format!("{}{}", " ".repeat(absolute_offset), source);
                     let lexed = candle_lexer::lex(token.span.file, &nested_source);
-                    if !lexed.diagnostics.is_empty() {
-                        self.diagnostics.extend(lexed.diagnostics);
-                        return None;
-                    }
                     let mut nested = Parser::new(&nested_source, &lexed.tokens);
-                    let expression = nested.parse_expression()?;
-                    if !nested.at(TokenKind::Eof) {
+                    let Some(mut expression) = nested.parse_expression() else {
+                        self.diagnostics.extend(lexed.diagnostics);
+                        self.diagnostics.extend(nested.diagnostics);
+                        return None;
+                    };
+                    // Format text belongs to the class. Punctuation in that
+                    // text does not have to be a valid Candle source token.
+                    let spec_start = nested
+                        .at(TokenKind::Colon)
+                        .then(|| nested.current().span.end);
+                    nested.diagnostics.extend(
+                        lexed.diagnostics.into_iter().filter(|d| {
+                            spec_start.is_none_or(|start| d.primary.span.start < start)
+                        }),
+                    );
+                    // A colon left after parsing a complete expression begins
+                    // its format specifier. Conditional colons are consumed by
+                    // the nested parser and never reach this branch.
+                    if nested.at(TokenKind::Colon) {
+                        let colon = nested.current().span;
+                        let spec = nested_source[colon.end as usize..].to_owned();
+                        let span = expression.span();
+                        expression = Expression::Call {
+                            callee: Box::new(Expression::Name(Name {
+                                text: magic::FORMAT_INTERPOLATION.into(),
+                                span: colon,
+                            })),
+                            arguments: vec![
+                                expression,
+                                Expression::String {
+                                    value: spec,
+                                    span: colon,
+                                },
+                            ],
+                            span,
+                        };
+                    } else if !nested.at(TokenKind::Eof) {
                         nested.diagnostics.push(Diagnostic::error(
                             "P0151",
                             nested.current().span,
@@ -451,6 +506,7 @@ impl ExpressionParser<'_, '_> {
                         self.diagnostics.extend(nested.diagnostics);
                         return None;
                     }
+                    self.documentation.extend(nested.documentation);
                     parts.push(FormattedStringPart::Expression(expression));
                 }
             }
@@ -466,9 +522,11 @@ impl ExpressionParser<'_, '_> {
         let mut parameters = Vec::new();
         if !self.at(TokenKind::RightParen) {
             loop {
+                let docs = self.take_docs();
                 let begin = self.current().span;
                 let ty = self.parse_type()?;
                 let name = self.parse_name("P0124", "expected lambda parameter")?;
+                self.attach_docs(docs, name.span);
                 parameters.push(Parameter {
                     ty,
                     name: name.clone(),

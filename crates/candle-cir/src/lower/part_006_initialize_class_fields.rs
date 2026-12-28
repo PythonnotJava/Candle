@@ -13,6 +13,17 @@ impl<'a> FunctionBuilder<'a> {fn initialize_class_fields(
         for (index, value) in arguments.iter().enumerate() {
             parameter_values.insert(index, *value);
         }
+        // Field default initializers (`int kind = 5;`). These run before the
+        // constructor parameter fields so an explicit argument wins. They used
+        // to be dropped entirely, which made every `= value` on a field a no-op.
+        for (index, ty, expression) in class.field_defaults.clone() {
+            let value = self.lower_expression_as(&expression, ty)?;
+            self.emit(Instruction::FieldSet {
+                object,
+                index,
+                value,
+            });
+        }
         if let Some(parent) = class.parent.clone() {
             // If parent class is not loaded (e.g., Object from core library),
             // skip parent initialization
@@ -61,6 +72,22 @@ impl<'a> FunctionBuilder<'a> {fn initialize_class_fields(
                 return Err(error("super constructor argument count mismatch"));
             }
             self.initialize_class_fields(object, &parent, &super_values)?;
+            // The base constructor's *body* has to run too, not just its field
+            // initialization. Without this a hierarchy like
+            // `class Button inherit Widget` silently dropped everything the
+            // base constructor did (`Widget() { this.id = next(); }`), which
+            // made an object-oriented widget tree impossible.
+            let parent_body = format!("{parent}____constructor_body");
+            if self.signatures.contains_key(&parent_body) {
+                let mut parent_arguments = vec![object];
+                parent_arguments.extend(super_values.iter().copied());
+                self.emit(Instruction::Call {
+                    result: None,
+                    function: parent_body,
+                    arguments: parent_arguments,
+                });
+                self.propagate_pending_exception_now()?;
+            }
         }
         for (index, field) in class.constructor_fields.iter().enumerate() {
             if let Some(field) = field {
@@ -76,6 +103,41 @@ impl<'a> FunctionBuilder<'a> {fn initialize_class_fields(
         Ok(())
     }
 
+    /// Lowers an operand of `String + x` to a String value: scalars go through
+    /// the runtime `*_to_string` helpers, everything else is lowered as-is.
+    fn string_operand(&mut self, operand: &Expression, ty: CirType) -> Result<ValueId, LowerError> {
+        let value = self.lower_expression_as(operand, ty)?;
+        self.scalar_text(value, ty)
+    }
+
+    fn scalar_text(&mut self, value: ValueId, ty: CirType) -> Result<ValueId, LowerError> {
+        let function = match ty {
+            CirType::Char => "candle_rt_char_to_string",
+            CirType::Int => "candle_rt_int_to_string",
+            CirType::Double => "candle_rt_double_to_string",
+            CirType::Bool => "candle_rt_bool_to_string",
+            CirType::String => return Ok(value),
+            CirType::Nullable(_) => {
+                return self.if_present(value, CirType::String, |builder| {
+                    let unboxed = builder.unbox_scalar(value, ty.non_nullable())?;
+                    builder.scalar_text(unboxed, ty.non_nullable())
+                }, |builder| {
+                    let result = builder.value(CirType::String);
+                    builder.emit(Instruction::ConstString { result, value: "null".into() });
+                    Ok(result)
+                });
+            }
+            _ => return Err(error("expected scalar or String")),
+        };
+        let converted = self.value(CirType::String);
+        self.emit(Instruction::Call {
+            result: Some(converted),
+            function: function.into(),
+            arguments: vec![value],
+        });
+        Ok(converted)
+    }
+
     fn lower_binary(
         &mut self,
         left: &Expression,
@@ -83,67 +145,38 @@ impl<'a> FunctionBuilder<'a> {fn initialize_class_fields(
         right: &Expression,
     ) -> Result<ValueId, LowerError> {
         let left_type = self.expression_type(left)?;
-        if let CirType::Object(class_id) = left_type {
-            if let Some(method_name) = operator_method_name(operator) {
-                let class = self
-                    .classes
-                    .values()
-                    .find(|class| class.id == class_id)
-                    .ok_or_else(|| error("operator class layout missing"))?;
-                if let Some(hidden) = class.methods.get(method_name).cloned() {
-                    let signature = self
-                        .signatures
-                        .get(&hidden)
-                        .cloned()
-                        .ok_or_else(|| error("operator signature missing"))?;
-                    let mut values = vec![self.lower_expression_as(left, left_type)?];
-                    let parameter_type = *signature
-                        .parameters
-                        .get(1)
-                        .ok_or_else(|| error("operator parameter missing"))?;
-                    values.push(self.lower_expression_as(right, parameter_type)?);
-                    let result = self.value(signature.return_type);
-                    self.emit(Instruction::Call {
-                        result: Some(result),
-                        function: hidden,
-                        arguments: values,
-                    });
-                    return Ok(result);
-                }
-            }
+        let right_type = self.expression_type(right)?;
+        if let Some(call) = self.resolve_binary_operator(left_type, operator, right_type, None) {
+            let other = call.signature.parameters[1];
+            // Reflection swaps arguments, never the source evaluation order.
+            let left = self.lower_expression_as(left, if call.reflected { other } else { left_type })?;
+            let right = self.lower_expression_as(right, if call.reflected { right_type } else { other })?;
+            return self.binary_operator_call(operator, &call, left, right);
+        }
+        if matches!(operator, BinaryOperator::Equal | BinaryOperator::NotEqual)
+            && left_type != CirType::Ptr && right_type != CirType::Ptr
+            && (matches!(left_type, CirType::Nullable(_)) || matches!(right_type, CirType::Nullable(_)))
+        {
+            let left = self.lower_expression(left)?;
+            let right = self.lower_expression(right)?;
+            return self.nullable_equality(operator, left, right);
         }
         if operator == BinaryOperator::Add {
-            let lt = self.expression_type(left)?;
-            let rt = self.expression_type(right)?;
+            let lt = left_type;
+            let rt = right_type;
+            // One side String, the other a scalar that formats to text:
+            // `"count=" + n`, `n + " items"`, `true + "!"`. Both sides are
+            // converted to String before the concat.
+            let scalar_operand = |ty: CirType| {
+                matches!(ty, CirType::Int | CirType::Double | CirType::Bool | CirType::Char)
+            };
             let is_string_concat = (lt == CirType::String && rt == CirType::String)
-                || (lt == CirType::String && rt == CirType::Char)
-                || (lt == CirType::Char && rt == CirType::String);
+                || (lt == CirType::String && scalar_operand(rt))
+                || (rt == CirType::String && scalar_operand(lt));
             if is_string_concat {
                 // Convert char operand to string via chr runtime call
-                let left_val = if lt == CirType::Char {
-                    let char_val = self.lower_expression(left)?;
-                    let str_val = self.value(CirType::String);
-                    self.emit(Instruction::Call {
-                        result: Some(str_val),
-                        function: "candle_rt_char_to_string".into(),
-                        arguments: vec![char_val],
-                    });
-                    str_val
-                } else {
-                    self.lower_expression_as(left, CirType::String)?
-                };
-                let right_val = if rt == CirType::Char {
-                    let char_val = self.lower_expression(right)?;
-                    let str_val = self.value(CirType::String);
-                    self.emit(Instruction::Call {
-                        result: Some(str_val),
-                        function: "candle_rt_char_to_string".into(),
-                        arguments: vec![char_val],
-                    });
-                    str_val
-                } else {
-                    self.lower_expression_as(right, CirType::String)?
-                };
+                let left_val = self.string_operand(left, lt)?;
+                let right_val = self.string_operand(right, rt)?;
                 let result = self.value(CirType::String);
                 self.emit(Instruction::StringConcat {
                     result,
@@ -153,7 +186,6 @@ impl<'a> FunctionBuilder<'a> {fn initialize_class_fields(
                 return Ok(result);
             }
         }
-        let right_type = self.expression_type(right)?;
         let operand_type = if left_type == CirType::Double || right_type == CirType::Double {
             CirType::Double
         } else {
@@ -161,6 +193,16 @@ impl<'a> FunctionBuilder<'a> {fn initialize_class_fields(
         };
         let left = self.lower_expression_as(left, operand_type)?;
         let right = self.lower_expression_as(right, operand_type)?;
+        self.emit_builtin_binary(operator, left, right, operand_type)
+    }
+
+    fn emit_builtin_binary(
+        &mut self,
+        operator: BinaryOperator,
+        left: ValueId,
+        right: ValueId,
+        operand_type: CirType,
+    ) -> Result<ValueId, LowerError> {
         let result_type = match operator {
             BinaryOperator::Equal
             | BinaryOperator::NotEqual
@@ -177,14 +219,14 @@ impl<'a> FunctionBuilder<'a> {fn initialize_class_fields(
                 left,
                 right,
             });
-            self.check_pending_exception_now();
+            self.propagate_pending_exception_now()?;
         } else if operand_type == CirType::Int && operator == BinaryOperator::Remainder {
             self.emit(Instruction::CheckedIntRemainder {
                 result,
                 left,
                 right,
             });
-            self.check_pending_exception_now();
+            self.propagate_pending_exception_now()?;
         } else {
             self.emit(Instruction::Binary {
                 result,
@@ -196,7 +238,7 @@ impl<'a> FunctionBuilder<'a> {fn initialize_class_fields(
             // exception (overflow / divide-by-zero). Check it right away so the
             // exception surfaces before any surrounding expression uses the value.
             if matches!(operator, BinaryOperator::Power | BinaryOperator::FloorDivide) {
-                self.check_pending_exception_now();
+                self.propagate_pending_exception_now()?;
             }
         }
         Ok(result)
@@ -249,21 +291,55 @@ impl<'a> FunctionBuilder<'a> {fn initialize_class_fields(
         Ok(result)
     }
 
+    fn unbox_scalar(&mut self, operand: ValueId, target_type: CirType) -> Result<ValueId, LowerError> {
+        let result = self.value(target_type);
+        self.emit(Instruction::TypeAssert { result, operand, target_type });
+        self.propagate_pending_exception_now()?;
+        Ok(result)
+    }
+
+    fn coalesce_type(&self, left: &Expression, right: &Expression) -> Result<CirType, LowerError> {
+        match self.expression_type(left)? {
+            nullable @ CirType::Nullable(_) => Ok(nullable.non_nullable()),
+            _ => self.expression_type(right),
+        }
+    }
+
     fn lower_null_coalesce(
         &mut self,
         left: &Expression,
         right: &Expression,
     ) -> Result<ValueId, LowerError> {
-        let ty = self.expression_type(right)?;
+        let ty = self.coalesce_type(left, right)?;
         let left_value = self.lower_expression(left)?;
+        if !is_reference_type(self.value_type(left_value)?) {
+            return Ok(left_value);
+        }
+        self.if_present(left_value, ty, |builder| {
+            if matches!(builder.value_type(left_value)?, CirType::Ptr | CirType::Nullable(_))
+                && !is_reference_type(ty) {
+                builder.unbox_scalar(left_value, ty)
+            } else {
+                Ok(left_value)
+            }
+        }, |builder| builder.lower_expression_as(right, ty))
+    }
+
+    fn if_present(
+        &mut self,
+        value: ValueId,
+        ty: CirType,
+        present: impl FnOnce(&mut Self) -> Result<ValueId, LowerError>,
+        missing: impl FnOnce(&mut Self) -> Result<ValueId, LowerError>,
+    ) -> Result<ValueId, LowerError> {
         let null = self.value(CirType::Ptr);
         self.emit(Instruction::ConstNull { result: null });
         let condition = self.value(CirType::Bool);
         self.emit(Instruction::Binary {
             result: condition,
             operator: BinaryOperator::NotEqual,
-            left: left_value,
-            right: null,
+            left: null,
+            right: value,
         });
         let left_block = self.new_block();
         let right_block = self.new_block();
@@ -274,22 +350,11 @@ impl<'a> FunctionBuilder<'a> {fn initialize_class_fields(
             else_block: right_block,
         });
         self.current = left_block;
-        let left_result = if self.value_type(left_value)? == CirType::Ptr && !is_reference_type(ty)
-        {
-            let unboxed = self.value(ty);
-            self.emit(Instruction::TypeAssert {
-                result: unboxed,
-                operand: left_value,
-                target_type: ty,
-            });
-            unboxed
-        } else {
-            left_value
-        };
+        let left_result = present(self)?;
         let left_pred = self.current;
         self.terminate(Terminator::Jump(merge));
         self.current = right_block;
-        let right_value = self.lower_expression_as(right, ty)?;
+        let right_value = missing(self)?;
         let right_pred = self.current;
         self.terminate(Terminator::Jump(merge));
         self.current = merge;
@@ -332,340 +397,6 @@ impl<'a> FunctionBuilder<'a> {fn initialize_class_fields(
             incoming: vec![(then_value, then_pred), (else_value, else_pred)],
         });
         Ok(result)
-    }
-
-    fn lower_assignment(
-        &mut self,
-        target: &Expression,
-        operator: AssignmentOperator,
-        value: &Expression,
-    ) -> Result<ValueId, LowerError> {
-        if let Expression::Index { object, index, .. } = target {
-            if operator != AssignmentOperator::Assign {
-                return Err(error("compound indexed assignment is not implemented"));
-            }
-            let CirType::Object(class_id) = self.expression_type(object)? else {
-                return Err(error("indexed assignment requires List"));
-            };
-            let class = self
-                .classes
-                .values()
-                .find(|class| class.id == class_id)
-                .ok_or_else(|| error("indexed object layout missing"))?;
-            if !class.name.starts_with("List__") && !class.name.starts_with("Map__") {
-                let hidden = class
-                    .methods
-                    .get("__set__")
-                    .cloned()
-                    .ok_or_else(|| error("indexed object has no @operator __set__ method"))?;
-                let signature = self
-                    .signatures
-                    .get(&hidden)
-                    .cloned()
-                    .ok_or_else(|| error("__set__ signature missing"))?;
-                let object = self.lower_expression_as(object, CirType::Object(class_id))?;
-                let index_type = *signature
-                    .parameters
-                    .get(1)
-                    .ok_or_else(|| error("__set__ index parameter missing"))?;
-                let value_type = *signature
-                    .parameters
-                    .get(2)
-                    .ok_or_else(|| error("__set__ value parameter missing"))?;
-                let index = self.lower_expression_as(index, index_type)?;
-                let assigned = self.lower_expression_as(value, value_type)?;
-                self.emit(Instruction::Call {
-                    result: None,
-                    function: hidden,
-                    arguments: vec![object, index, assigned],
-                });
-                return Ok(assigned);
-            }
-            if class.name.starts_with("Map__") {
-                let key_type = class
-                    .key_type
-                    .ok_or_else(|| error("Map key type missing"))?;
-                let value_type = class
-                    .value_type
-                    .ok_or_else(|| error("Map value type missing"))?;
-                let object = self.lower_expression(object)?;
-                let key = self.lower_expression_as(index, key_type)?;
-                let value = self.lower_expression_as(value, value_type)?;
-                self.emit(Instruction::MapSet { object, key, value });
-                return Ok(value);
-            }
-            let element = class
-                .element_type
-                .ok_or_else(|| error("indexed assignment requires List"))?;
-            let object = self.lower_expression(object)?;
-            let index = self.lower_expression_as(index, CirType::Int)?;
-            let value = self.lower_expression_as(value, element)?;
-            self.emit(Instruction::ListSet {
-                object,
-                index,
-                value,
-            });
-            return Ok(value);
-        }
-        if let Expression::Member { object, member, .. } = target {
-            // `Class.staticField = value` -> StaticStore
-            if let Expression::Name(class_name) = object.as_ref() {
-                if let Some((static_name, ty, is_getter)) = self
-                    .classes
-                    .get(&class_name.text)
-                    .and_then(|class| class.static_fields.get(&member.text))
-                    .cloned()
-                {
-                    if is_getter {
-                        return Err(error("cannot assign to a static getter"));
-                    }
-                    let right = self.lower_expression_as(value, ty)?;
-                    let result = if operator == AssignmentOperator::Assign {
-                        right
-                    } else {
-                        let left = self.value(ty);
-                        self.emit(Instruction::StaticLoad {
-                            result: left,
-                            name: static_name.clone(),
-                        });
-                        let result = self.value(ty);
-                        self.emit(Instruction::Binary {
-                            result,
-                            operator: assignment_binary(operator),
-                            left,
-                            right,
-                        });
-                        result
-                    };
-                    self.emit(Instruction::StaticStore {
-                        name: static_name,
-                        value: result,
-                    });
-                    return Ok(result);
-                }
-            }
-            if operator != AssignmentOperator::Assign {
-                return Err(error("compound field assignment is not implemented"));
-            }
-            let CirType::Object(class_id) = self.expression_type(object)? else {
-                return Err(error("field assignment requires object"));
-            };
-            let class = self
-                .classes
-                .values()
-                .find(|class| class.id == class_id)
-                .ok_or_else(|| error("class layout missing"))?;
-            let (index, ty) = *class
-                .fields
-                .get(&member.text)
-                .ok_or_else(|| error(format!("unknown field `{}`", member.text)))?;
-            let object = self.lower_expression(object)?;
-            let value = self.lower_expression_as(value, ty)?;
-            self.emit(Instruction::FieldSet {
-                object,
-                index,
-                value,
-            });
-            return Ok(value);
-        }
-        let Expression::Name(name) = target else {
-            return Err(error("CIR assignment target is not a variable"));
-        };
-        // Bare static field name inside a static method of the enclosing class.
-        if let Some((static_name, ty, is_getter)) = self
-            .current_class
-            .as_ref()
-            .and_then(|class| self.classes.get(class))
-            .and_then(|class| class.static_fields.get(&name.text))
-            .cloned()
-        {
-            if is_getter {
-                return Err(error("cannot assign to a static getter"));
-            }
-            let right = self.lower_expression_as(value, ty)?;
-            let result = if operator == AssignmentOperator::Assign {
-                right
-            } else {
-                let left = self.value(ty);
-                self.emit(Instruction::StaticLoad {
-                    result: left,
-                    name: static_name.clone(),
-                });
-                let result = self.value(ty);
-                self.emit(Instruction::Binary {
-                    result,
-                    operator: assignment_binary(operator),
-                    left,
-                    right,
-                });
-                result
-            };
-            self.emit(Instruction::StaticStore {
-                name: static_name,
-                value: result,
-            });
-            return Ok(result);
-        }
-        // Bootstrap: bare field name in constructor body -> FieldSet on this
-        let local = match self.lookup(&name.text) {
-            Ok(id) => id,
-            Err(_) if operator == AssignmentOperator::Assign => {
-                // Try to resolve as implicit this.field
-                if let Some((_, this_type)) = &self.implicit_this {
-                    if let CirType::Object(class_id) = *this_type {
-                        let class = self.classes.values().find(|c| c.id == class_id);
-                        if let Some(class) = class {
-                            if let Some(&(index, ty)) = class.fields.get(&name.text) {
-                                let this_local = self.lookup("this")?;
-                                let this_val = self.value(CirType::Object(class_id));
-                                self.emit(Instruction::Load {
-                                    result: this_val,
-                                    local: this_local,
-                                });
-                                let value = self.lower_expression_as(value, ty)?;
-                                self.emit(Instruction::FieldSet {
-                                    object: this_val,
-                                    index,
-                                    value,
-                                });
-                                return Ok(value);
-                            }
-                        }
-                    }
-                }
-                return Err(error(format!(
-                    "unknown local `{}` during CIR lowering",
-                    name.text
-                )));
-            }
-            Err(e) => return Err(e),
-        };
-        let ty = self.local_type(local)?;
-        if operator == AssignmentOperator::NullCoalesce {
-            let left = self.value(ty);
-            self.emit(Instruction::Load {
-                result: left,
-                local,
-            });
-            let null = self.value(CirType::Ptr);
-            self.emit(Instruction::ConstNull { result: null });
-            let condition = self.value(CirType::Bool);
-            self.emit(Instruction::Binary {
-                result: condition,
-                operator: BinaryOperator::NotEqual,
-                left,
-                right: null,
-            });
-            let keep = self.new_block();
-            let assign = self.new_block();
-            let merge = self.new_block();
-            self.terminate(Terminator::Branch {
-                condition,
-                then_block: keep,
-                else_block: assign,
-            });
-            self.current = keep;
-            let keep_pred = self.current;
-            self.terminate(Terminator::Jump(merge));
-            self.current = assign;
-            let right = self.lower_expression_as(value, ty)?;
-            self.emit(Instruction::Store {
-                local,
-                value: right,
-            });
-            let assign_pred = self.current;
-            self.terminate(Terminator::Jump(merge));
-            self.current = merge;
-            let result = self.value(ty);
-            self.emit(Instruction::Phi {
-                result,
-                incoming: vec![(left, keep_pred), (right, assign_pred)],
-            });
-            return Ok(result);
-        }
-        let right = self.lower_expression_as(value, ty)?;
-        let result = if operator == AssignmentOperator::Assign {
-            right
-        } else {
-            let left = self.value(ty);
-            self.emit(Instruction::Load {
-                result: left,
-                local,
-            });
-            let result = self.value(ty);
-            let binary = assignment_binary(operator);
-            if ty == CirType::Int && binary == BinaryOperator::Divide {
-                self.emit(Instruction::CheckedIntDivide {
-                    result,
-                    left,
-                    right,
-                });
-                self.check_pending_exception_now();
-            } else if ty == CirType::Int && binary == BinaryOperator::Remainder {
-                self.emit(Instruction::CheckedIntRemainder {
-                    result,
-                    left,
-                    right,
-                });
-                self.check_pending_exception_now();
-            } else {
-                self.emit(Instruction::Binary {
-                    result,
-                    operator: binary,
-                    left,
-                    right,
-                });
-                if matches!(binary, BinaryOperator::Power | BinaryOperator::FloorDivide) {
-                    self.check_pending_exception_now();
-                }
-            }
-            result
-        };
-        self.emit(Instruction::Store {
-            local,
-            value: result,
-        });
-        Ok(result)
-    }
-
-    fn lower_mutation(
-        &mut self,
-        operand: &Expression,
-        increment: bool,
-        return_old: bool,
-    ) -> Result<ValueId, LowerError> {
-        let Expression::Name(name) = operand else {
-            return Err(error("CIR mutation target is not a variable"));
-        };
-        let local = self.lookup(&name.text)?;
-        let ty = self.local_type(local)?;
-        let old = self.value(ty);
-        self.emit(Instruction::Load { result: old, local });
-        let one = self.value(ty);
-        if ty == CirType::Double {
-            self.emit(Instruction::ConstDouble {
-                result: one,
-                value: 1.0,
-            });
-        } else {
-            self.emit(Instruction::ConstInt {
-                result: one,
-                value: 1,
-            });
-        }
-        let new = self.value(ty);
-        self.emit(Instruction::Binary {
-            result: new,
-            operator: if increment {
-                BinaryOperator::Add
-            } else {
-                BinaryOperator::Subtract
-            },
-            left: old,
-            right: one,
-        });
-        self.emit(Instruction::Store { local, value: new });
-        Ok(if return_old { old } else { new })
     }
 
     fn map_literal_types(

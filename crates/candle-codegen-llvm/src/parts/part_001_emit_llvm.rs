@@ -1,4 +1,4 @@
-use std::{collections::HashMap, fmt::Write};
+use std::{collections::{HashMap, HashSet}, fmt::Write};
 
 use candle_ast::{BinaryOperator, UnaryOperator};
 use candle_cir::*;
@@ -9,6 +9,18 @@ pub struct CodegenError {
 }
 
 pub fn emit_llvm(module: &Module, module_name: &str) -> Result<String, CodegenError> {
+    emit_module(module, module_name, "")
+}
+
+/// A native executable has one complete, linked Candle module. Its entry point
+/// is the only definition called by name outside the module. Internal linkage
+/// lets LLVM prune unused Prelude functions and specialize direct calls. The
+/// ordinary IR emitter retains external linkage for standalone consumers.
+pub fn emit_executable_llvm(module: &Module, module_name: &str) -> Result<String, CodegenError> {
+    emit_module(module, module_name, "internal ")
+}
+
+fn emit_module(module: &Module, module_name: &str, linkage: &str) -> Result<String, CodegenError> {
     let signatures: HashMap<_, _> = module
         .functions
         .iter()
@@ -31,6 +43,7 @@ pub fn emit_llvm(module: &Module, module_name: &str) -> Result<String, CodegenEr
     writeln!(output).unwrap();
     writeln!(output, "declare void @candle_rt_stdout_write(ptr, i1)").unwrap();
     writeln!(output, "declare void @candle_rt_stderr_write(ptr, i1)").unwrap();
+    writeln!(output, "declare ptr @candle_rt_stdin_read_line()").unwrap();
     writeln!(
         output,
         "declare ptr @candle_rt_file_open(ptr, i64, i64, i64)"
@@ -62,6 +75,53 @@ pub fn emit_llvm(module: &Module, module_name: &str) -> Result<String, CodegenEr
     writeln!(output, "declare void @candle_rt_file_rename(ptr, ptr)").unwrap();
     writeln!(output, "declare ptr @candle_rt_file_read_text(ptr)").unwrap();
     writeln!(output, "declare i64 @candle_ext_json_get_int(ptr, ptr)").unwrap();
+    // Standard library primitives (candle-stdlib): one `declare` per table
+    // entry, generated from the shared table so a new primitive only needs a
+    // row there.
+    use candle_stdlib::primitives::Param;
+    for entry in candle_stdlib::primitives::PRIMITIVES {
+        let mut signature = String::new();
+        for (index, param) in entry.params.iter().enumerate() {
+            if index > 0 {
+                signature.push_str(", ");
+            }
+            signature.push_str(match param {
+                Param::Int => "i64",
+                Param::Double => "double",
+                Param::Bool => "i1",
+                Param::Char => "i32",
+                Param::IntTask
+                | Param::IntPairTask
+                | Param::IntMapper
+                | Param::IntReducer
+                | Param::DoubleMapper
+                | Param::DoubleReducer
+                | Param::StringList
+                | Param::DoubleList
+                | Param::IntList
+                | Param::String
+                | Param::Any => "ptr",
+            });
+        }
+        if matches!(entry.ret, candle_stdlib::primitives::Ret::StringList | candle_stdlib::primitives::Ret::IntList) {
+            if !signature.is_empty() {
+                signature.push_str(", ");
+            }
+            signature.push_str("i32");
+        }
+        let ret = match entry.ret {
+            candle_stdlib::primitives::Ret::Void => "void",
+            candle_stdlib::primitives::Ret::Int => "i64",
+            candle_stdlib::primitives::Ret::Double => "double",
+            candle_stdlib::primitives::Ret::Bool => "i1",
+            candle_stdlib::primitives::Ret::Char => "i32",
+            candle_stdlib::primitives::Ret::HttpResponse => "ptr",
+            candle_stdlib::primitives::Ret::String
+            | candle_stdlib::primitives::Ret::StringList
+            | candle_stdlib::primitives::Ret::IntList => "ptr",
+        };
+        writeln!(output, "declare {ret} @{}({signature})", entry.symbol).unwrap();
+    }
     writeln!(output, "declare ptr @candle_ext_json_get_string(ptr, ptr)").unwrap();
     writeln!(
         output,
@@ -97,6 +157,9 @@ pub fn emit_llvm(module: &Module, module_name: &str) -> Result<String, CodegenEr
     writeln!(output, "declare double @candle_rt_math_floor(double)").unwrap();
     writeln!(output, "declare double @candle_rt_math_ceil(double)").unwrap();
     writeln!(output, "declare double @candle_rt_math_abs(double)").unwrap();
+    for intrinsic in ["sqrt", "fabs", "floor", "ceil"] {
+        writeln!(output, "declare double @llvm.{intrinsic}.f64(double)").unwrap();
+    }
     writeln!(output, "declare double @candle_rt_math_pow(double, double)").unwrap();
     writeln!(output, "declare void @candle_rt_sleep(i64)").unwrap();
     writeln!(output, "declare ptr @candle_rt_getenv(ptr)").unwrap();
@@ -243,7 +306,9 @@ pub fn emit_llvm(module: &Module, module_name: &str) -> Result<String, CodegenEr
     writeln!(output, "declare ptr @candle_rt_future_error(ptr)").unwrap();
     writeln!(output, "declare i1 @candle_rt_future_fail(ptr, ptr)").unwrap();
     writeln!(output, "declare i64 @candle_rt_scheduler_run()").unwrap();
-    writeln!(output, "declare i1 @candle_rt_parallel_run(ptr, i64)").unwrap();
+    writeln!(output, "declare i1 @candle_rt_parallel_run(ptr, ptr, i64)").unwrap();
+    writeln!(output, "declare i1 @candle_rt_parallel_run_deps(ptr, ptr, i64, ptr, i64)").unwrap();
+    writeln!(output, "declare void @candle_rt_parallel_signal(i32)").unwrap();
     writeln!(output, "declare i1 @candle_rt_parallel_for(ptr, i64, i64)").unwrap();
     writeln!(
         output,
@@ -331,10 +396,18 @@ pub fn emit_llvm(module: &Module, module_name: &str) -> Result<String, CodegenEr
     writeln!(output, "declare i1 @candle_rt_atomic_int_compare_and_swap(ptr, i64, i64)").unwrap();
     writeln!(output, "declare ptr @candle_rt_closure_new(ptr, i64, i64)").unwrap();
     writeln!(output, "declare ptr @candle_rt_closure_function(ptr)").unwrap();
+    writeln!(output, "declare void @candle_rt_null_function_call() noreturn").unwrap();
     writeln!(output, "declare i64 @candle_rt_closure_get(ptr, i64)").unwrap();
     writeln!(output, "declare void @candle_rt_closure_set(ptr, i64, i64)").unwrap();
     writeln!(output, "declare void @candle_rt_print_string(ptr)").unwrap();
     writeln!(output, "declare void @candle_rt_print_exception(ptr)").unwrap();
+    writeln!(output, "declare ptr @candle_rt_exception_to_string(ptr)").unwrap();
+    // The built-in exception classes have a virtual `toString`; the vtable
+    // refers to this symbol, so it must exist. It simply forwards to the
+    // runtime (messages live in field 0 of an exception instance).
+    output.push_str(
+        "define ptr @Exception__toString(ptr %self) {\n  %result = call ptr @candle_rt_exception_to_string(ptr %self)\n  ret ptr %result\n}\n",
+    );
 
     // Panum Array functions
     writeln!(output, "declare ptr @candle_array_allocate(ptr, i8)").unwrap();
@@ -348,8 +421,15 @@ pub fn emit_llvm(module: &Module, module_name: &str) -> Result<String, CodegenEr
     writeln!(output, "declare double @candle_array_sum(ptr)").unwrap();
     writeln!(output, "declare double @candle_array_max(ptr)").unwrap();
     writeln!(output, "declare double @candle_array_min(ptr)").unwrap();
+    writeln!(output, "declare ptr @candle_array_convolve(ptr, ptr, i64)").unwrap();
     writeln!(output, "declare ptr @candle_array_matmul(ptr, ptr)").unwrap();
-    writeln!(output, "declare double @candle_array_parallel_reduce(ptr, ptr, double)").unwrap();
+    writeln!(output, "declare double @candle_array_dot(ptr, ptr)").unwrap();
+    writeln!(output, "declare double @candle_array_squared_deviations(ptr, double)").unwrap();
+    writeln!(output, "declare ptr @candle_array_transpose(ptr)").unwrap();
+    writeln!(output, "declare ptr @candle_array_fill(ptr, double)").unwrap();
+    writeln!(output, "declare ptr @candle_array_iota(ptr, double, double)").unwrap();
+    writeln!(output, "declare ptr @candle_array_copy(ptr)").unwrap();
+    writeln!(output, "declare double @candle_array_parallel_reduce_closure(ptr, ptr, double)").unwrap();
     writeln!(output, "declare ptr @candle_array_parallel_map(ptr, ptr)").unwrap();
     writeln!(output, "declare ptr @candle_array_parallel_map_closure(ptr, ptr)").unwrap();
     writeln!(output, "declare ptr @candle_array_view(ptr, ptr, ptr, i64)").unwrap();
@@ -359,6 +439,18 @@ pub fn emit_llvm(module: &Module, module_name: &str) -> Result<String, CodegenEr
     writeln!(output, "declare ptr @candle_array_shape(ptr, i32)").unwrap();
 
     writeln!(output).unwrap();
+    emit_checked_integer_helpers(&mut output);
+
+    // Index the fixed preamble once, before emitting any user functions. Looking
+    // for a substring in the growing IR was quadratic and mistook an earlier
+    // call for a declaration (leaving forward-referenced externals undeclared).
+    let mut declared: HashSet<String> = output
+        .lines()
+        .filter(|line| line.starts_with("declare ") || line.starts_with("define "))
+        .filter_map(|line| line.split_once('@')?.1.split_once('('))
+        .map(|(name, _)| name.to_owned())
+        .collect();
+    let mut function_values = HashSet::new();
 
     for (value, index) in &strings {
         let bytes = value.as_bytes();
@@ -401,9 +493,45 @@ pub fn emit_llvm(module: &Module, module_name: &str) -> Result<String, CodegenEr
         writeln!(output).unwrap();
     }
 
+    let math_wrappers = roots::verified_wrappers(&module.functions);
     for function in &module.functions {
-        emit_function(&mut output, function, &signatures, &strings)?;
+        if function.is_external {
+            // The runtime's own `declare` list is emitted unconditionally at
+            // the top of the module, so an `ellipsis` declaration that points
+            // at one of those symbols must not declare it twice (clang rejects
+            // the module with "invalid redefinition of function").
+            if declared.insert(llvm_symbol(native_function_name(&function.name))) {
+                emit_declare(&mut output, function);
+            }
+            continue;
+        }
+        for instruction in function.blocks.iter().flat_map(|block| &block.instructions) {
+            if let Instruction::ConstFunction { function: target, .. } = instruction {
+                function_values.insert(target.as_str());
+            }
+        }
+        emit_function(&mut output, function, &signatures, &strings, &math_wrappers, linkage)?;
     }
+
+    // 函数值（ConstFunction）要求被调用者走 closure ABI：(ptr %env, args...)。
+    // 顶层普通函数（如 `int bump(int a)`）没有 env 参数，`candle_rt_closure_new(ptr @bump, ...)`
+    // 之后间接调用会把第一个实参当 env 传进去，结果全错（实测返回垃圾）。
+    // 为这类函数生成一个适配 thunk：`__candle_fnval_<name>(ptr env, args...)`，
+    // 把 args 原样转给真正的函数。lambda 本身已是 closure ABI，不需要 thunk。
+    for function in &module.functions {
+        if !function_values.contains(function.name.as_str()) {
+            continue;
+        }
+        let has_env_parameter = function
+            .parameters
+            .first()
+            .is_some_and(|p| p.ty == CirType::Ptr);
+        if has_env_parameter {
+            continue;
+        }
+        emit_function_value_thunk(&mut output, function, linkage);
+    }
+
     if let Some(main) = module
         .functions
         .iter()
@@ -560,15 +688,101 @@ pub fn emit_llvm(module: &Module, module_name: &str) -> Result<String, CodegenEr
     Ok(output)
 }
 
+/// Keep the fast path in LLVM, where constant divisors can be folded or
+/// strength-reduced. Neither sdiv nor srem is valid for MIN / -1 or x / 0.
+/// Delegate those pairs to the runtime to preserve the exact Candle error.
+/// Separate helpers keep the caller's basic blocks and phi edges intact.
+fn emit_checked_integer_helpers(output: &mut String) {
+    for operation in ["divide", "remainder", "floordiv"] {
+        writeln!(output, "define private i64 @.candle.int.{operation}(i64 %x, i64 %y) alwaysinline {{").unwrap();
+        output.push_str(
+            "entry:
+  %zero = icmp eq i64 %y, 0
+  %min = icmp eq i64 %x, -9223372036854775808
+  %minus_one = icmp eq i64 %y, -1
+  %overflow = and i1 %min, %minus_one
+  %bad = or i1 %zero, %overflow
+  br i1 %bad, label %fail, label %ok
+fail:
+",
+        );
+        writeln!(output, "  %fallback = call i64 @candle_rt_int_{operation}(i64 %x, i64 %y)").unwrap();
+        output.push_str("  ret i64 %fallback\nok:\n");
+        match operation {
+            "divide" => output.push_str("  %value = sdiv i64 %x, %y\n"),
+            "remainder" => output.push_str("  %value = srem i64 %x, %y\n"),
+            // Truncation differs from floor only for negative non-integral
+            // quotients. A quotient of MIN always has a zero remainder.
+            "floordiv" => output.push_str(
+                "  %quotient = sdiv i64 %x, %y
+  %remainder = srem i64 %x, %y
+  %fraction = icmp ne i64 %remainder, 0
+  %sign = xor i64 %x, %y
+  %negative = icmp slt i64 %sign, 0
+  %adjust = and i1 %fraction, %negative
+  %delta = zext i1 %adjust to i64
+  %value = sub i64 %quotient, %delta
+",
+            ),
+            _ => unreachable!(),
+        }
+        output.push_str("  ret i64 %value\n}\n\n");
+    }
+}
+
+/// Emits `declare T @name(args)` for an `ellipsis T name(...);` declaration.
+///
+/// Such a function has no body in this module: the symbol is provided by the
+/// Candle runtime or another linked library, so it must be declared, not
+/// defined (a bodyless `define` with `unreachable` would shadow the real
+/// implementation and crash at the call site).
+fn emit_declare(output: &mut String, function: &Function) {
+    write!(
+        output,
+        "declare {} @{}(",
+        llvm_type(function.return_type),
+        llvm_symbol(native_function_name(&function.name))
+    )
+    .unwrap();
+    for (index, parameter) in function.parameters.iter().enumerate() {
+        if index > 0 {
+            output.push_str(", ");
+        }
+        write!(output, "{}", llvm_type(parameter.ty)).unwrap();
+    }
+    writeln!(output, ")").unwrap();
+}
+
+fn dependency_symbol(function: &Function, id: u32) -> String {
+    llvm_symbol(&format!(".parallel.deps.{}.{id}", function.name))
+}
+
 fn emit_function(
     output: &mut String,
     function: &Function,
     signatures: &HashMap<&str, &Function>,
     strings: &HashMap<String, usize>,
+    math_wrappers: &HashSet<&str>,
+    linkage: &str,
 ) -> Result<(), CodegenError> {
+    for instruction in function.blocks.iter().flat_map(|block| &block.instructions) {
+        if let Instruction::ParallelRun { id, dependencies, .. } = instruction {
+            if dependencies.is_empty() {
+                continue;
+            }
+            let symbol = dependency_symbol(function, *id);
+            write!(output, "@{symbol} = private unnamed_addr constant [{} x i64] [", dependencies.len()).unwrap();
+            for (i, &(signal, task)) in dependencies.iter().enumerate() {
+                if i != 0 { output.push_str(", "); }
+                let edge = (u64::from(signal) << 32) | u64::from(task);
+                write!(output, "i64 {edge}").unwrap();
+            }
+            writeln!(output, "], align 8").unwrap();
+        }
+    }
     write!(
         output,
-        "define {} @{}(",
+        "define {linkage}{} @{}(",
         llvm_type(function.return_type),
         llvm_symbol(native_function_name(&function.name))
     )
@@ -581,8 +795,25 @@ fn emit_function(
     }
     writeln!(output, ") {{").unwrap();
     writeln!(output, "entry:").unwrap();
-    for (value, ty) in function.value_types.iter().copied().enumerate() {
-        if is_gc_reference(ty) {
+    // Each parallel call joins its workers before returning. Its temporary
+    // arrays / reduction slot can be reused on the next loop iteration.
+    // An alloca in the loop body instead grows the stack until function exit.
+    for instruction in function.blocks.iter().flat_map(|block| &block.instructions) {
+        match instruction {
+            Instruction::ParallelRun { id, tasks, .. } => {
+                let count = tasks.len();
+                writeln!(output, "  %parallel_tasks_{id} = alloca [{count} x ptr], align 8").unwrap();
+                writeln!(output, "  %parallel_envs_{id} = alloca [{count} x ptr], align 8").unwrap();
+            }
+            Instruction::ParallelForRun { id, reduction_local: Some(_), .. } => {
+                writeln!(output, "  %parallel_reduce_slot_{id} = alloca i64, align 8").unwrap();
+            }
+            _ => {}
+        }
+    }
+    let roots = RootPlan::new(function, math_wrappers);
+    for (value, &rooted) in roots.values.iter().enumerate() {
+        if rooted {
             writeln!(output, "  %rootv{value} = alloca ptr, align 8").unwrap();
             writeln!(output, "  store ptr null, ptr %rootv{value}, align 8").unwrap();
             writeln!(
@@ -603,12 +834,9 @@ fn emit_function(
         .unwrap();
         if is_gc_reference(local.ty) {
             writeln!(output, "  store ptr null, ptr %local{}, align 8", local.id).unwrap();
-            writeln!(
-                output,
-                "  call void @candle_rt_gc_add_root(ptr %local{})",
-                local.id
-            )
-            .unwrap();
+            if roots.locals {
+                writeln!(output, "  call void @candle_rt_gc_add_root(ptr %local{})", local.id).unwrap();
+            }
         }
     }
     if function.generator_resume || function.generator_close || function.async_resume {
@@ -682,8 +910,6 @@ fn emit_function(
             "  %generator_state = call i64 @{}(ptr %arg0)",
             if function.async_resume && function.generator_resume {
                 "candle_rt_stream_resume_state"
-            } else if function.async_resume && function.generator_resume {
-                "candle_rt_stream_resume_state"
             } else if function.async_resume {
                 "candle_rt_async_state"
             } else {
@@ -701,12 +927,30 @@ fn emit_function(
                 writeln!(output, "    i64 {state}, label %bb{block}").unwrap();
             }
         } else {
+            // The scheduler can only enter the initial state and explicit
+            // suspension continuations. A switch edge to every ordinary block
+            // would break SSA dominance and add bogus predecessors to phis.
+            let mut states = HashSet::from([0]);
             for block in &function.blocks {
-                writeln!(output, "    i64 {}, label %bb{}", block.id, block.id).unwrap();
+                match block.terminator {
+                    Terminator::GeneratorYield { resume_block, .. }
+                    | Terminator::AsyncSuspend { resume_block, .. }
+                    | Terminator::StreamSuspend { resume_block, .. }
+                    | Terminator::StreamYield { resume_block, .. } => {
+                        states.insert(resume_block);
+                    }
+                    _ => {}
+                }
+            }
+            for block in &function.blocks {
+                if states.contains(&block.id) {
+                    writeln!(output, "    i64 {}, label %bb{}", block.id, block.id).unwrap();
+                }
             }
         }
         writeln!(output, "  ]").unwrap();
         writeln!(output, "generator_invalid:").unwrap();
+        emit_root_cleanup(output, function, &roots);
         if function.async_resume || function.return_type == CirType::Void {
             writeln!(output, "  ret void").unwrap();
         } else {
@@ -726,12 +970,14 @@ fn emit_function(
         writeln!(output, "  br label %bb{}", function.blocks[0].id).unwrap();
     }
 
+    let mut site = 0usize;
     for block in &function.blocks {
         writeln!(output, "bb{}:", block.id).unwrap();
         for instruction in &block.instructions {
-            emit_instruction(output, instruction, function, signatures, strings)?;
-            if let Some(result) = instruction_result(instruction) {
-                if is_gc_reference(value_type(function, result)?) {
+            emit_instruction(output, instruction, function, signatures, strings, site)?;
+            site += 1;
+            if let Some(result) = instruction.result() {
+                if is_gc_reference(value_type(function, result)?) && roots.values[result as usize] {
                     writeln!(
                         output,
                         "  store ptr %v{result}, ptr %rootv{result}, align 8"
@@ -740,9 +986,50 @@ fn emit_function(
                 }
             }
         }
-        emit_terminator(output, &block.terminator, function)?;
+        emit_terminator(output, block, function, &roots)?;
     }
     writeln!(output, "}}\n").unwrap();
     Ok(())
 }
 
+
+/// 生成一个 closure ABI 适配 thunk（见调用处的注释）。
+fn emit_function_value_thunk(output: &mut String, function: &Function, linkage: &str) {
+    write!(
+        output,
+        "define {linkage}{} @__candle_fnval_{}(ptr %env",
+        llvm_type(function.return_type),
+        llvm_symbol(&function.name)
+    )
+    .unwrap();
+    for (index, parameter) in function.parameters.iter().enumerate() {
+        write!(output, ", {} %arg{index}", llvm_type(parameter.ty)).unwrap();
+    }
+    writeln!(output, ") {{").unwrap();
+    writeln!(output, "entry:").unwrap();
+    if let Some(result) = (function.return_type != CirType::Void).then_some("%ret") {
+        write!(output, "  {result} = ").unwrap();
+    } else {
+        output.push_str("  ");
+    }
+    write!(
+        output,
+        "call {} @{}(",
+        llvm_type(function.return_type),
+        llvm_symbol(native_function_name(&function.name))
+    )
+    .unwrap();
+    for (index, parameter) in function.parameters.iter().enumerate() {
+        if index > 0 {
+            output.push_str(", ");
+        }
+        write!(output, "{} %arg{index}", llvm_type(parameter.ty)).unwrap();
+    }
+    writeln!(output, ")").unwrap();
+    if function.return_type != CirType::Void {
+        writeln!(output, "  ret {} %ret", llvm_type(function.return_type)).unwrap();
+    } else {
+        writeln!(output, "  ret void").unwrap();
+    }
+    writeln!(output, "}}").unwrap();
+}

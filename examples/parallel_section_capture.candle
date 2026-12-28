@@ -1,0 +1,75 @@
+/// `parallel { section }` 可以读外层局部变量了。
+///
+/// 以前每个 section 都是无参数的独立函数（"capture-free"），读一个外层局部
+/// 就报 `native parallel task cannot capture outer local`。现在 section 是
+/// **闭包任务**：发起帧把捕获值打包成闭包环境，运行时把它作为隐藏的
+/// `__closure` 参数交给任务函数（和 lambda 同一套东西）。
+///
+/// 注意：**读**可以、**写**不行 —— section 是真并发的，写外层局部就是数据
+/// 竞争，编译期会拒绝（要用 AtomicInt / 共享对象 / `parallel for` 归约）。
+///
+/// 每个 section 打印**同一行**（并行完成顺序不定），这样 native 与解释器
+/// 的输出逐字节可比。
+class Bag {
+    String name = "";
+    int n = 0;
+
+    Bag(String name, int n) {
+        this.name = name;
+        this.n = n;
+    }
+
+    int doubled() {
+        return this.n * 2;
+    }
+}
+
+/// 三个 section 都读同一批捕获（形参 tag / seed / sizes，局部对象 bag）。
+void captureProbe(String tag, int seed, List<int> sizes) {
+    Bag bag = Bag(tag, seed);
+    parallel {
+        section { print(tag + " seed=" + seed.toString() + " sizes=" + sizes.length.toString() + " bag=" + bag.doubled().toString()); }
+        section { print(tag + " seed=" + seed.toString() + " sizes=" + sizes.length.toString() + " bag=" + bag.doubled().toString()); }
+        section { print(tag + " seed=" + seed.toString() + " sizes=" + sizes.length.toString() + " bag=" + bag.doubled().toString()); }
+    }
+}
+
+int main() {
+    int seed = 7;
+    String label = "worker";
+    List<int> sizes = [10, 20, 30];
+
+    // 1) 直接读外层局部（int / String / List）
+    parallel {
+        section { print("seed=" + seed.toString()); }
+        section { print("seed=" + seed.toString()); }
+    }
+    // 单个 section 确定顺序的输出（捕获 String 与 List）
+    parallel {
+        section { print(label + ":" + sizes.length.toString()); }
+    }
+
+    // 2) 形参 + 局部对象 + 集合
+    captureProbe("probe", seed, sizes);
+
+    // 3) 捕获 for 的循环变量
+    int rounds = 0;
+    for (int round = 0; round < 2; round++) {
+        parallel {
+            section { print("round=" + round.toString() + " seed=" + seed.toString()); }
+            section { print("round=" + round.toString() + " seed=" + seed.toString()); }
+        }
+        rounds = rounds + 1;   // 写在外层、不是 section 里，合法
+    }
+    print("rounds=" + rounds.toString());
+
+    // 4) 嵌套在 if 里的 parallel 一样能捕获
+    if (seed > 0) {
+        parallel {
+            section { print("nested=" + (seed * 2).toString()); }
+        }
+    }
+
+    print("done");
+    return 0;
+}

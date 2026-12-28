@@ -748,13 +748,21 @@ impl Checker {fn collect_classes(&mut self, unit: &CompilationUnit) {
                     .iter()
                     .map(|value| self.check_expression(value))
                     .collect::<Vec<_>>();
-                let matches = parent_ctors.iter().any(|expected| {
-                    expected.len() == actual.len()
-                        && expected
-                            .iter()
-                            .zip(&actual)
-                            .all(|(e, a)| self.is_assignable(e, a))
-                });
+                // A parent class with no explicit constructor still has an
+                // implicit zero-argument one. Without this fallback
+                // `class Kid inherit Base { Kid() { ... } }` failed with S0079
+                // whenever `Base` had no constructor of its own.
+                let matches = if parent_ctors.is_empty() {
+                    actual.is_empty()
+                } else {
+                    parent_ctors.iter().any(|expected| {
+                        expected.len() == actual.len()
+                            && expected
+                                .iter()
+                                .zip(&actual)
+                                .all(|(e, a)| self.is_assignable(e, a))
+                    })
+                };
                 if !matches {
                     self.diagnostics.push(Diagnostic::error(
                         "S0079",
@@ -842,6 +850,9 @@ impl Checker {fn collect_classes(&mut self, unit: &CompilationUnit) {
                         self.classes[&name].span,
                         format!("inheritance cycle: {}", cycle.join(" -> ")),
                     ));
+                    // Continue diagnostics on an acyclic hierarchy. Otherwise
+                    // even a missing operator would walk the cycle forever.
+                    self.classes.get_mut(&value).unwrap().superclass = None;
                     break;
                 }
                 seen.push(value.clone());
@@ -881,42 +892,7 @@ impl Checker {fn collect_classes(&mut self, unit: &CompilationUnit) {
                     .iter()
                     .any(|value| value.name.text == "operator");
                 if marked_operator {
-                    let name = method.function.name.text.as_str();
-                    if operator_kind(name).is_none() {
-                        self.diagnostics.push(Diagnostic::error(
-                            "S0090",
-                            method.function.name.span,
-                            format!("unsupported @operator method `{name}`"),
-                        ));
-                    }
-                    let expected_parameters = if name == "__set__" { 2 } else { 1 };
-                    if method.is_static || method.function.parameters.len() != expected_parameters {
-                        self.diagnostics.push(Diagnostic::error(
-                            "S0091",
-                            method.function.name.span,
-                            format!(
-                                "@operator method `{name}` must be an instance method with exactly {expected_parameters} parameter(s)"
-                            ),
-                        ));
-                    }
-                    if name == "__set__"
-                        && self.resolve_type(&method.function.return_type) != Type::Void
-                    {
-                        self.diagnostics.push(Diagnostic::error(
-                            "S0093",
-                            method.function.return_type.span,
-                            "@operator method `__set__` must return `void`",
-                        ));
-                    }
-                    if is_comparison_operator_name(name)
-                        && self.resolve_type(&method.function.return_type) != Type::Bool
-                    {
-                        self.diagnostics.push(Diagnostic::error(
-                            "S0092",
-                            method.function.return_type.span,
-                            "comparison @operator methods must return `bool`",
-                        ));
-                    }
+                    self.validate_operator(method);
                 }
                 let inherited = self
                     .classes
@@ -985,28 +961,37 @@ impl Checker {fn collect_classes(&mut self, unit: &CompilationUnit) {
         }
     }
 
-    fn lookup_method_in_hierarchy(&self, class_name: &str, method: &str) -> Option<FunctionInfo> {
-        let mut current = Some(class_name.to_owned());
+    /// Finds a field on `class_name` or any ancestor. Member reads already walk
+    /// the hierarchy; field assignment must agree with them, otherwise a
+    /// subclass cannot set a field it inherited.
+    fn lookup_field_in_hierarchy(&self, class_name: &str, field: &str) -> Option<FieldInfo> {
+        let mut current = Some(class_name);
         while let Some(name) = current {
-            let class = self.classes.get(&name)?;
+            let class = self.classes.get(name)?;
+            if let Some(value) = class.fields.get(field) {
+                return Some(value.clone());
+            }
+            current = class.superclass.as_deref();
+        }
+        None
+    }
+
+    fn lookup_method_in_hierarchy(&self, class_name: &str, method: &str) -> Option<FunctionInfo> {
+        let mut current = Some(class_name);
+        while let Some(name) = current {
+            let class = self.classes.get(name)?;
             if let Some(value) = class.methods.get(method) {
                 return Some(value.clone());
             }
-            current = class.superclass.clone();
+            current = class.superclass.as_deref();
         }
         None
     }
 
     fn lookup_operator_method(&self, class_name: &str, method: &str) -> Option<FunctionInfo> {
-        let mut current = Some(class_name.to_owned());
-        while let Some(name) = current {
-            let class = self.classes.get(&name)?;
-            if let Some(value) = class.methods.get(method).filter(|value| value.is_operator) {
-                return Some(value.clone());
-            }
-            current = class.superclass.clone();
-        }
-        None
+        // An ordinary overriding method hides an inherited operator.
+        self.lookup_method_in_hierarchy(class_name, method)
+            .filter(|info| info.is_operator && !info.is_static)
     }
 
     }

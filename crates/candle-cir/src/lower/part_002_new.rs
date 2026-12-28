@@ -141,7 +141,9 @@ impl<'a> FunctionBuilder<'a> {
             // Static expression functions do not use source function parameters/body.
             // A compact synthetic declaration is leaked for the duration of lowering.
             Box::leak(Box::new(FunctionDeclaration {
+                annotations: Vec::new(),
                 is_closure: false,
+                is_external: false,
                 closure_capture_types: vec![],
                 mode: FunctionMode::Sync,
                 return_type: TypeRef {
@@ -214,9 +216,20 @@ impl<'a> FunctionBuilder<'a> {
         return_type: CirType,
         parameters: Vec<Parameter>,
     ) -> Function {
+        self.finish_function_external(name, return_type, parameters, false)
+    }
+
+    fn finish_function_external(
+        self,
+        name: String,
+        return_type: CirType,
+        parameters: Vec<Parameter>,
+        is_external: bool,
+    ) -> Function {
         Function {
             name,
             return_type,
+            is_external,
             async_resume: self.async_resume,
             generator_resume: self.generator_resume,
             generator_close: false,
@@ -235,6 +248,20 @@ impl<'a> FunctionBuilder<'a> {
                 })
                 .collect(),
         }
+    }
+
+    // Async frames reserve slot zero for the future or stream, while sync*
+    // starts at zero. Constructors always use dense, zero-based local IDs.
+    fn constructor_bindings(
+        frame: &[Local],
+        slots: &[(String, CirType, LocalId)],
+    ) -> (Vec<Local>, Vec<Parameter>) {
+        slots.iter().enumerate().map(|(index, (name, ty, slot))| {
+            let id = index as LocalId;
+            let local = Local { id, ..frame[*slot as usize].clone() };
+            let parameter = Parameter { name: name.clone(), ty: *ty, local: id };
+            (local, parameter)
+        }).unzip()
     }
 
     fn lower_async(mut self) -> Result<Vec<Function>, LowerError> {
@@ -291,11 +318,13 @@ impl<'a> FunctionBuilder<'a> {
                 value_type: result_type,
             });
         }
+        self.preserve_suspended_values();
         let frame_locals = self.locals.clone();
         let frame_mask = generator_reference_mask(&frame_locals);
         let resume = Function {
             name: resume_name.clone(),
             return_type: CirType::Void,
+            is_external: false,
             async_resume: true,
             generator_resume: false,
             generator_close: false,
@@ -318,19 +347,8 @@ impl<'a> FunctionBuilder<'a> {
                 })
                 .collect(),
         };
-        let constructor_locals = frame_locals
-            .iter()
-            .filter(|local| slot_parameters.iter().any(|(_, _, id)| *id == local.id))
-            .cloned()
-            .collect();
-        let constructor_parameters = slot_parameters
-            .iter()
-            .map(|(name, ty, local)| Parameter {
-                name: name.clone(),
-                ty: *ty,
-                local: *local,
-            })
-            .collect();
+        let (constructor_locals, constructor_parameters) =
+            Self::constructor_bindings(&frame_locals, &slot_parameters);
         let mut value_types = vec![future_type];
         let mut instructions = vec![Instruction::AsyncFutureNew {
             result: 0,
@@ -339,12 +357,12 @@ impl<'a> FunctionBuilder<'a> {
             slot_count: frame_locals.len(),
             reference_mask: frame_mask,
         }];
-        for (_, ty, local) in &slot_parameters {
+        for (id, (_, ty, local)) in slot_parameters.iter().enumerate() {
             let value = value_types.len() as ValueId;
             value_types.push(*ty);
             instructions.push(Instruction::Load {
                 result: value,
-                local: *local,
+                local: id as LocalId,
             });
             instructions.push(Instruction::AsyncSetSlot {
                 future: 0,
@@ -356,6 +374,7 @@ impl<'a> FunctionBuilder<'a> {
         let constructor = Function {
             name: native_name,
             return_type: future_type,
+            is_external: false,
             async_resume: false,
             generator_resume: false,
             generator_close: false,
@@ -416,6 +435,7 @@ impl<'a> FunctionBuilder<'a> {
             self.terminate(Terminator::StreamComplete { owner: stream });
         }
         let close_states = self.generator_close_states.clone();
+        self.preserve_suspended_values();
         let frame_locals = self.locals.clone();
         let frame_mask = generator_reference_mask(&frame_locals);
         let close = self.build_stream_close_function(
@@ -427,6 +447,7 @@ impl<'a> FunctionBuilder<'a> {
         let resume = Function {
             name: resume_name.clone(),
             return_type: CirType::Void,
+            is_external: false,
             async_resume: true,
             generator_resume: true,
             generator_close: false,
@@ -455,19 +476,8 @@ impl<'a> FunctionBuilder<'a> {
                 "async* generator return type must lower to Stream<T>",
             ));
         };
-        let constructor_locals = frame_locals
-            .iter()
-            .filter(|local| slot_parameters.iter().any(|(_, _, id)| *id == local.id))
-            .cloned()
-            .collect();
-        let constructor_parameters = slot_parameters
-            .iter()
-            .map(|(name, ty, local)| Parameter {
-                name: name.clone(),
-                ty: *ty,
-                local: *local,
-            })
-            .collect();
+        let (constructor_locals, constructor_parameters) =
+            Self::constructor_bindings(&frame_locals, &slot_parameters);
         let mut value_types = vec![return_type];
         let mut instructions = vec![Instruction::StreamNew {
             result: 0,
@@ -477,12 +487,12 @@ impl<'a> FunctionBuilder<'a> {
             slot_count: frame_locals.len(),
             reference_mask: frame_mask,
         }];
-        for (_, ty, local) in &slot_parameters {
+        for (id, (_, ty, local)) in slot_parameters.iter().enumerate() {
             let value = value_types.len() as ValueId;
             value_types.push(*ty);
             instructions.push(Instruction::Load {
                 result: value,
-                local: *local,
+                local: id as LocalId,
             });
             instructions.push(Instruction::StreamSetSlot {
                 stream: 0,
@@ -493,6 +503,7 @@ impl<'a> FunctionBuilder<'a> {
         let constructor = Function {
             name: native_name,
             return_type,
+            is_external: false,
             async_resume: false,
             generator_resume: false,
             generator_close: false,
@@ -577,6 +588,7 @@ impl<'a> FunctionBuilder<'a> {
         let resume = Function {
             name: resume_name.clone(),
             return_type: CirType::Bool,
+            is_external: false,
             async_resume: false,
             generator_resume: true,
             generator_close: false,
@@ -606,21 +618,10 @@ impl<'a> FunctionBuilder<'a> {
                 "sync* generator return type must lower to Iterable<T>",
             ));
         };
-        let constructor_locals = frame_locals
-            .iter()
-            .filter(|local| slot_parameters.iter().any(|(_, _, id)| *id == local.id))
-            .cloned()
-            .collect::<Vec<_>>();
-        let mut constructor_parameters = Vec::new();
+        let (constructor_locals, constructor_parameters) =
+            Self::constructor_bindings(&frame_locals, &slot_parameters);
         let mut value_types = Vec::new();
         let mut instructions = Vec::new();
-        for (name, ty, local) in &slot_parameters {
-            constructor_parameters.push(Parameter {
-                name: name.clone(),
-                ty: *ty,
-                local: *local,
-            });
-        }
         let generator_value = value_types.len() as ValueId;
         value_types.push(return_type);
         instructions.push(Instruction::GeneratorNew {
@@ -631,12 +632,12 @@ impl<'a> FunctionBuilder<'a> {
             slot_count: frame_locals.len(),
             reference_mask: frame_mask,
         });
-        for (_, ty, local) in &slot_parameters {
+        for (id, (_, ty, local)) in slot_parameters.iter().enumerate() {
             let value = value_types.len() as ValueId;
             value_types.push(*ty);
             instructions.push(Instruction::Load {
                 result: value,
-                local: *local,
+                local: id as LocalId,
             });
             instructions.push(Instruction::GeneratorSetSlot {
                 generator: generator_value,
@@ -647,6 +648,7 @@ impl<'a> FunctionBuilder<'a> {
         let constructor = Function {
             name: native_name,
             return_type,
+            is_external: false,
             async_resume: false,
             generator_resume: false,
             generator_close: false,
@@ -711,6 +713,7 @@ impl<'a> FunctionBuilder<'a> {
         Ok(Function {
             name,
             return_type: CirType::Bool,
+            is_external: false,
             async_resume: false,
             generator_resume: false,
             generator_close: true,
@@ -784,6 +787,7 @@ impl<'a> FunctionBuilder<'a> {
                 .map(|(name, _)| name.clone())
                 .unwrap_or_else(|| self.source.name.text.clone()),
             return_type,
+            is_external: false,
             async_resume: self.async_resume,
             generator_resume: self.generator_resume,
             generator_close: false,
@@ -892,10 +896,6 @@ impl<'a> FunctionBuilder<'a> {
     /// `pending_exception`.  Unlike `throw` (which always raises) this must
     /// branch: continue normally when nothing is pending.
     fn propagate_pending_exception_now(&mut self) -> Result<(), LowerError> {
-        if self.exception_targets.last().is_some() {
-            self.check_pending_exception_now();
-            return Ok(());
-        }
         let pending = self.value(CirType::Bool);
         self.emit(Instruction::ExceptionHas { result: pending });
         let continue_block = self.new_block();
@@ -906,75 +906,15 @@ impl<'a> FunctionBuilder<'a> {
             else_block: continue_block,
         });
         self.current = failed_block;
-        self.lower_active_finalizers()?;
-        if self.current_block().terminator.is_none() {
-            if self.async_resume {
-                let exception = self.value(CirType::Ptr);
-                self.emit(Instruction::ExceptionTake { result: exception });
-                let owner_local = self
-                    .async_owner
-                    .ok_or_else(|| error("async owner missing"))?;
-                let owner = self.value(CirType::Ptr);
-                self.emit(Instruction::Load {
-                    result: owner,
-                    local: owner_local,
-                });
-                if self.generator_resume {
-                    self.terminate(Terminator::StreamFail { owner, error: exception });
-                } else {
-                    self.terminate(Terminator::AsyncFail { owner, error: exception });
-                }
-            } else {
-                self.terminate(Terminator::ExceptionReturn);
-            }
-        }
-        self.current = continue_block;
-        Ok(())
-    }
-
-    fn propagate_await_exception(&mut self) -> Result<(), LowerError> {
-        if let Some((_, _, finalizer_depth)) = self.exception_targets.last().copied() {
-            self.lower_active_finalizers_to(finalizer_depth)?;
-            if self.current_block().terminator.is_none() {
-                self.check_pending_exception_now();
-            }
-            return Ok(());
-        }
-
-        let pending = self.value(CirType::Bool);
-        self.emit(Instruction::ExceptionHas { result: pending });
-        let failed_block = self.new_block();
-        let continue_block = self.new_block();
-        self.terminate(Terminator::Branch {
-            condition: pending,
-            then_block: failed_block,
-            else_block: continue_block,
-        });
-
-        self.current = failed_block;
-        let exception = self.value(CirType::Ptr);
-        self.emit(Instruction::ExceptionTake { result: exception });
-        self.lower_active_finalizers()?;
-        if self.current_block().terminator.is_none() {
-            let owner_local = self
-                .async_owner
-                .ok_or_else(|| error("async owner missing"))?;
-            let owner = self.value(CirType::Ptr);
-            self.emit(Instruction::Load {
-                result: owner,
-                local: owner_local,
-            });
-            if self.generator_resume {
-                self.terminate(Terminator::StreamFail {
-                    owner,
-                    error: exception,
-                });
-            } else {
-                self.terminate(Terminator::AsyncFail {
-                    owner,
-                    error: exception,
-                });
-            }
+        if self.exception_targets.is_empty() && self.active_finalizers.is_empty() && !self.async_resume {
+            // Keep the pending slot intact when returning straight to the caller.
+            self.terminate(Terminator::ExceptionReturn);
+        } else {
+            // Cleanup itself can call throwing methods. Clear the pending slot
+            // first so they cannot see this exception and abort the cleanup.
+            let exception = self.value(CirType::Ptr);
+            self.emit(Instruction::ExceptionTake { result: exception });
+            self.route_exception_value(exception)?;
         }
         self.current = continue_block;
         Ok(())

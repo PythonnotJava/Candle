@@ -1,0 +1,19 @@
+/// 计算矩形面积。
+/// @param width 宽度
+/// @param height 高度
+/// @return 面积
+double area(double width, double height) => width * height;
+
+@registerWrapper(name: "rectangle_area", timeout: 1000)
+double rectangleArea(double width, double height) => area(width, height);
+
+/// 生成问候语。
+/// @param name 称呼
+/// @param greeting 问候词
+@register()
+String greet(String name, {String greeting = "你好"}) => greeting + "，" + name;
+
+int main() {
+    print(greet("Candle"));
+    return 0;
+}

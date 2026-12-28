@@ -2,7 +2,8 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    fs,
+    env, fs,
+    ffi::OsStr,
     path::{Path, PathBuf},
 };
 
@@ -24,6 +25,8 @@ pub struct LoadedModule {
     pub path: PathBuf,
     pub source: SourceFile,
     pub unit: CompilationUnit,
+    /// Resolved once by the loader, in the same order as unit.imports.
+    pub dependencies: Vec<ModuleId>,
     /// True for the automatically loaded prelude modules. Their top-level
     /// declarations keep their written names and are visible everywhere, so a
     /// program can use `Array<double>`, `DType.Float`, `int.toString()` without
@@ -50,107 +53,182 @@ impl ModuleGraph {
             .find(|module| &module.id == entry)
             .ok_or("entry module is missing")?;
         let mut declarations = Vec::new();
+        let mut doc_scopes = HashMap::new();
 
-        for module in &self.modules {
-            let is_entry = &module.id == entry;
-            let keep_name = is_entry || module.prelude;
-            let own_names: HashMap<String, String> = module
-                .unit
-                .declarations
-                .iter()
-                .map(|declaration| {
-                    let name = declaration_name(declaration).to_owned();
-                    let linked = if keep_name {
-                        name.clone()
-                    } else {
-                        mangle(module.source.id(), &name)
-                    };
-                    (name, linked)
-                })
-                .collect();
-            let mut visible = own_names.clone();
-            // Prelude names (Array, DType, Slice, ...) are in scope everywhere.
-            if !module.prelude {
-                for prelude in &self.modules {
-                    if !prelude.prelude {
+        // Keep the defining symbol through re-exports. No path searches or
+        // canonicalization during linking, even for a large import diamond.
+        let entry_names: HashSet<_> = entry_module.unit.declarations.iter()
+            .map(declaration_name).collect();
+        let own: Vec<_> = self.modules.iter().map(|module| {
+            module.unit.declarations.iter().filter_map(|decl| {
+                if matches!(decl, Declaration::Extension(_)) {
+                    return None;
+                }
+                let name = declaration_name(decl);
+                let external = matches!(decl, Declaration::Function(f) if f.is_external);
+                // An entry declaration shadows a prelude helper. Preserve
+                // the latter's identity inside other prelude/library modules.
+                let keep = &module.id == entry || (module.prelude && !entry_names.contains(name));
+                let target = if keep || external {
+                    name.to_owned()
+                } else {
+                    mangle(module.source.id(), name)
+                };
+                Some((name.to_owned(), target))
+            }).collect::<HashMap<_, _>>()
+        }).collect();
+        let indices: HashMap<_, _> = self.modules.iter().enumerate()
+            .map(|(i, m)| (&m.id, i)).collect();
+        let dependencies = self.modules.iter().map(|module| {
+            if module.dependencies.len() != module.unit.imports.len() {
+                return Err(format!("incomplete dependencies for module {}", module.id.0));
+            }
+            module.dependencies.iter().map(|id| indices.get(id).copied()
+                .ok_or_else(|| format!("missing dependency {}", id.0)))
+                .collect::<Result<Vec<_>, _>>()
+        }).collect::<Result<Vec<_>, _>>()?;
+        let mut exports: Vec<_> = self.modules.iter().zip(&own).map(|(module, names)| {
+            let mut table = names.clone();
+            match module.unit.exports.as_ref().map(|e| &e.selection) {
+                Some(ExportSelection::Only(list)) =>
+                    table.retain(|name, _| list.iter().any(|n| &n.text == name)),
+                Some(ExportSelection::Except(list)) =>
+                    table.retain(|name, _| !list.iter().any(|n| &n.text == name)),
+                _ => {}
+            }
+            table
+        }).collect();
+
+        // Only an explicit export list may forward imported names. Revisit
+        // cyclic imports until no new bindings appear. Every step adds a
+        // previously missing name, so a cycle without a definition terminates.
+        loop {
+            let mut changed = false;
+            for (i, module) in self.modules.iter().enumerate() {
+                let Some(ExportSelection::Only(names)) =
+                    module.unit.exports.as_ref().map(|e| &e.selection) else { continue };
+                for name in names {
+                    if exports[i].contains_key(&name.text) {
                         continue;
                     }
-                    for declaration in &prelude.unit.declarations {
-                        // `reflect` extensions are anonymous (`<extension>`), they
-                        // are found by type, not by name, so they must not be
-                        // injected into the name table (every file has one).
-                        if matches!(declaration, Declaration::Extension(_)) {
-                            continue;
+                    for (import, &dep) in module.unit.imports.iter().zip(&dependencies[i]) {
+                        if import.alias.is_none() && selected(&import.selection, &name.text) {
+                            if let Some(target) = exports[dep].get(&name.text).cloned() {
+                                exports[i].insert(name.text.clone(), target);
+                                changed = true;
+                                break;
+                            }
                         }
-                        let name = declaration_name(declaration).to_owned();
-                        if visible.contains_key(&name) {
-                            continue;
-                        }
-                        visible.insert(name.clone(), name);
                     }
                 }
             }
-            let mut aliases: HashMap<String, HashMap<String, String>> = HashMap::new();
-            let parent = module.path.parent().unwrap_or(Path::new("."));
+            if !changed { break; }
+        }
 
-            for import in &module.unit.imports {
-                let dependency_path = normalize(&resolve_import(
-                    parent,
-                    import.path.iter().map(|part| part.text.as_str()),
-                )?)?;
-                let dependency = self
-                    .modules
-                    .iter()
-                    .find(|candidate| candidate.path == dependency_path)
-                    .ok_or_else(|| {
-                        format!(
-                            "loaded dependency `{}` is missing",
-                            dependency_path.display()
-                        )
-                    })?;
-                let exported = exported_name_set(&dependency.unit);
+        let prelude: HashMap<_, _> = self.modules.iter().zip(&own)
+            .filter(|(m, _)| m.prelude)
+            .flat_map(|(_, names)| names.iter().map(|(k,v)| (k.clone(), v.clone())))
+            .collect();
+        for (i, module) in self.modules.iter().enumerate() {
+            let own_names = &own[i];
+            let mut visible = prelude.clone();
+            visible.extend(own_names.clone());
+            let mut aliases = HashMap::new();
+            for (import, &dep) in module.unit.imports.iter().zip(&dependencies[i]) {
+                let table = &exports[dep];
                 if let ImportSelection::Only(requested) = &import.selection {
                     for name in requested {
-                        if !exported.contains(&name.text) {
+                        if !table.contains_key(&name.text) {
                             return Err(format!(
                                 "module `{}` does not export `{}`",
-                                dependency.id.0, name.text
+                                self.modules[dep].id.0, name.text
                             ));
                         }
                     }
                 }
-                let selected = select_imported_names(&exported, &import.selection);
-                let linked: HashMap<String, String> = selected
-                    .into_iter()
-                    .map(|name| (name.clone(), mangle(dependency.source.id(), &name)))
-                    .collect();
                 if let Some(alias) = &import.alias {
-                    aliases.insert(alias.text.clone(), linked);
-                } else {
-                    for (name, target) in linked {
-                        if visible.insert(name.clone(), target).is_some() {
+                    aliases.insert(alias.text.clone(), table.clone());
+                    continue;
+                }
+                for (name, target) in table {
+                    if !selected(&import.selection, name) { continue; }
+                    if let Some(old) = visible.get(name) {
+                        // A direct import and a facade can refer to the same
+                        // declaration. Distinct definitions still conflict.
+                        if old != target {
                             return Err(format!(
-                                "imported name `{name}` conflicts in module `{}`",
-                                module.id.0
+                                "imported name `{name}` conflicts in module `{}`", module.id.0
                             ));
                         }
+                    } else {
+                        visible.insert(name.clone(), target.clone());
                     }
                 }
             }
 
             for declaration in &module.unit.declarations {
                 let mut declaration = declaration.clone();
-                rewrite_declaration(&mut declaration, &own_names, &visible, &aliases)?;
+                rewrite_declaration(&mut declaration, own_names, &visible, &aliases)?;
                 declarations.push(declaration);
+            }
+            // Only retain name resolution tables for modules that can query
+            // documentation. Local shadowing is resolved by the scoped binder.
+            if module.source.text().contains("docOf") && !visible.contains_key("docOf") {
+                for import in &module.unit.imports {
+                    if let Some(alias) = &import.alias {
+                        if let Some(table) = aliases.get_mut(&alias.text) {
+                            table.retain(|name, _| selected(&import.selection, name));
+                        }
+                    }
+                }
+                doc_scopes.insert(module.source.id(), candle_bind::DocScope { visible, aliases });
             }
         }
 
-        Ok(CompilationUnit {
+        if std::env::var_os("CANDLE_DUMP_LINKED").is_some() {
+            eprintln!("=== linked unit declarations ===");
+            for declaration in &declarations {
+                match declaration {
+                    Declaration::Class(class) => {
+                        eprintln!(
+                            "class {} fields={} methods={}",
+                            class.name.text,
+                            class.fields.len(),
+                            class.methods.len()
+                        );
+                        for field in &class.fields {
+                            eprintln!("   field {} init={}", field.name.text, field.initializer.is_some());
+                        }
+                    }
+                    Declaration::Function(function) => {
+                        eprintln!("fn {}", function.name.text);
+                    }
+                    Declaration::Extension(extension) => {
+                        eprintln!("extension {:?}", extension.target);
+                    }
+                    Declaration::TypeAlias(alias) => eprintln!("alias {}", alias.name.text),
+                }
+            }
+        }
+        let mut unit = CompilationUnit {
             imports: entry_module.unit.imports.clone(),
             exports: entry_module.unit.exports.clone(),
             declarations,
+            documentation: self.modules.iter()
+                .flat_map(|module| module.unit.documentation.iter().cloned()).collect(),
             span: entry_module.unit.span,
-        })
+        };
+        candle_bind::resolve_documentation(&mut unit, doc_scopes).map_err(|error| {
+            if let Some(span) = error.span {
+                if let Some(source) = self.source(span.file) {
+                    if let Some((line, column)) = source.line_column(span.start) {
+                        return format!("{}:{line}:{column}: {}", source.name(), error.message);
+                    }
+                }
+            }
+            error.message
+        })?;
+        Ok(unit)
     }
 
     pub fn source(&self, file: FileId) -> Option<&SourceFile> {
@@ -165,45 +243,36 @@ fn mangle(file: FileId, name: &str) -> String {
     format!("__candle_m{}_{}", file.0, name)
 }
 
-fn exported_name_set(unit: &CompilationUnit) -> HashSet<String> {
-    let all: HashSet<String> = unit
-        .declarations
-        .iter()
-        .map(|declaration| declaration_name(declaration).to_owned())
-        .collect();
-    match unit.exports.as_ref().map(|export| &export.selection) {
-        None | Some(ExportSelection::All) => all,
-        Some(ExportSelection::Only(names)) => names
-            .iter()
-            .filter_map(|name| all.contains(&name.text).then(|| name.text.clone()))
-            .collect(),
-        Some(ExportSelection::Except(names)) => {
-            let excluded: HashSet<_> = names.iter().map(|name| name.text.as_str()).collect();
-            all.into_iter()
-                .filter(|name| !excluded.contains(name.as_str()))
-                .collect()
-        }
+fn selected(selection: &ImportSelection, name: &str) -> bool {
+    match selection {
+        ImportSelection::All => true,
+        ImportSelection::Only(names) => names.iter().any(|n| n.text == name),
+        ImportSelection::Except(names) => !names.iter().any(|n| n.text == name),
     }
 }
 
-fn select_imported_names(
-    exported: &HashSet<String>,
-    selection: &ImportSelection,
-) -> HashSet<String> {
-    match selection {
-        ImportSelection::All => exported.clone(),
-        ImportSelection::Only(names) => names
-            .iter()
-            .filter_map(|name| exported.contains(&name.text).then(|| name.text.clone()))
-            .collect(),
-        ImportSelection::Except(names) => {
-            let excluded: HashSet<_> = names.iter().map(|name| name.text.as_str()).collect();
-            exported
-                .iter()
-                .filter(|name| !excluded.contains(name.as_str()))
-                .cloned()
-                .collect()
+/// Rewrites type references the same way identifiers are rewritten.
+///
+/// `rewrite_expression` only touches *expressions*, so after a module's
+/// declarations are mangled a class name mentioned in a *type* position
+/// (`Widget box()`, `List<Widget> children`, `Widget? hit`) still spells the
+/// original name and the semantic pass rejects it with "unknown type `Widget`".
+/// Types have to be rewritten in lock step with them.
+fn rewrite_type(
+    ty: &mut candle_ast::TypeRef,
+    visible: &HashMap<String, String>,
+    aliases: &HashMap<String, HashMap<String, String>>,
+) {
+    if let Some(replacement) = visible.get(&ty.name.text) {
+        ty.name.text = replacement.clone();
+    } else if let Some(alias) = aliases.get(&ty.name.text) {
+        // `import x as y` style aliases: `y.SomeType` is stored per module.
+        if let Some(replacement) = alias.get(&ty.name.text) {
+            ty.name.text = replacement.clone();
         }
+    }
+    for argument in &mut ty.arguments {
+        rewrite_type(argument, visible, aliases);
     }
 }
 
@@ -215,16 +284,19 @@ fn rewrite_declaration(
 ) -> Result<(), String> {
     match declaration {
         Declaration::Extension(extension) => {
+            rewrite_type(&mut extension.target, visible, aliases);
             for method in &mut extension.methods {
-                rewrite_block(&mut method.function.body, visible, aliases)?;
+                rewrite_function(&mut method.function, visible, aliases)?;
             }
             for field in &mut extension.fields {
+                rewrite_type(&mut field.ty, visible, aliases);
                 if let Some(value) = &mut field.initializer {
                     rewrite_expression(value, visible, aliases)?;
                 }
             }
         }
         Declaration::TypeAlias(alias) => {
+            rewrite_type(&mut alias.target, visible, aliases);
             alias.name.text = own_names
                 .get(&alias.name.text)
                 .cloned()
@@ -235,20 +307,37 @@ fn rewrite_declaration(
                 .get(&function.name.text)
                 .cloned()
                 .unwrap_or_else(|| function.name.text.clone());
-            rewrite_block(&mut function.body, visible, aliases)?;
+            rewrite_function(function, visible, aliases)?;
         }
         Declaration::Class(class) => {
             class.name.text = own_names
                 .get(&class.name.text)
                 .cloned()
                 .unwrap_or_else(|| class.name.text.clone());
+            if let Some(superclass) = &mut class.superclass {
+                rewrite_type(superclass, visible, aliases);
+            }
+            for interface in &mut class.interfaces {
+                rewrite_type(interface, visible, aliases);
+            }
             for constructor in &mut class.constructors {
+                for parameter in &mut constructor.parameters {
+                    if let candle_ast::ConstructorParameter::Value(value) = parameter {
+                        rewrite_parameter(value, visible, aliases)?;
+                    }
+                }
+                if let Some(args) = &mut constructor.super_arguments {
+                    for arg in args {
+                        rewrite_expression(arg, visible, aliases)?;
+                    }
+                }
                 rewrite_block(&mut constructor.body, visible, aliases)?;
             }
             for method in &mut class.methods {
-                rewrite_block(&mut method.function.body, visible, aliases)?;
+                rewrite_function(&mut method.function, visible, aliases)?;
             }
             for field in &mut class.fields {
+                rewrite_type(&mut field.ty, visible, aliases);
                 if let Some(value) = &mut field.initializer {
                     rewrite_expression(value, visible, aliases)?;
                 }
@@ -256,6 +345,33 @@ fn rewrite_declaration(
         }
     }
     Ok(())
+}
+
+fn rewrite_parameter(
+    parameter: &mut candle_ast::Parameter,
+    visible: &HashMap<String, String>,
+    aliases: &HashMap<String, HashMap<String, String>>,
+) -> Result<(), String> {
+    rewrite_type(&mut parameter.ty, visible, aliases);
+    if let Some(default) = &mut parameter.default_value {
+        rewrite_expression(default, visible, aliases)?;
+    }
+    Ok(())
+}
+
+fn rewrite_function(
+    function: &mut candle_ast::FunctionDeclaration,
+    visible: &HashMap<String, String>,
+    aliases: &HashMap<String, HashMap<String, String>>,
+) -> Result<(), String> {
+    rewrite_type(&mut function.return_type, visible, aliases);
+    for parameter in &mut function.parameters {
+        rewrite_parameter(parameter, visible, aliases)?;
+    }
+    for capture in &mut function.closure_capture_types {
+        rewrite_type(capture, visible, aliases);
+    }
+    rewrite_block(&mut function.body, visible, aliases)
 }
 
 fn rewrite_block(
@@ -277,6 +393,9 @@ fn rewrite_statement(
     match statement {
         Statement::Block(block) => rewrite_block(block, visible, aliases)?,
         Statement::Variable(value) => {
+            if let Some(ty) = &mut value.ty {
+                rewrite_type(ty, visible, aliases);
+            }
             if let Some(expression) = &mut value.initializer {
                 rewrite_expression(expression, visible, aliases)?;
             }
@@ -308,6 +427,7 @@ fn rewrite_statement(
             rewrite_block(&mut value.body, visible, aliases)?;
         }
         Statement::ForEach(value) => {
+            rewrite_type(&mut value.variable_type, visible, aliases);
             rewrite_expression(&mut value.iterable, visible, aliases)?;
             rewrite_block(&mut value.body, visible, aliases)?;
         }
@@ -340,6 +460,9 @@ fn rewrite_statement(
         Statement::Try(value) => {
             rewrite_block(&mut value.body, visible, aliases)?;
             for clause in &mut value.catches {
+                if let Some(ty) = &mut clause.exception_type {
+                    rewrite_type(ty, visible, aliases);
+                }
                 rewrite_block(&mut clause.body, visible, aliases)?;
             }
             if let Some(block) = &mut value.finalizer {
@@ -363,7 +486,17 @@ fn rewrite_expression(
                 }
             }
         }
-        Expression::Lambda { body, .. } => rewrite_block(body, visible, aliases)?,
+        Expression::Lambda {
+            parameters, body, local_type, ..
+        } => {
+            if let Some(ty) = local_type {
+                rewrite_type(ty, visible, aliases);
+            }
+            for parameter in parameters {
+                rewrite_parameter(parameter, visible, aliases)?;
+            }
+            rewrite_block(body, visible, aliases)?
+        }
         Expression::Closure { captures, .. } => {
             for capture in captures {
                 rewrite_expression(capture, visible, aliases)?;
@@ -379,9 +512,38 @@ fn rewrite_expression(
         Expression::ClosureSelf { .. } | Expression::ClosureCapture { .. } => {}
         Expression::NamedArgument { value, .. } => rewrite_expression(value, visible, aliases)?,
         Expression::TypeApply {
-            callee: expression, ..
+            callee: expression,
+            arguments,
+            ..
+        } => {
+            // `Map<int, List<Leaf>>()` / `Box<Leaf>(..)` — the type arguments
+            // must be renamed in lock step with the class declaration itself.
+            // Without this a generic class from an imported module kept its
+            // original name ("Leaf") while the declaration side became
+            // `__candle_m1_Leaf`, and the type checker saw two different
+            // types (`Map__int__List__Leaf` vs `Map__int__List____candle_m1_Leaf`).
+            for argument in arguments.iter_mut() {
+                rewrite_type(argument, visible, aliases);
+            }
+            // The callee is a *generic* declaration from another module:
+            // `id<Box>(a)` in an importing module is `TypeApply { callee: Name("id") }`.
+            // The plain `Expression::Name` arm is a deliberate no-op (a bare name
+            // in expression position is usually a local), so without renaming it
+            // here the monomorphizer looked for `generic_functions["id"]` and
+            // reported "`id` is not generic" — the declaration side had already
+            // become `__candle_m1_id`.
+            if let Expression::Name(name) = expression.as_ref() {
+                if let Some(target) = visible.get(&name.text) {
+                    let span = name.span;
+                    *expression = Box::new(Expression::Name(candle_ast::Name {
+                        text: target.clone(),
+                        span,
+                    }));
+                }
+            }
+            rewrite_expression(expression, visible, aliases)?;
         }
-        | Expression::Group { expression, .. }
+        Expression::Group { expression, .. }
         | Expression::Const { expression, .. }
         | Expression::Await { expression, .. }
         | Expression::Unary {
@@ -396,7 +558,10 @@ fn rewrite_expression(
             rewrite_expression(object, visible, aliases)?;
             rewrite_expression(index, visible, aliases)?;
         }
-        Expression::TypeAssert { expression, .. } => {
+        Expression::TypeAssert {
+            expression, target, ..
+        } => {
+            rewrite_type(target, visible, aliases);
             rewrite_expression(expression, visible, aliases)?
         }
         Expression::Binary { left, right, .. } | Expression::NullCoalesce { left, right, .. } => {
@@ -420,6 +585,13 @@ fn rewrite_expression(
         Expression::Call {
             callee, arguments, ..
         } => {
+            // Its argument is a declaration path, not an executable expression.
+            // Renaming it here would lose locals shadowing an imported symbol.
+            if matches!(callee.as_ref(), Expression::Name(n) if n.text == "docOf")
+                && !visible.contains_key("docOf")
+            {
+                return Ok(());
+            }
             for argument in arguments {
                 rewrite_expression(argument, visible, aliases)?;
             }
@@ -444,6 +616,21 @@ fn rewrite_expression(
                                 span,
                             }));
                         } else {
+                            // `Theme.useLight()` — a *static* method called on a
+                            // class that came from an imported module. The class
+                            // name has to be renamed here too; the plain
+                            // `rewrite_expression(object)` below is a no-op for a
+                            // bare `Name`, so without this the call still named
+                            // `Theme` and failed with "undefined variable".
+                            let renamed = visible
+                                .get(&alias.text)
+                                .map(|target| (target.clone(), alias.span));
+                            if let Some((target, span)) = renamed {
+                                *object = Box::new(Expression::Name(candle_ast::Name {
+                                    text: target,
+                                    span,
+                                }));
+                            }
                             rewrite_expression(object, visible, aliases)?;
                         }
                     } else {
@@ -454,6 +641,24 @@ fn rewrite_expression(
             }
         }
         Expression::Member { object, member, .. } => {
+            // `Kind.Box` / `Color.text` / `Space.Md`: the object is a bare name
+            // that refers to a class in *this* or an imported module, so it has
+            // to be renamed together with the class itself. (The generic
+            // `Expression::Name` arm below is a no-op: a bare name in expression
+            // position is usually a local, so renaming eagerly would break locals
+            // that happen to share a name with a top-level declaration.)
+            let renamed = match object.as_ref() {
+                Expression::Name(name) => visible
+                    .get(&name.text)
+                    .map(|target| (target.clone(), name.span)),
+                _ => None,
+            };
+            if let Some((target, span)) = renamed {
+                *object = Box::new(Expression::Name(candle_ast::Name {
+                    text: target,
+                    span,
+                }));
+            }
             if let Expression::Name(alias) = object.as_ref() {
                 if let Some(module) = aliases.get(&alias.text) {
                     let target = module.get(&member.text).ok_or_else(|| {
@@ -477,10 +682,21 @@ fn rewrite_expression(
                 rewrite_expression(element, visible, aliases)?;
             }
         }
-        Expression::MapLiteral { entries, .. } => {
+        Expression::MapLiteral {
+            entries,
+            key_type,
+            value_type,
+            ..
+        } => {
             for (key, value) in entries {
                 rewrite_expression(key, visible, aliases)?;
                 rewrite_expression(value, visible, aliases)?;
+            }
+            if let Some(key_type) = key_type {
+                rewrite_type(key_type, visible, aliases);
+            }
+            if let Some(value_type) = value_type {
+                rewrite_type(value_type, visible, aliases);
             }
         }
         Expression::Integer { .. }
@@ -504,16 +720,26 @@ fn declaration_name(declaration: &Declaration) -> &str {
 }
 
 /// Files under `lib/` that are compiled into every program without an
-/// explicit `import`. They only contain `reflect` extensions (anonymous
-/// declarations), so they never introduce names into the entry module scope:
-/// module-private top-level functions stay mangled and unusable without
-/// `import`, which is why `lib/core/convert.candle` and `lib/core/list_ext.candle`
-/// are NOT prelude but must be imported explicitly.
+/// explicit `import`. Both named helpers and anonymous extensions are
+/// supported. Other modules such as core.convert require an explicit import.
 pub const PRELUDE_FILES: &[&str] = &[
     "core/tostring.candle",
+    "core/bytes.candle",
+    "core/utf8.candle",
     "core/string_ext.candle",
+    "core/string_buffer.candle",
     "core/list_methods.candle",
     "core/math_ext.candle",
+    "core/json_ext.candle",
+    "core/http_ext.candle",
+    "core/persist_ext.candle",
+    "core/agent_ext.candle",
+    "core/process_ext.candle",
+    "core/regex_ext.candle",
+    "core/time_ext.candle",
+    "core/encode_ext.candle",
+    "core/fs_ext.candle",
+    "concurrent/parallel.candle",
     // Panum: the numeric array (`Array<T>`) is part of the standard library, so
     // its declaration ships in the prelude. Only `array_bootstrap.candle` is
     // loaded here; the fft/linalg/stats/random modules stay import-only.
@@ -521,16 +747,20 @@ pub const PRELUDE_FILES: &[&str] = &[
 ];
 
 pub fn load(entry: impl AsRef<Path>) -> Result<ModuleGraph, String> {
-    Loader::new().load(entry.as_ref())
+    Loader::new(None, env::var_os("CANDLE_LIB").as_deref()).load(entry.as_ref())
+}
+
+/// Third-party packages come from CANDLE_LIB or, when unset, this SDK's pkgs/.
+pub fn load_with_sdk(entry: impl AsRef<Path>, sdk: &Path) -> Result<ModuleGraph, String> {
+    Loader::new(Some(sdk), env::var_os("CANDLE_LIB").as_deref()).load(entry.as_ref())
 }
 
 /// Walk up from the entry file looking for a `lib/` directory that holds the
 /// prelude sources. Returns the ones that actually exist; a missing prelude
 /// (e.g. a program outside the repository) is not an error.
-fn prelude_paths(entry: &Path) -> Vec<PathBuf> {
+fn prelude_paths<'a>(entry: &'a Path, sdk: Option<&'a Path>) -> Vec<PathBuf> {
     let mut found = Vec::new();
-    let mut cursor = entry.parent().map(|path| path.to_path_buf());
-    while let Some(directory) = cursor {
+    for directory in entry.ancestors().skip(1).chain(sdk) {
         let lib = directory.join("lib");
         if lib.join(PRELUDE_FILES[0]).exists() {
             for relative in PRELUDE_FILES {
@@ -543,25 +773,41 @@ fn prelude_paths(entry: &Path) -> Vec<PathBuf> {
             }
             break;
         }
-        cursor = directory.parent().map(|path| path.to_path_buf());
     }
     found
 }
 
 struct Loader {
+    sdk: Option<PathBuf>,
+    package_roots: Vec<PathBuf>,
     modules: Vec<LoadedModule>,
     by_path: HashMap<PathBuf, ModuleId>,
-    visiting: HashSet<PathBuf>,
+    ids: HashSet<ModuleId>,
     diagnostics: Vec<Diagnostic>,
     next_file: u32,
 }
 
 impl Loader {
-    fn new() -> Self {
+    fn new(sdk: Option<&Path>, candle_lib: Option<&OsStr>) -> Self {
+        // All imports, including transitive dependencies, use the same roots.
+        // An explicitly configured but missing directory must not select a
+        // different package from the SDK or a project ancestor.
+        let mut package_roots: Vec<_> = candle_lib
+            .into_iter()
+            .flat_map(env::split_paths)
+            .filter(|path| !path.as_os_str().is_empty())
+            .collect();
+        if package_roots.is_empty() {
+            if let Some(sdk) = sdk {
+                package_roots.push(sdk.join("pkgs"));
+            }
+        }
         Self {
+            sdk: sdk.map(Path::to_path_buf),
+            package_roots,
             modules: Vec::new(),
             by_path: HashMap::new(),
-            visiting: HashSet::new(),
+            ids: HashSet::new(),
             diagnostics: Vec::new(),
             next_file: 0,
         }
@@ -572,10 +818,32 @@ impl Loader {
         let entry = self.load_module(&path)?;
         // Prelude modules are loaded after the entry so the entry keeps its
         // own un-mangled top-level names.
-        for prelude in prelude_paths(&path) {
-            if let Ok(id) = self.load_module(&prelude) {
-                if let Some(module) = self.modules.iter_mut().find(|item| item.id == id) {
-                    module.prelude = true;
+        for prelude in prelude_paths(&path, self.sdk.as_deref()) {
+            match self.load_module(&prelude) {
+                Ok(id) => {
+                    if let Some(module) = self.modules.iter_mut().find(|item| item.id == id) {
+                        module.prelude = true;
+                    }
+                }
+                // A prelude file that cannot be loaded is a real problem: the
+                // names it defines would silently disappear from every program.
+                Err(error) => {
+                    eprintln!(
+                        "candle: prelude `{}` was not loaded: {error}",
+                        prelude.display()
+                    );
+                }
+            }
+        }
+        if std::env::var_os("CANDLE_TRACE_PRELUDE").is_some() {
+            for module in &self.modules {
+                if module.prelude {
+                    eprintln!(
+                        "candle: prelude module `{}` ({} declarations) {}",
+                        module.id.0,
+                        module.unit.declarations.len(),
+                        module.path.display()
+                    );
                 }
             }
         }
@@ -587,15 +855,12 @@ impl Loader {
     }
 
     fn load_module(&mut self, path: &Path) -> Result<ModuleId, String> {
+        if let Some(id) = self.by_path.get(path) {
+            return Ok(id.clone());
+        }
         let path = normalize(path)?;
         if let Some(id) = self.by_path.get(&path) {
             return Ok(id.clone());
-        }
-        if !self.visiting.insert(path.clone()) {
-            return Err(format!(
-                "cyclic module import involving `{}`",
-                path.display()
-            ));
         }
         let text = fs::read_to_string(&path)
             .map_err(|error| format!("cannot read module `{}`: {error}", path.display()))?;
@@ -609,15 +874,25 @@ impl Loader {
         let Some(unit) = parsed.unit else {
             return Err(format!("module `{}` could not be parsed", path.display()));
         };
-        let id = ModuleId(module_name(&path));
+        // A file stem is a display name, not a unique identity. In
+        // particular an entry named main may import another main.candle.
+        let mut id = ModuleId(module_name(&path));
+        while !self.ids.insert(id.clone()) {
+            id.0.push_str(&format!("#{}", file_id.0));
+        }
+        let mut dependencies = Vec::with_capacity(unit.imports.len());
 
         // Reserve the path before loading dependencies so shared imports resolve once.
         self.by_path.insert(path.clone(), id.clone());
         let parent = path.parent().unwrap_or(Path::new("."));
         for import in &unit.imports {
-            let dependency =
-                resolve_import(parent, import.path.iter().map(|part| part.text.as_str()))?;
-            self.load_module(&dependency)?;
+            let dependency = resolve_import(
+                parent,
+                import.path.iter().map(|part| part.text.as_str()),
+                &self.package_roots,
+                self.sdk.as_deref(),
+            )?;
+            dependencies.push(self.load_module(&dependency)?);
             if import.alias.is_some() && !matches!(import.selection, ImportSelection::All) {
                 self.diagnostics.push(Diagnostic::error(
                     "M0001",
@@ -626,32 +901,72 @@ impl Loader {
                 ));
             }
         }
-        self.visiting.remove(&path);
         self.modules.push(LoadedModule {
             id: id.clone(),
             path,
             source,
             unit,
+            dependencies,
             prelude: false,
         });
         Ok(id)
     }
 }
 
+/// Resolve relative files first, then third-party packages, then optional
+/// standard modules. Only third-party packages have a per-package lib/ folder.
 fn resolve_import<'a>(
     base: &Path,
     parts: impl Iterator<Item = &'a str>,
+    package_roots: &[PathBuf],
+    sdk: Option<&Path>,
 ) -> Result<PathBuf, String> {
     let parts: Vec<_> = parts.collect();
-    if parts.is_empty() {
-        return Err("empty import path".into());
+    let package = parts.first().ok_or("empty import path")?;
+    let filename = format!("{}.candle", parts.last().unwrap());
+    let mut local = base.to_path_buf();
+    local.extend(&parts[..parts.len() - 1]);
+    local.push(&filename);
+    if local.is_file() {
+        return Ok(local);
     }
-    let mut path = base.to_path_buf();
-    for part in &parts[..parts.len() - 1] {
-        path.push(part);
+
+    // import foo -> foo/lib/foo.candle
+    // import foo.bar.baz -> foo/lib/bar/baz.candle
+    let mut member = PathBuf::new();
+    if parts.len() > 2 {
+        member.extend(&parts[1..parts.len() - 1]);
     }
-    path.push(format!("{}.candle", parts.last().unwrap()));
-    Ok(path)
+    member.push(&filename);
+    for root in package_roots {
+        let file = root.join(package).join("lib").join(&member);
+        if file.is_file() {
+            return Ok(file);
+        }
+    }
+
+    let local_std = base
+        .ancestors()
+        .map(|p| p.join("lib"))
+        .find(|p| p.join(PRELUDE_FILES[0]).is_file());
+    for lib in local_std.into_iter().chain(sdk.map(|root| root.join("lib"))) {
+        let file = lib.join(package).join(&member);
+        if file.is_file() {
+            return Ok(file);
+        }
+    }
+
+    let roots = package_roots
+        .iter()
+        .map(|root| root.join(package).join("lib").join(&member).display().to_string())
+        .collect::<Vec<_>>();
+    Err(format!(
+        "cannot resolve import `{}` from `{}` (local: {}; third-party paths via CANDLE_LIB or SDK/pkgs: {})",
+        parts.join("."),
+        base.display(),
+        local.display(),
+        roots.join(", ")
+    ))
 }
 
 fn normalize(path: &Path) -> Result<PathBuf, String> {
@@ -684,8 +999,326 @@ mod tests {
     }
 
     #[test]
-    fn resolves_dotted_imports_relative_to_importer() {
-        let path = resolve_import(Path::new("project/src"), ["utils", "math"].into_iter()).unwrap();
-        assert_eq!(path, PathBuf::from("project/src/utils/math.candle"));
+    fn package_roots_are_exclusive_and_ordered() {
+        let root = env::temp_dir().join(format!("candle-import-roots-{}", std::process::id()));
+        let sdk = root.join("sdk");
+        let project = root.join("project");
+        let first = root.join("first path");
+        let second = root.join("second");
+        for dir in [sdk.join("pkgs"), project.join("pkgs"), first.clone(), second.clone()] {
+            fs::create_dir_all(dir.join("demo/lib/sub")).unwrap();
+            fs::write(dir.join("demo/lib/sub/item.candle"), "class Item {}").unwrap();
+        }
+        let main = project.join("main.candle");
+        fs::write(&main, "import demo.sub.item; int main() { return 0; }").unwrap();
+        let target = |value: Option<&OsStr>| {
+            let graph = Loader::new(Some(&sdk), value).load(&main).unwrap();
+            graph.modules.iter().find(|m| m.id.0 == "item").unwrap().path.clone()
+        };
+        let sdk_file = sdk.join("pkgs/demo/lib/sub/item.candle").canonicalize().unwrap();
+        assert_eq!(target(None), sdk_file);
+        assert_eq!(target(Some(OsStr::new(""))), sdk_file);
+        let paths = env::join_paths([&first, &second]).unwrap();
+        assert_eq!(target(Some(&paths)), first.join("demo/lib/sub/item.candle").canonicalize().unwrap());
+        fs::remove_file(first.join("demo/lib/sub/item.candle")).unwrap();
+        assert_eq!(target(Some(&paths)), second.join("demo/lib/sub/item.candle").canonicalize().unwrap());
+        let err = Loader::new(Some(&sdk), Some(first.as_os_str())).load(&main).unwrap_err();
+        assert!(err.contains("CANDLE_LIB") && err.contains("demo.sub.item"));
+        fs::create_dir_all(project.join("demo/sub")).unwrap();
+        let local = project.join("demo/sub/item.candle");
+        fs::write(&local, "class LocalItem {}").unwrap();
+        assert_eq!(target(Some(&paths)), local.canonicalize().unwrap());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn package_dependencies_require_lib_and_use_the_same_roots() {
+        let root = env::temp_dir().join(format!("candle-lib-layout-{}", std::process::id()));
+        let sdk = root.join("sdk");
+        let custom = root.join("custom");
+        for dir in ["sdk/pkgs/b/lib", "sdk/lib/net", "custom/a/lib", "custom/b/candle"] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        fs::write(sdk.join("pkgs/b/lib/b.candle"), "class FromSdk {}").unwrap();
+        fs::write(sdk.join("lib/net/http.candle"), "class Standard {}").unwrap();
+        fs::write(custom.join("a/lib/a.candle"), "import net.http; import b;").unwrap();
+        fs::write(custom.join("b/candle/b.candle"), "class Legacy {}").unwrap();
+        fs::write(custom.join("b/b.candle"), "class Flat {}").unwrap();
+        let main = root.join("main.candle");
+        fs::write(&main, "import a; int main() { return 0; }").unwrap();
+        let resolve = || Loader::new(Some(&sdk), Some(custom.as_os_str())).load(&main);
+        assert!(resolve().unwrap_err().contains("import `b`"));
+        fs::create_dir_all(custom.join("b/lib")).unwrap();
+        fs::write(custom.join("b/lib/b.candle"), "class Dependency {}").unwrap();
+        let graph = resolve().unwrap();
+        assert!(graph.modules.iter().any(|m| m.path.ends_with("custom/b/lib/b.candle")));
+        assert!(graph.modules.iter().any(|m| m.path.ends_with("sdk/lib/net/http.candle")));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Regression: a type argument inside an *expression* (`Map<int, List<Leaf>>()`)
+    /// must be renamed in lock step with the class declaration it names.
+    ///
+    /// Before the fix `rewrite_expression` walked `Expression::TypeApply` as if it
+    /// were a plain wrapper (only recursing into the callee), so the type
+    /// arguments kept the un-mangled `Leaf` while the declaration side became
+    /// `__candle_mN_Leaf`. The type checker then reported two different types:
+    /// `expected Map__int__List____candle_m1_Leaf, found Map__int__List__Leaf`.
+    #[test]
+    fn generic_type_arguments_in_expressions_are_renamed() {
+        let scratch = std::env::temp_dir().join("candle-modules-typeapply-test");
+        let _ = fs::remove_dir_all(&scratch);
+        fs::create_dir_all(&scratch).unwrap();
+        fs::write(scratch.join("leaf.candle"), "class Leaf {\n    int v = 0;\n}\n").unwrap();
+        fs::write(
+            scratch.join("main.candle"),
+            "import leaf;\n\nint main() {\n    Map<int, List<Leaf>> table = Map<int, List<Leaf>>();\n    return 0;\n}\n",
+        )
+        .unwrap();
+
+        let graph = load(scratch.join("main.candle")).unwrap();
+        let linked = graph.linked_unit().unwrap();
+        let leaf_name = linked
+            .declarations
+            .iter()
+            .find_map(|declaration| match declaration {
+                Declaration::Class(class) if class.name.text.contains("Leaf") => {
+                    Some(class.name.text.clone())
+                }
+                _ => None,
+            })
+            .expect("the imported class survives linking");
+        assert_ne!(leaf_name, "Leaf", "an imported class must be module-mangled");
+
+        let debug = format!("{linked:?}");
+        // `Map<int, List<Leaf>>()` appears as two TypeApply applications; both
+        // must carry the mangled class name, never the bare `Leaf`.
+        assert!(
+            !debug.contains("Name {\n                        text: \"Leaf\","),
+            "a TypeApply type argument kept its un-mangled name"
+        );
+        assert!(
+            debug.matches(&format!("text: \"{leaf_name}\"")).count() >= 2,
+            "expected the mangled name in both the declaration type and the expression"
+        );
+        let _ = fs::remove_dir_all(&scratch);
+    }
+
+    #[test]
+    fn a_package_without_lib_cannot_supply_modules_from_its_root() {
+        let scratch = env::temp_dir().join(format!("candle-flat-test-{}", std::process::id()));
+        let module_dir = scratch.join("pkgs/mini");
+        fs::create_dir_all(&module_dir).unwrap();
+        fs::write(module_dir.join("util.candle"), "// util").unwrap();
+        let result = resolve_import(&scratch, ["mini", "util"].into_iter(), &[scratch.join("pkgs")], None);
+        assert!(result.unwrap_err().contains("mini.util"));
+        let _ = fs::remove_dir_all(&scratch);
+    }
+
+    fn link_files(files: &[(&str, &str)]) -> Result<CompilationUnit, String> {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static ID: AtomicUsize = AtomicUsize::new(0);
+        let temp = std::env::temp_dir().join(format!(
+            "candle-link-{}-{}", std::process::id(), ID.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&temp).unwrap();
+        for (path, contents) in files {
+            let dest = temp.join(path);
+            fs::create_dir_all(dest.parent().unwrap()).unwrap();
+            fs::write(dest, contents).unwrap();
+        }
+        let graph = load(temp.join("main.candle")).unwrap();
+        fs::remove_dir_all(&temp).unwrap();
+        assert!(graph.diagnostics.is_empty(), "{:?}", graph.diagnostics);
+        graph.linked_unit()
+    }
+
+    #[test]
+    fn doc_queries_follow_imports_reexports_and_local_shadowing() {
+        let unit = link_files(&[
+            ("lib.candle", "/// imported\nint run() => 1;\n/// type\nclass Box<T> {\n/// field\nT value;\n}"),
+            ("api.candle", "import lib; export {run, Box};"),
+            ("main.candle", r#"import api; import lib alias other;
+                int main() {
+                    print(docOf(run));
+                    print(docOf(other.Box));
+                    print(docOf(Box.value));
+                    print(docOf(other.Box.value));
+                    /// local
+                    int run = 2;
+                    print(docOf(run));
+                    print(docOf(other.run));
+                    return 0;
+                }"#),
+        ]).unwrap();
+        let Declaration::Function(main) = unit.declarations.last().unwrap() else { panic!() };
+        let mut strings = vec![];
+        for statement in &main.body.statements {
+            let Statement::Expression(stmt) = statement else { continue };
+            let Expression::Call { arguments, .. } = &stmt.expression else { panic!() };
+            let [Expression::String { value, .. }] = arguments.as_slice() else { panic!() };
+            strings.push(value.as_str());
+        }
+        assert_eq!(strings, ["imported", "type", "field", "field", "local", "imported"]);
+    }
+
+    #[test]
+    fn doc_queries_precede_generic_specialization_and_lambda_lifting() {
+        let unit = link_files(&[("main.candle", r#"
+            /// identity
+            T id<T>(T x) => x;
+            class Base {
+                /// declared
+                int value() => 0;
+            }
+            class Derived inherit Base {}
+            reflect Base {
+                /// extension
+                int value() => 1;
+            }
+            int main() {
+                /// local function
+                /// @param x fallback
+                String show(
+                    /// immediate
+                    int x
+                ) => docOf(x);
+                print(docOf(id));
+                print(docOf(Base.value));
+                print(docOf(Derived.value));
+                print(docOf(show).description);
+                print(docOf(show).param("x"));
+                return 0;
+            }
+        "#)]).unwrap();
+        let Declaration::Function(main) = unit.declarations.last().unwrap() else { panic!() };
+        let Statement::Variable(var) = &main.body.statements[0] else { panic!() };
+        let Some(Expression::Lambda { body, .. }) = &var.initializer else { panic!() };
+        let Statement::Return(ret) = &body.statements[0] else { panic!() };
+        assert!(matches!(&ret.value, Some(Expression::String { value, .. }) if value == "immediate"));
+        let expected = ["identity", "declared", "declared", "local function", "immediate"];
+        for (i, expected) in expected.iter().enumerate() {
+            let Statement::Expression(stmt) = &main.body.statements[i + 1] else { panic!() };
+            let Expression::Call { arguments, .. } = &stmt.expression else { panic!() };
+            assert!(matches!(&arguments[..], [Expression::String { value, .. }] if value == expected));
+        }
+    }
+
+    #[test]
+    fn doc_queries_respect_visibility_and_never_execute_calls() {
+        for (query, message) in [
+            ("docOf()", "exactly one"),
+            ("docOf(f, f)", "exactly one"),
+            ("docOf(f())", "declaration name"),
+            ("docOf(1 + 2)", "declaration name"),
+            ("docOf(absent)", "unknown declaration"),
+            ("docOf(C.noSuchField)", "unknown member"),
+            ("docOf(C.secret)", "private member"),
+            ("docOf(f).param(f())", "string literal"),
+            ("docOf(hidden)", "unknown declaration"),
+            ("docOf(lib.hidden)", "does not export"),
+        ] {
+            let source = format!("import other alias lib; int f() => 0; class C {{ private int secret; }} int main() {{ print({query}); return 0; }}");
+            let err = link_files(&[
+                ("other.candle", "export {g}; int g() => 0; int hidden() => 0;"),
+                ("main.candle", &source),
+            ]).unwrap_err();
+            assert!(err.contains(message), "{query}: {err}");
+        }
+    }
+
+    #[test]
+    fn explicit_reexports_preserve_identity_across_diamonds_and_repeated_stems() {
+        let unit = link_files(&[
+            ("sub/main.candle", "class Item {} class Hidden {}"),
+            ("middle.candle", "import sub.main except Hidden; export { Item };"),
+            ("api.candle", "import middle; export { Item };"),
+            ("main.candle", "import api export Item; import sub.main; int main() { Item x = Item(); return 0; }"),
+        ]).unwrap();
+        let Declaration::Class(item) = &unit.declarations[0] else { panic!() };
+        assert_ne!(item.name.text, "Item");
+        let Declaration::Function(main) = unit.declarations.last().unwrap() else { panic!() };
+        assert_eq!(main.name.text, "main");
+        let Statement::Variable(x) = &main.body.statements[0] else { panic!() };
+        assert_eq!(x.ty.as_ref().unwrap().name.text, item.name.text);
+    }
+
+    #[test]
+    fn reexports_respect_selection_and_do_not_hide_conflicts() {
+        for import in ["import leaf except A;", "import leaf alias lib;"] {
+            let facade = format!("{import} export {{A}};");
+            assert!(link_files(&[
+                ("leaf.candle", "class A {}"),
+                ("api.candle", &facade),
+                ("main.candle", "import api export A; int main() { return 0; }")
+            ]).unwrap_err().contains("does not export"));
+        }
+        assert!(link_files(&[
+            ("one.candle", "class A {}"),
+            ("two.candle", "class A {}"),
+            ("main.candle", "import one; import two; int main() { return 0; }")
+        ]).unwrap_err().contains("conflicts"));
+    }
+
+    #[test]
+    fn cyclic_reexports_and_alias_targets_resolve_to_original_type() {
+        let unit = link_files(&[
+            ("main.candle", "import left export Item; int main() { return 0; }"),
+            ("left.candle", "import right; export {Item};"),
+            ("right.candle", "import left; import leaf; typedef Other = Item; export {Item};"),
+            ("leaf.candle", "class Item {}")
+        ]).unwrap();
+        let Declaration::Class(item) = &unit.declarations[0] else { panic!() };
+        let Declaration::TypeAlias(alias) = &unit.declarations[1] else { panic!() };
+        assert_eq!(alias.target.name.text, item.name.text);
+    }
+
+    #[test]
+    fn standalone_project_uses_sdk_prelude_and_packages() {
+        let root = std::env::temp_dir().join(format!("candle-sdk-fallback-{}", std::process::id()));
+        let sdk = root.join("sdk");
+        let project = root.join("example");
+        for path in ["lib/core", "lib/net", "pkgs/demo_sdk/lib"] {
+            fs::create_dir_all(sdk.join(path)).unwrap();
+        }
+        fs::create_dir_all(&project).unwrap();
+        fs::write(sdk.join("lib").join(PRELUDE_FILES[0]), "class RootFromSDK {}").unwrap();
+        fs::write(sdk.join("lib/net/test_sdk.candle"), "class TestNetwork {}").unwrap();
+        fs::write(sdk.join("pkgs/demo_sdk/lib/demo_sdk.candle"), "class TestPackage {}").unwrap();
+        let main = project.join("main.candle");
+        fs::write(&main, "import net.test_sdk; import demo_sdk; int main() { return 0; }").unwrap();
+        let graph = Loader::new(Some(&sdk), None).load(&main).unwrap();
+        assert_eq!(graph.modules.len(), 4);
+        assert_eq!(graph.modules.iter().filter(|m| m.prelude).count(), 1);
+        assert!(graph.diagnostics.is_empty());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn nearby_pkgs_does_not_shadow_the_standard_library() {
+        let files = [
+            ("main.candle", "import panum.extra; int main() { return 0; }"),
+            ("lib/core/tostring.candle", "class Prelude {}"),
+            ("lib/panum/extra.candle", "class OptionalModule {}"),
+            ("pkgs/panum/lib/extra.candle", "class LocalPackage {}"),
+        ];
+        let standard = link_files(&files[..3]).unwrap();
+        let local = link_files(&files).unwrap();
+        assert!(format!("{standard:?}").contains("OptionalModule"));
+        assert!(format!("{local:?}").contains("OptionalModule"));
+    }
+
+    #[test]
+    fn entry_can_shadow_prelude_without_rebinding_the_prelude() {
+        let unit = link_files(&[
+            ("main.candle", "class Config {} int main() { return 0; }"),
+            ("lib/core/tostring.candle", "class Config {} Config make() => Config();")
+        ]).unwrap();
+        let Declaration::Class(own) = &unit.declarations[0] else { panic!() };
+        let Declaration::Class(helper) = &unit.declarations[2] else { panic!() };
+        let Declaration::Function(make) = &unit.declarations[3] else { panic!() };
+        assert_eq!(own.name.text, "Config");
+        assert_ne!(helper.name.text, own.name.text);
+        assert_eq!(make.return_type.name.text, helper.name.text);
     }
 }

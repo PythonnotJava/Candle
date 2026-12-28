@@ -219,7 +219,7 @@ impl<'a> FunctionBuilder<'a> {
                         else_block: call_block,
                     });
                     self.current = null_block;
-                    let null_result = self.value(signature.return_type);
+                    let null_result = self.value(signature.return_type.nullable());
                     self.emit(Instruction::ConstNull {
                         result: null_result,
                     });
@@ -237,10 +237,12 @@ impl<'a> FunctionBuilder<'a> {
                         function: hidden,
                         arguments: values,
                     });
+                    self.propagate_pending_exception_now()?;
+                    let call_result = self.coerce_value(call_result, signature.return_type.nullable())?;
                     let call_pred = self.current;
                     self.terminate(Terminator::Jump(merge));
                     self.current = merge;
-                    let result = self.value(signature.return_type);
+                    let result = self.value(signature.return_type.nullable());
                     self.emit(Instruction::Phi {
                         result,
                         incoming: vec![(null_result, null_pred), (call_result, call_pred)],
@@ -263,8 +265,8 @@ impl<'a> FunctionBuilder<'a> {
                             self.emit(Instruction::MapNew {
                                 result,
                                 type_id: class.id,
-                                keys_are_references: is_reference_type(key_type),
-                                values_are_references: is_reference_type(value_type),
+                                keys_are_references: is_gc_reference(key_type),
+                                values_are_references: is_gc_reference(value_type),
                             });
                             return Ok(result);
                         }
@@ -277,7 +279,7 @@ impl<'a> FunctionBuilder<'a> {
                                 type_id: class.id,
                                 elements_are_references: class
                                     .element_type
-                                    .is_some_and(is_reference_type),
+                                    .is_some_and(is_gc_reference),
                             });
                             return Ok(result);
                         }
@@ -290,7 +292,7 @@ impl<'a> FunctionBuilder<'a> {
                                 type_id: class.id,
                                 elements_are_references: class
                                     .element_type
-                                    .is_some_and(is_reference_type),
+                                    .is_some_and(is_gc_reference),
                             });
                             return Ok(result);
                         }
@@ -370,7 +372,7 @@ impl<'a> FunctionBuilder<'a> {
                                 function: constructor_body,
                                 arguments: constructor_arguments,
                             });
-                            self.check_pending_exception_now();
+                            self.propagate_pending_exception_now()?;
                         }
                         if class.name == "File" {
                             let handle = self.value(CirType::Ptr);
@@ -397,37 +399,29 @@ impl<'a> FunctionBuilder<'a> {
                     }
                 }
                 if let Expression::Member { object, member, .. } = callee.as_ref() {
+                    if self.is_stdin_read_line(object, member) {
+                        if !arguments.is_empty() {
+                            return Err(error("stdin.readLine takes no arguments"));
+                        }
+                        let result = self.value(CirType::String);
+                        self.emit(Instruction::StdCall {
+                            result: Some(result),
+                            symbol: "candle_rt_stdin_read_line".into(),
+                            arguments: Vec::new(),
+                            list_type_id: 0,
+                        });
+                        self.propagate_pending_exception_now()?;
+                        return Ok(result);
+                    }
                     if let Expression::Name(class_name) = object.as_ref() {
                         if let Some(class) = self.classes.get(&class_name.text) {
-                            // Panum Array 静态方法特殊处理
-                            if (class.name.starts_with("Array__") || class.name.starts_with("Array"))
-                                && member.text == "_allocate" && arguments.len() == 2 {
-                                let shape = self.lower_expression(&arguments[0])?;
-                                let _dtype = self.lower_expression(&arguments[1])?;
-                                let result = self.value(CirType::Object(class.id));
-                                self.emit(Instruction::ArrayAllocate {
-                                    result,
-                                    type_id: class.id,
-                                    shape,
-                                    dtype: 2, // 简化：暂时固定为 double
-                                });
-                                return Ok(result);
+                            if class.name.starts_with("Array__") {
+                                if let Some(result) = self.lower_array_builtin(
+                                    class, None, &member.text, arguments,
+                                )? {
+                                    return Ok(result);
+                                }
                             }
-
-                            if (class.name.starts_with("Array__") || class.name.starts_with("Array"))
-                                && member.text == "_from_buffer" && arguments.len() == 2 {
-                                let data = self.lower_expression(&arguments[0])?;
-                                let shape = self.lower_expression(&arguments[1])?;
-                                let result = self.value(CirType::Object(class.id));
-                                self.emit(Instruction::ArrayFromBuffer {
-                                    result,
-                                    type_id: class.id,
-                                    data,
-                                    shape,
-                                });
-                                return Ok(result);
-                            }
-
                             let hidden = format!("{}__{}", class.name, member.text);
                             if let Some(signature) = self.signatures.get(&hidden).cloned() {
                                 if signature.parameters.len() == arguments.len() {
@@ -448,6 +442,7 @@ impl<'a> FunctionBuilder<'a> {
                                         function: hidden,
                                         arguments: values,
                                     });
+                                    self.propagate_pending_exception_now()?;
                                     return result
                                         .ok_or_else(|| error("void expression used as a value"));
                                 }
@@ -493,6 +488,7 @@ impl<'a> FunctionBuilder<'a> {
                             function: hidden,
                             arguments: values,
                         });
+                        self.propagate_pending_exception_now()?;
                         return result.ok_or_else(|| error("void expression used as a value"));
                     }
                     let receiver_type = self.expression_type(object)?;
@@ -899,161 +895,11 @@ impl<'a> FunctionBuilder<'a> {
                         }
                         return Ok(result);
                     }
-                    // Panum Array 支持
-                    if class.name.starts_with("Array__") || class.name.starts_with("Array") {
-                        // 静态方法（通过类名调用）- 不需要lower object
-                        if member.text == "_allocate" && arguments.len() == 2 {
-                            let shape = self.lower_expression(&arguments[0])?;
-                            let _dtype = self.lower_expression(&arguments[1])?;
-                            let result = self.value(CirType::Object(class.id));
-                            self.emit(Instruction::ArrayAllocate {
-                                result,
-                                type_id: class.id,
-                                shape,
-                                dtype: 2, // 简化：暂时固定为 double
-                            });
+                    if class.name.starts_with("Array__") {
+                        if let Some(result) = self.lower_array_builtin(
+                            class, Some(object), &member.text, arguments,
+                        )? {
                             return Ok(result);
-                        }
-
-                        if member.text == "_from_buffer" && arguments.len() == 2 {
-                            let data = self.lower_expression(&arguments[0])?;
-                            let shape = self.lower_expression(&arguments[1])?;
-                            let result = self.value(CirType::Object(class.id));
-                            self.emit(Instruction::ArrayFromBuffer {
-                                result,
-                                type_id: class.id,
-                                data,
-                                shape,
-                            });
-                            return Ok(result);
-                        }
-
-                        // 实例方法 - 需要lower object
-                        let array_object = self.lower_expression(object)?;
-
-                        // 实例方法
-                        match member.text.as_str() {
-                            "_get_flat" if arguments.len() == 1 => {
-                                let index = self.lower_expression(&arguments[0])?;
-                                let result = self.value(CirType::Double);
-                                self.emit(Instruction::ArrayGetFlat {
-                                    result,
-                                    array: array_object,
-                                    index,
-                                });
-                                return Ok(result);
-                            }
-                            "_set_flat" if arguments.len() == 2 => {
-                                let index = self.lower_expression(&arguments[0])?;
-                                let value = self.lower_expression(&arguments[1])?;
-                                self.emit(Instruction::ArraySetFlat {
-                                    array: array_object,
-                                    index,
-                                    value,
-                                });
-                                return Err(error("void expression used as a value"));
-                            }
-                            "_raw_add" if arguments.len() == 1 => {
-                                let other = self.lower_expression(&arguments[0])?;
-                                let result = self.value(CirType::Object(class.id));
-                                self.emit(Instruction::ArrayAdd {
-                                    result,
-                                    left: array_object,
-                                    right: other,
-                                });
-                                return Ok(result);
-                            }
-                            "_raw_sub" if arguments.len() == 1 => {
-                                let other = self.lower_expression(&arguments[0])?;
-                                let result = self.value(CirType::Object(class.id));
-                                self.emit(Instruction::ArraySub {
-                                    result,
-                                    left: array_object,
-                                    right: other,
-                                });
-                                return Ok(result);
-                            }
-                            "_raw_mul" if arguments.len() == 1 => {
-                                let other = self.lower_expression(&arguments[0])?;
-                                let result = self.value(CirType::Object(class.id));
-                                self.emit(Instruction::ArrayMul {
-                                    result,
-                                    left: array_object,
-                                    right: other,
-                                });
-                                return Ok(result);
-                            }
-                            "_raw_div" if arguments.len() == 1 => {
-                                let other = self.lower_expression(&arguments[0])?;
-                                let result = self.value(CirType::Object(class.id));
-                                self.emit(Instruction::ArrayDiv {
-                                    result,
-                                    left: array_object,
-                                    right: other,
-                                });
-                                return Ok(result);
-                            }
-                            "_raw_sum" if arguments.is_empty() => {
-                                let result = self.value(CirType::Double);
-                                self.emit(Instruction::ArraySum {
-                                    result,
-                                    array: array_object,
-                                });
-                                return Ok(result);
-                            }
-                            "_raw_max" if arguments.is_empty() => {
-                                let result = self.value(CirType::Double);
-                                self.emit(Instruction::ArrayMax {
-                                    result,
-                                    array: array_object,
-                                });
-                                return Ok(result);
-                            }
-                            "_raw_min" if arguments.is_empty() => {
-                                let result = self.value(CirType::Double);
-                                self.emit(Instruction::ArrayMin {
-                                    result,
-                                    array: array_object,
-                                });
-                                return Ok(result);
-                            }
-                            "_blas_matmul" if arguments.len() == 1 => {
-                                let other = self.lower_expression(&arguments[0])?;
-                                let result = self.value(CirType::Object(class.id));
-                                self.emit(Instruction::ArrayMatmul {
-                                    result,
-                                    left: array_object,
-                                    right: other,
-                                });
-                                return Ok(result);
-                            }
-                            "_parallel_map" if arguments.len() == 1 => {
-                                let closure = self.lower_expression(&arguments[0])?;
-                                let result = self.value(CirType::Object(class.id));
-                                self.emit(Instruction::ArrayParallelMap {
-                                    result,
-                                    array: array_object,
-                                    closure,
-                                });
-                                return Ok(result);
-                            }
-                            "_view" if arguments.len() == 3 => {
-                                let new_shape = self.lower_expression(&arguments[0])?;
-                                let strides = self.lower_expression(&arguments[1])?;
-                                let offset = self.lower_expression(&arguments[2])?;
-                                let result = self.value(CirType::Object(class.id));
-                                self.emit(Instruction::ArrayView {
-                                    result,
-                                    array: array_object,
-                                    new_shape,
-                                    strides,
-                                    offset,
-                                });
-                                return Ok(result);
-                            }
-                            _ => {
-                                // 不是builtin方法，继续走正常的方法调用流程
-                            }
                         }
                     }
                     if class.name.starts_with("Iterator__") {
@@ -1104,6 +950,60 @@ impl<'a> FunctionBuilder<'a> {
                                 arguments,
                             );
                         }
+                        // 字段里存着函数值：`this.cb();` / `c.cb();`。
+                        // 这种调用按「读字段 → 间接调用」lower，不要求存在同名方法。
+                        if let Some((field_index, field_ty)) =
+                            self.class_field(receiver_type, &member.text)
+                        {
+                            if field_ty == CirType::Function {
+                                let function_types = self
+                                    .class_field_function_types(receiver_type, &member.text)
+                                    .ok_or_else(|| {
+                                        error("function value signature requires an explicit Function type")
+                                    })?;
+                                if function_types.is_empty() {
+                                    return Err(error("Function type requires return type"));
+                                }
+                                let return_type =
+                                    lower_type_with_classes(&function_types[0], self.class_ids)?;
+                                let parameter_types = function_types[1..]
+                                    .iter()
+                                    .map(|t| lower_type_with_classes(t, self.class_ids))
+                                    .collect::<Result<Vec<_>, _>>()?;
+                                let object_value = self.lower_expression(object)?;
+                                let field_value = self.value(CirType::Function);
+                                self.emit(Instruction::FieldGet {
+                                    result: field_value,
+                                    object: object_value,
+                                    index: field_index,
+                                });
+                                let values = arguments
+                                    .iter()
+                                    .zip(&parameter_types)
+                                    .map(|(a, t)| self.lower_expression_as(a, *t))
+                                    .collect::<Result<Vec<_>, _>>()?;
+                                let result = if return_type == CirType::Void {
+                                    None
+                                } else {
+                                    Some(self.value(return_type))
+                                };
+                                // 间接调用 ABI 以环境 ptr 为首参：字段里存的
+                                // closure 是闭包值（无捕获时 env 为 null）。
+                                let mut parameter_types = parameter_types;
+                                parameter_types.insert(0, CirType::Ptr);
+                                self.emit(Instruction::CallIndirect {
+                                    result,
+                                    callee: field_value,
+                                    return_type,
+                                    parameter_types,
+                                    arguments: values,
+                                });
+                                self.propagate_pending_exception_now()?;
+                                return result.ok_or_else(|| {
+                                    error("void expression used as a value")
+                                });
+                            }
+                        }
                         return Err(error(format!("unknown method `{}`", member.text)));
                     };
                     let signature = self
@@ -1148,12 +1048,33 @@ impl<'a> FunctionBuilder<'a> {
                             }
                         }
                         if derives {
-                            if let Some(target) = candidate.methods.get(&member.text) {
-                                candidates.push((candidate.id, target.clone()));
+                            // 运行期类型是本派生类但**没有自己覆写**该方法时，仍然要能派到
+                            // 最近祖先的实现 —— 所以沿父链找。
+                            // 只登记「自己定义了该方法」的类会让 select 链里缺这一项，
+                            // 运行期 type id 不匹配任何一项时被 select 链落到最后一个候选，
+                            // 调到错误的实现（parallel_gc_stress 一度就是这样崩的）。
+                            let mut lookup = Some(candidate.name.as_str());
+                            while let Some(name) = lookup {
+                                let Some(layout) = self.classes.get(name) else {
+                                    break;
+                                };
+                                if let Some(target) = layout.methods.get(&member.text) {
+                                    candidates.push((candidate.id, target.clone()));
+                                    break;
+                                }
+                                lookup = layout.parent.as_deref();
                             }
                         }
                     }
                     candidates.sort_by_key(|value| value.0);
+                    if std::env::var_os("CANDLE_TRACE_VCALL").is_some() {
+                        eprintln!(
+                            "vcall `{}` candidates={:?} signature={:?}",
+                            member.text,
+                            candidates.iter().map(|c| c.0).collect::<Vec<_>>(),
+                            signature.return_type
+                        );
+                    }
                     self.emit(Instruction::VirtualCall {
                         result,
                         object: values[0],
@@ -1162,6 +1083,7 @@ impl<'a> FunctionBuilder<'a> {
                         parameter_types: signature.parameters.clone(),
                         arguments: values,
                     });
+                    self.propagate_pending_exception_now()?;
                     return result.ok_or_else(|| error("void expression used as a value"));
                 }
                 if let Expression::ClosureSelf { ty, .. } = callee.as_ref() {
@@ -1170,14 +1092,16 @@ impl<'a> FunctionBuilder<'a> {
                         return Err(error("Function type requires return type"));
                     }
                     let return_type = lower_type_with_classes(&function_types[0], self.class_ids)?;
-                    let parameter_types = function_types[1..]
+                    let mut parameter_types = function_types[1..]
                         .iter()
                         .map(|ty| lower_type_with_classes(ty, self.class_ids))
                         .collect::<Result<Vec<_>, _>>()?;
+                    // 同上：补上间接调用的 env 首参。
+                    parameter_types.insert(0, CirType::Ptr);
                     let callee_value = self.lower_expression(callee)?;
                     let values = arguments
                         .iter()
-                        .zip(&parameter_types)
+                        .zip(parameter_types.iter().skip(1))
                         .map(|(argument, ty)| self.lower_expression_as(argument, *ty))
                         .collect::<Result<Vec<_>, _>>()?;
                     let result = if return_type == CirType::Void {
@@ -1192,6 +1116,7 @@ impl<'a> FunctionBuilder<'a> {
                         parameter_types,
                         arguments: values,
                     });
+                    self.propagate_pending_exception_now()?;
                     return result.ok_or_else(|| error("void expression used as a value"));
                 }
                 if let CirType::Object(class_id) = self.expression_type(callee)? {
@@ -1234,8 +1159,18 @@ impl<'a> FunctionBuilder<'a> {
                                 .and_then(|value| value.parent.as_deref());
                         }
                         if derives {
-                            if let Some(target) = candidate.methods.get("call") {
-                                candidates.push((candidate.id, target.clone()));
+                            // 同 method 的候选表：派生类没自己覆写 `call` 时，
+                            // 也要沿父链找到最近的实现（否则运行期 type id 不匹配）。
+                            let mut lookup = Some(candidate.name.as_str());
+                            while let Some(name) = lookup {
+                                let Some(layout) = self.classes.get(name) else {
+                                    break;
+                                };
+                                if let Some(target) = layout.methods.get("call") {
+                                    candidates.push((candidate.id, target.clone()));
+                                    break;
+                                }
+                                lookup = layout.parent.as_deref();
                             }
                         }
                     }
@@ -1248,6 +1183,7 @@ impl<'a> FunctionBuilder<'a> {
                         parameter_types: signature.parameters.clone(),
                         arguments: values,
                     });
+                    self.propagate_pending_exception_now()?;
                     return result.ok_or_else(|| error("void expression used as a value"));
                 }
                 let Expression::Name(name) = callee.as_ref() else {
@@ -1295,8 +1231,17 @@ impl<'a> FunctionBuilder<'a> {
                                     .and_then(|value| value.parent.as_deref());
                             }
                             if derives {
-                                if let Some(target) = candidate.methods.get("call") {
-                                    candidates.push((candidate.id, target.clone()));
+                                // 同上：派生类没有自己的 `call` 时沿父链找。
+                                let mut lookup = Some(candidate.name.as_str());
+                                while let Some(name) = lookup {
+                                    let Some(layout) = self.classes.get(name) else {
+                                        break;
+                                    };
+                                    if let Some(target) = layout.methods.get("call") {
+                                        candidates.push((candidate.id, target.clone()));
+                                        break;
+                                    }
+                                    lookup = layout.parent.as_deref();
                                 }
                             }
                         }
@@ -1309,6 +1254,7 @@ impl<'a> FunctionBuilder<'a> {
                             parameter_types: signature.parameters.clone(),
                             arguments: values,
                         });
+                        self.propagate_pending_exception_now()?;
                         return result.ok_or_else(|| error("void expression used as a value"));
                     }
                     if self.local_type(local)? == CirType::Function {
@@ -1332,18 +1278,30 @@ impl<'a> FunctionBuilder<'a> {
                             if function_types.is_empty() {
                                 return Err(error("Function type requires return type"));
                             }
+                            let mut parameter_types = function_types[1..]
+                                .iter()
+                                .map(|t| lower_type_with_classes(t, self.class_ids))
+                                .collect::<Result<Vec<_>, _>>()?;
+                            // 间接调用的 ABI 统一带 env 首参（见 CallIndirect 的 codegen）。
+                            // 签名字符串来源的 parameter_types 已含 env；这个
+                            // （函数类型 TypeRef）来源的不含，补上以免参数错位。
+                            parameter_types.insert(0, CirType::Ptr);
                             (
                                 lower_type_with_classes(&function_types[0], self.class_ids)?,
-                                function_types[1..]
-                                    .iter()
-                                    .map(|t| lower_type_with_classes(t, self.class_ids))
-                                    .collect::<Result<Vec<_>, _>>()?,
+                                parameter_types,
                             )
                         };
+                        // 统一 ABI：间接调用的 parameter_types 首项永远是 env 的 Ptr。
+                        // 函数签名来源的（`alias f = bump`）没有 env，要补上；
+                        // lambda 来源的（签名里带 __closure）已经有了。
+                        let mut parameter_types = parameter_types;
+                        if parameter_types.first() != Some(&CirType::Ptr) {
+                            parameter_types.insert(0, CirType::Ptr);
+                        }
                         let callee_value = self.lower_expression(callee)?;
                         let values = arguments
                             .iter()
-                            .zip(&parameter_types)
+                            .zip(parameter_types.iter().skip(1))
                             .map(|(a, t)| self.lower_expression_as(a, *t))
                             .collect::<Result<Vec<_>, _>>()?;
                         let result = if return_type == CirType::Void {
@@ -1358,8 +1316,50 @@ impl<'a> FunctionBuilder<'a> {
                             parameter_types,
                             arguments: values,
                         });
+                        self.propagate_pending_exception_now()?;
                         return result.ok_or_else(|| error("void expression used as a value"));
                     }
+                }
+                // ---- standard library primitives (candle-stdlib) ----
+                // They are lowered before the generic path: the table knows the
+                // runtime symbol and whether a specialized list id is needed.
+                if let Some(entry) = candle_stdlib::primitives::primitive(&name.text) {
+                    let signature = self
+                        .signatures
+                        .get(&name.text)
+                        .cloned()
+                        .ok_or_else(|| error(format!("unknown function `{}`", name.text)))?;
+                    let values = arguments
+                        .iter()
+                        .zip(&signature.parameters)
+                        .map(|(argument, ty)| self.lower_expression_as(argument, *ty))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    let list_type_id = match entry.ret {
+                        candle_stdlib::primitives::Ret::StringList => self
+                            .classes
+                            .get("List__String")
+                            .map(|class| class.id)
+                            .ok_or_else(|| error("missing specialized `List__String`"))?,
+                        candle_stdlib::primitives::Ret::IntList => self
+                            .classes
+                            .get("List__int")
+                            .map(|class| class.id)
+                            .unwrap_or(0),
+                        _ => 0,
+                    };
+                    let result = if signature.return_type == CirType::Void {
+                        None
+                    } else {
+                        Some(self.value(signature.return_type))
+                    };
+                    self.emit(Instruction::StdCall {
+                        result,
+                        symbol: entry.symbol.to_string(),
+                        arguments: values,
+                        list_type_id,
+                    });
+                    self.propagate_pending_exception_now()?;
+                    return result.ok_or_else(|| error("void expression used as a value"));
                 }
                 let signature = self
                     .signatures
@@ -1399,8 +1399,12 @@ impl<'a> FunctionBuilder<'a> {
                         result,
                         operand: value,
                     });
-                    self.check_pending_exception_now();
-                    Ok(result)
+                    self.propagate_pending_exception_now()?;
+                    if matches!(ty, CirType::Nullable(_)) {
+                        self.unbox_scalar(result, ty.non_nullable())
+                    } else {
+                        Ok(result)
+                    }
                 } else {
                     Ok(value)
                 }

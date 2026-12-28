@@ -40,6 +40,13 @@ impl<'a> FunctionBuilder<'a> {fn lower_statement(&mut self, statement: &Statemen
                             self.function_value_signatures
                                 .insert(variable.name.text.clone(), signature.clone());
                         }
+                    } else if let Some(Expression::Name(name)) = &variable.initializer {
+                        // `alias f = bump;`（无显式类型）：f 的签名就是 bump 的签名，
+                        // 记下来，之后 `f(41)` 才知道参数类型与返回类型。
+                        if let Some(signature) = self.signatures.get(&name.text) {
+                            self.function_value_signatures
+                                .insert(variable.name.text.clone(), signature.clone());
+                        }
                     }
                 }
                 if let Some(initializer) = &variable.initializer {
@@ -196,25 +203,76 @@ impl<'a> FunctionBuilder<'a> {fn lower_statement(&mut self, statement: &Statemen
             Statement::Try(statement) => self.lower_try(statement),
             Statement::Parallel(statement) => self.lower_parallel(statement),
             Statement::ParallelFor(statement) => self.lower_parallel_for(statement),
-            Statement::Signal(statement) => self.lower_block(&statement.body),
+            Statement::Signal(statement) => {
+                self.lower_block(&statement.body)?;
+                if self.current_block().terminator.is_none() {
+                    if let Some(&signal) = self.parallel_plans.signals.get(&parallel_plan_key(statement.span)) {
+                        // A throw or a failed call must never release consumers.
+                        self.propagate_pending_exception_now()?;
+                        self.emit(Instruction::ParallelSignal { signal });
+                    }
+                }
+                Ok(())
+            }
         }
     }
 
     fn lower_parallel(&mut self, statement: &ParallelStatement) -> Result<(), LowerError> {
-        let batches = self
-            .parallel_plans
-            .sections
-            .get(&parallel_plan_key(statement.span))
+        let plan = self.parallel_plans.sections.get(&parallel_plan_key(statement.span))
             .ok_or_else(|| error("parallel task plan missing"))?;
-        for functions in batches {
-            let id = self.next_parallel_run_id;
-            self.next_parallel_run_id += 1;
-            self.emit(Instruction::ParallelRun {
-                id,
-                functions: functions.clone(),
+        // Capture inputs once, before any worker can publish a signal.
+        let mut tasks = Vec::with_capacity(plan.tasks.len());
+        for task in &plan.tasks {
+            let closure = if task.captures.is_empty() {
+                None
+            } else {
+                let mut values = Vec::new();
+                let mut reference_mask = 0u64;
+                for (index, (capture, ty)) in task
+                    .captures
+                    .iter()
+                    .zip(task.capture_types.iter())
+                    .enumerate()
+                {
+                    let capture_type = lower_type_with_classes(ty, self.class_ids)?;
+                    if is_gc_reference(capture_type) && index < 64 {
+                        reference_mask |= 1u64 << index;
+                    }
+                    // Nested task plans were extracted before the outer body
+                    // was rewritten. Resolve an inherited capture in its parent.
+                    let forwarded = match capture {
+                        Expression::Name(name) => self.parallel_plans.capture_slots
+                            .get(&self.source.name.text)
+                            .and_then(|slots| slots.get(&name.text))
+                            .map(|&index| Expression::ClosureCapture {
+                                index, ty: ty.clone(), span: name.span,
+                            }),
+                        _ => None,
+                    };
+                    values.push(self.lower_expression_as(
+                        forwarded.as_ref().unwrap_or(capture), capture_type,
+                    )?);
+                }
+                let result = self.value(CirType::Function);
+                self.emit(Instruction::ClosureNew {
+                    result,
+                    function: task.function.clone(),
+                    captures: values,
+                    reference_mask,
+                });
+                Some(result)
+            };
+            tasks.push(crate::ParallelTaskCall {
+                function: task.function.clone(),
+                closure,
             });
         }
-        Ok(())
+        let id = self.next_parallel_run_id;
+        self.next_parallel_run_id += 1;
+        self.emit(Instruction::ParallelRun {
+            id, tasks, dependencies: plan.dependencies.clone(),
+        });
+        self.propagate_pending_exception_now()
     }
 
     fn lower_parallel_for(&mut self, statement: &ForStatement) -> Result<(), LowerError> {
@@ -321,6 +379,12 @@ impl<'a> FunctionBuilder<'a> {fn lower_statement(&mut self, statement: &Statemen
         if !is_reference_type(self.value_type(value)?) {
             return Err(error("native throw requires a reference value"));
         }
+        self.route_exception_value(value)
+    }
+
+    /// The value is owned by this frame, outside the runtime pending slot.
+    /// Inner finalizers run before delivery to any enclosing catch.
+    fn route_exception_value(&mut self, value: ValueId) -> Result<(), LowerError> {
         if let Some((target, local, finalizer_depth)) = self.exception_targets.last().copied() {
             self.lower_active_finalizers_to(finalizer_depth)?;
             if self.current_block().terminator.is_none() {
@@ -406,10 +470,14 @@ impl<'a> FunctionBuilder<'a> {fn lower_statement(&mut self, statement: &Statemen
                 self.new_block()
             };
             if let Some(ty) = &clause.exception_type {
-                let expected = *self
-                    .class_ids
-                    .get(&ty.name.text)
-                    .ok_or_else(|| error(format!("unknown catch type `{}`", ty.name.text)))?;
+                // String exceptions have a fixed runtime ID (TYPE_STRING) and
+                // no entry in the user-class table.
+                let expected = if ty.name.text == "String" {
+                    1
+                } else {
+                    *self.class_ids.get(&ty.name.text)
+                        .ok_or_else(|| error(format!("unknown catch type `{}`", ty.name.text)))?
+                };
                 let result = self.value(CirType::Bool);
                 self.emit(Instruction::ExceptionMatches {
                     result,
@@ -451,30 +519,7 @@ impl<'a> FunctionBuilder<'a> {fn lower_statement(&mut self, statement: &Statemen
             test_block = next_block;
         }
         self.current = unmatched_block;
-        if self.async_resume {
-            let owner_local = self.async_owner.expect("async resume must have an owner");
-            let owner = self.value(CirType::Ptr);
-            self.emit(Instruction::Load {
-                result: owner,
-                local: owner_local,
-            });
-            if self.generator_resume {
-                self.terminate(Terminator::StreamFail {
-                    owner,
-                    error: exception_value,
-                });
-            } else {
-                self.terminate(Terminator::AsyncFail {
-                    owner,
-                    error: exception_value,
-                });
-            }
-        } else {
-            self.emit(Instruction::ExceptionSet {
-                value: exception_value,
-            });
-            self.terminate(Terminator::ExceptionReturn);
-        }
+        self.route_exception_value(exception_value)?;
 
         if statement.finalizer.is_some() {
             self.active_finalizers.pop();
@@ -668,7 +713,7 @@ impl<'a> FunctionBuilder<'a> {fn lower_statement(&mut self, statement: &Statemen
             result: has_next,
             owner: resumed_owner,
         });
-        self.propagate_await_exception()?;
+        self.propagate_pending_exception_now()?;
         self.terminate(Terminator::Branch {
             condition: has_next,
             then_block: body,

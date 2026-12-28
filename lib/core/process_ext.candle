@@ -1,0 +1,143 @@
+/// 标准库：子进程。
+///
+/// 跑一个命令并收 stdout / stderr / 退出码。`exec` 不带 shell（参数分开传，
+/// 不用自己拼引号）；要 shell 特性请写 `cmd /c ...` 或 `sh -c ...`。
+
+class ExecResult {
+    /// 退出码；-2 = 超时被杀。
+    int status = -1;
+    String stdout = "";
+    String stderr = "";
+    bool timedOut = false;
+
+    bool ok() {
+        return this.status == 0;
+    }
+}
+
+class Process {
+    /// 跑命令（不设超时）。返回退出码。
+    ///
+    /// `args` 列表会按原样作为 argv（不含程序名本身）。
+    static int run(String program, List<String> args, String cwd) {
+        String argv = Process.packArgs(args);
+        int status = execCommand(program, argv, cwd);
+        return status;
+    }
+
+    /// 带超时（毫秒，< 0 不超时）。超时返回 -2。
+    static int runTimeout(String program, List<String> args, String cwd, int timeoutMs) {
+        String argv = Process.packArgs(args);
+        int status = execCommandTimeout(program, argv, cwd, timeoutMs);
+        return status;
+    }
+
+    /// 跑命令并拿完整结果。
+    static ExecResult exec(String program, List<String> args, String cwd) {
+        ExecResult result = ExecResult();
+        result.status = Process.run(program, args, cwd);
+        result.stdout = lastStdout();
+        result.stderr = lastStderr();
+        result.timedOut = result.status == -2;
+        return result;
+    }
+
+    static ExecResult execTimeout(String program, List<String> args, String cwd, int timeoutMs) {
+        ExecResult result = ExecResult();
+        result.status = Process.runTimeout(program, args, cwd, timeoutMs);
+        result.stdout = lastStdout();
+        result.stderr = lastStderr();
+        result.timedOut = result.status == -2;
+        return result;
+    }
+
+    /// 把参数列表编码成一条字符串交给底层原语（`\n` 分隔，参数里不会有换行
+    /// 时最稳；含换行的参数请用 `runLines`）。
+    static String packArgs(List<String> args) {
+        String out = "";
+        int i = 0;
+        when (i < args.length) {
+            if (i > 0) {
+                out = out + "\n";
+            }
+            out = out + args[i];
+            i = i + 1;
+        }
+        return out;
+    }
+
+    /// 带环境变量与取消令牌的 `exec`。
+    ///
+    /// `env` 形如 `"NAME=VALUE"` 的列表（会追加/覆盖到继承的环境上）；
+    /// `token` = `CancelToken` 的 handle（0 = 不取消）；超时/取消都返回 -2。
+    ///
+    /// 这条是给 agent 用的：`GH_TOKEN=xxx git ...` 这类需要凭据的命令。
+    static ExecResult execEnv(String program, List<String> args, String cwd, List<String> env, int timeoutMs, int cancelHandle) {
+        ExecResult result = ExecResult();
+        String packedArgs = Process.packArgs(args);
+        String packedEnv = Process.packArgs(env);
+        result.status = execCommandEnv(program, packedArgs, cwd, packedEnv, timeoutMs, cancelHandle);
+        result.stdout = lastStdout();
+        result.stderr = lastStderr();
+        result.timedOut = result.status == -2;
+        return result;
+    }
+
+    /// 只带环境变量、不超时/不取消的快捷方式。
+    static ExecResult execWithEnv(String program, List<String> args, String cwd, List<String> env) {
+        return Process.execEnv(program, args, cwd, env, -1, 0);
+    }
+
+    /// 上次命令的 stdout / stderr。
+    static String lastOut() {
+        return lastStdout();
+    }
+
+    static String lastErr() {
+        return lastStderr();
+    }
+}
+
+/// 取消令牌：Agent 的「停止生成」按钮。
+///
+/// 目前被两处连接：`Process.execEnv(..., token.handle)`（杀掉子进程）与
+/// 调用方自己轮询 `cancelled()`。
+class CancelToken {
+    int handle = 0;
+
+    static CancelToken create() {
+        CancelToken token = CancelToken();
+        token.handle = cancelTokenNew();
+        return token;
+    }
+
+    /// 请求取消。
+    void cancel() {
+        if (this.handle > 0) {
+            cancelTokenSignal(this.handle);
+        }
+    }
+
+    bool cancelled() {
+        if (this.handle == 0) {
+            return false;
+        }
+        return cancelTokenFlag(this.handle) != 0;
+    }
+
+    /// 阻塞等待取消，最多 `timeoutMs`。返回 1 = 已取消，0 = 超时。
+    int wait(int timeoutMs) {
+        if (this.handle == 0) {
+            return 0;
+        }
+        return cancelTokenWait(this.handle, timeoutMs);
+    }
+
+    /// 用完释放（否则句柄表一直长）。
+    void release() {
+        if (this.handle > 0) {
+            cancelTokenRelease(this.handle);
+            this.handle = 0;
+        }
+    }
+}

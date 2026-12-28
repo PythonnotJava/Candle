@@ -10,6 +10,7 @@ candle-source.workspace = true
 candle-diagnostics.workspace = true
 candle-lexer.workspace = true
 candle-ast.workspace = true
+candle-bind.workspace = true
 candle-parser.workspace = true
 
 [lib]

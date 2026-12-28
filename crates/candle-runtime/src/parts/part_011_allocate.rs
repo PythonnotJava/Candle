@@ -1,6 +1,10 @@
 impl Heap {
     fn allocate(&mut self, payload: ObjectPayload, type_id: u32) -> *mut CandleObject {
-        if self.stress || self.objects.len() >= self.next_collection {
+        // A handful of large arrays can exhaust memory long before the
+        // managed object count reaches its collection threshold.
+        if self.stress || self.objects.len() >= self.next_collection
+            || self.array_bytes_since_gc >= 64 * 1024 * 1024
+        {
             if !parallel_region_active() {
                 // SAFETY: outside a parallel region, generated code publishes
                 // each allocation into its shadow root before the next
@@ -14,6 +18,17 @@ impl Heap {
                 GC_SAFEPOINT_REQUESTED.store(true, Ordering::Release);
             }
         }
+        if let ObjectPayload::Array(a) = &payload {
+            if std::sync::Arc::strong_count(&a.data.read().unwrap()) == 1 {
+                self.array_bytes_since_gc = self.array_bytes_since_gc.saturating_add(a.size * 8);
+            }
+        }
+        self.allocate_in_batch(payload, type_id)
+    }
+
+    // The caller holds the heap lock and has performed the GC check at the
+    // start of this batch. No intermediate value may escape before completion.
+    fn allocate_in_batch(&mut self, payload: ObjectPayload, type_id: u32) -> *mut CandleObject {
         let object = Box::into_raw(Box::new(CandleObject {
             type_id,
             marked: false,
@@ -23,6 +38,18 @@ impl Heap {
         self.object_set.insert(object as usize);
         self.allocations += 1;
         object
+    }
+
+    // The runtime ABI encodes the first 64 frame slots precisely. Larger
+    // frames can hold live references in later slots too (including temporary
+    // values across await). Check those conservatively against object_set;
+    // mark_object validates every candidate before dereferencing it.
+    fn trace_frame_slots(slots: &[u64], mask: u64, worklist: &mut Vec<*mut CandleObject>) {
+        for (index, &value) in slots.iter().enumerate() {
+            if index >= u64::BITS as usize || (mask & (1u64 << index)) != 0 {
+                worklist.push(value as usize as *mut CandleObject);
+            }
+        }
     }
 
     /// Iterative mark using an explicit worklist to avoid stack overflow
@@ -47,45 +74,39 @@ impl Heap {
                 | ObjectPayload::HttpResponse { .. }
                 | ObjectPayload::FileHandle { .. }
                 | ObjectPayload::AtomicInt { .. }
-                | ObjectPayload::Array { .. } => {}  // Array 不包含 GC 引用
+                | ObjectPayload::Array(_) => {}  // Array 不包含 GC 引用
                 ObjectPayload::ListIterator { list, .. } => {
                     worklist.push(*list);
                 }
                 ObjectPayload::StringIterator { string, .. } => {
                     worklist.push(*string);
                 }
-                ObjectPayload::Generator {
-                    current,
-                    current_is_reference,
-                    slots,
-                    reference_mask,
-                    ..
-                } => {
-                    for (index, value) in slots.iter().enumerate() {
-                        if index < 64 && (reference_mask & (1u64 << index)) != 0 {
-                            worklist.push(*value as usize as *mut CandleObject);
-                        }
-                    }
+                ObjectPayload::Generator(frame) => {
+                    let GeneratorData {
+                        current,
+                        current_is_reference,
+                        slots,
+                        reference_mask,
+                        ..
+                    } = frame.as_ref();
+                    Self::trace_frame_slots(slots, *reference_mask, &mut worklist);
                     if *current_is_reference {
                         worklist.push(*current as usize as *mut CandleObject);
                     }
                 }
-                ObjectPayload::Stream {
-                    state,
-                    current,
-                    current_is_reference,
-                    error,
-                    next_request,
-                    awaiting,
-                    slots,
-                    reference_mask,
-                    ..
-                } => {
-                    for (index, value) in slots.iter().enumerate() {
-                        if index < 64 && (reference_mask & (1u64 << index)) != 0 {
-                            worklist.push(*value as usize as *mut CandleObject);
-                        }
-                    }
+                ObjectPayload::Stream(frame) => {
+                    let StreamData {
+                        state,
+                        current,
+                        current_is_reference,
+                        error,
+                        next_request,
+                        awaiting,
+                        slots,
+                        reference_mask,
+                        ..
+                    } = frame.as_ref();
+                    Self::trace_frame_slots(slots, *reference_mask, &mut worklist);
                     if *current_is_reference {
                         worklist.push(*current as usize as *mut CandleObject);
                     }
@@ -99,25 +120,22 @@ impl Heap {
                         worklist.push(*awaiting);
                     }
                 }
-                ObjectPayload::Future {
-                    state,
-                    value,
-                    value_is_reference,
-                    error,
-                    continuations,
-                    slots,
-                    reference_mask,
-                    awaiting,
-                    ..
-                } => {
+                ObjectPayload::Future(frame) => {
+                    let FutureData {
+                        state,
+                        value,
+                        value_is_reference,
+                        error,
+                        continuations,
+                        slots,
+                        reference_mask,
+                        awaiting,
+                        ..
+                    } = frame.as_ref();
                     for continuation in continuations {
                         worklist.push(continuation.context);
                     }
-                    for (index, value) in slots.iter().enumerate() {
-                        if index < 64 && (reference_mask & (1u64 << index)) != 0 {
-                            worklist.push(*value as usize as *mut CandleObject);
-                        }
-                    }
+                    Self::trace_frame_slots(slots, *reference_mask, &mut worklist);
                     if !awaiting.is_null() {
                         worklist.push(*awaiting);
                     }
@@ -197,7 +215,15 @@ impl Heap {
 
 
     unsafe fn collect(&mut self) -> usize {
-        let roots = self.roots.clone();
+        self.array_bytes_since_gc = 0;
+        for index in 0..self.parallel_errors.len() {
+            let object = self.parallel_errors[index] as *mut CandleObject;
+            unsafe { self.mark_object(object) };
+        }
+        let mut roots = self.roots.clone();
+        for stack in &self.worker_roots {
+            roots.extend_from_slice(&stack.lock().unwrap());
+        }
         let (scheduled_contexts, timer_futures) = {
             let scheduler = scheduler().lock().expect("scheduler lock poisoned");
             (

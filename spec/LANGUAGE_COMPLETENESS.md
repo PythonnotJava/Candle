@@ -18,7 +18,7 @@
 
 `keywords.txt` 的 37 个关键字均已进入 Lexer 与 Parser。执行层仍有以下非最终形态：
 
-- `parallel/section/signal/delay`：Interpreter 提供确定性顺序参考；Native 已将 capture-free section 按 signal/delay 依赖分批提交给多核 worker 团队并自动 join。canonical `parallel for` 已多核分片，并自动支持单一外层 `int += contribution` 的 worker-local reduction；通用共享对象仍需后续 `atomic` / capture-safe GC 协议。
+- `parallel/section/signal/delay`：Interpreter 提供确定性顺序参考；Native 支持 section 只读捕获，信号块成功结束即放行所有满足依赖的任务，离开并行区域时自动汇合。canonical `parallel for` 已多核分片，并自动支持单一外层 `int += contribution` 的 worker-local reduction；通用共享对象仍需后续 `atomic` / capture-safe GC 协议。
 - `ellipsis`：顶层 external function 已支持链接 Rust ABI staticlib（第一版支持 int/double/bool/char/void）；语句形式仍表示未实现占位。
 - `null`/可空类型：主线可用，完整原生可空对象模型仍可加强。
 - `static`：读取、初始化、方法和 getter 完成；静态可变赋值待专项审计。

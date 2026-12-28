@@ -1,0 +1,90 @@
+/// 标准库：UTF-8 编解码（`String` ↔ `List<int>`）。
+///
+/// 字符串按 Unicode 标量迭代，ord(c) 返回码点值。
+/// 文件、SQLite TEXT 和网络协议可以用以下方法在文本和字节之间转换。
+///
+/// - `Utf8.encode("你好")` → 6 个字节的 `List<int>`
+/// - `Utf8.decode(bytes)` → `String`
+///
+/// 自动进 prelude（`PRELUDE_FILES`），不需要 `import`。
+
+class Utf8 {
+    /// 一个码点占几个 UTF-8 字节。
+    static int sizeOfCodePoint(int code) {
+        if (code < 128) {
+            return 1;
+        }
+        if (code < 2048) {
+            return 2;
+        }
+        if (code < 65536) {
+            return 3;
+        }
+        return 4;
+    }
+
+    /// 把 `String` 编码成 UTF-8 字节。
+    static List<int> encode(String text) => utf8Encode(text);
+
+    /// 解码时将无效 UTF-8 序列替换为 U+FFFD。
+    static String decode(List<int> bytes) => utf8Decode(bytes);
+
+    /// 每个整数取低 8 位，检查这些字节是否构成合法的 UTF-8。
+    static bool isValid(List<int> bytes) => utf8Valid(bytes);
+
+    /// 截取 `bytes[from..to)` 解码。
+    static String decodeRange(List<int> bytes, int from, int to) {
+        return Utf8.decode(Bytes.slice(bytes, from, to));
+    }
+
+    /// 按字节比较两段（memcmp）—— 返回 -1 / 0 / 1。
+    static int compare(List<int> a, List<int> b) {
+        int n = a.length;
+        if (b.length < n) {
+            n = b.length;
+        }
+        int i = 0;
+        when (i < n) {
+            if (a[i] != b[i]) {
+                if (a[i] < b[i]) {
+                    return -1;
+                }
+                return 1;
+            }
+            i = i + 1;
+        }
+        if (a.length < b.length) {
+            return -1;
+        }
+        if (a.length > b.length) {
+            return 1;
+        }
+        return 0;
+    }
+
+    /// 解析 UTF-8 字节里的十进制数字串（失败返回 0）。
+    static int toInt(List<int> bytes) {
+        int value = 0;
+        bool negative = false;
+        int i = 0;
+        if (i < bytes.length && (bytes[i] == 45 || bytes[i] == 43)) {
+            negative = bytes[i] == 45;
+            i = i + 1;
+        }
+        when (i < bytes.length) {
+            int b = bytes[i];
+            if (b < 48 || b > 57) {
+                break;
+            }
+            value = value * 10 + (b - 48);
+            i = i + 1;
+        }
+        if (negative) {
+            return -value;
+        }
+        return value;
+    }
+
+    /// 这个 `String` 里有多少个 UTF-8 字节（= `encode` 的长度，但不用建列表）。
+    static int byteLength(String text) => utf8Len(text);
+}

@@ -1,4 +1,4 @@
-impl<'a> Interpreter<'a> {fn execute_statement(&mut self, statement: &Statement) -> Result<Flow, RuntimeError> {
+impl<'a> Interpreter<'a, '_> {fn execute_statement(&mut self, statement: &Statement) -> Result<Flow, RuntimeError> {
         match statement {
             Statement::Block(block) => self.execute_block(block),
             Statement::Variable(variable) => {
@@ -10,7 +10,14 @@ impl<'a> Interpreter<'a> {fn execute_statement(&mut self, statement: &Statement)
                     variable.binding,
                     BindingKind::Mutable | BindingKind::Inferred
                 );
-                self.define(&variable.name.text, value, mutable)?;
+                let ty = match (&variable.ty, &variable.initializer, &value) {
+                    (Some(ty), _, _) => self.operand_type(ty),
+                    (None, Some(expr), Value::Object(_) | Value::List(_) | Value::Map(_) | Value::Set(_)) => {
+                        self.operand_hint(expr)
+                    }
+                    _ => OperandType::default(),
+                };
+                self.define_slot(&variable.name.text, value, mutable, ty)?;
                 Ok(Flow::Continue)
             }
             Statement::Expression(statement) => {
@@ -127,7 +134,7 @@ impl<'a> Interpreter<'a> {fn execute_statement(&mut self, statement: &Statement)
                                             self.is_runtime_subclass(class, &ty.name.text)
                                         }
                                         Value::Object(id) => {
-                                            self.objects.get(*id).is_some_and(|object| {
+                                            self.world.objects.get(*id).is_some_and(|object| {
                                                 self.is_runtime_subclass(
                                                     &object.class,
                                                     &ty.name.text,

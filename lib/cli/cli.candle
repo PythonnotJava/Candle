@@ -1,0 +1,476 @@
+/// 命令定义可重复解析，解析结果和默认值均不写回定义。
+import cli.console;
+
+final class CliField {
+    String name;
+    String kind;
+    String help;
+    String shortName = "";
+    bool positional = false;
+    bool mandatory = false;
+    bool multiple = false;
+    bool negatable = false;
+    String defaultValue = "";
+    String env = "";
+    List<String> choices = [];
+
+    CliField(this.name, this.kind, this.help);
+
+    String label() => this.positional ? "<" + this.name + ">" : "--" + this.name;
+
+    String validate(String value) {
+        if (this.kind == "int" && value.toIntOr(0) != value.toIntOr(1)) {
+            return this.label() + " expects an integer";
+        }
+        if (this.kind == "double" && !value.toDoubleOr(1.0 / 0.0).isFinite) {
+            return this.label() + " expects a finite number";
+        }
+        if (this.kind == "bool" && value.toBoolOr(false) != value.toBoolOr(true)) {
+            return this.label() + " expects true or false";
+        }
+        if (this.choices.length > 0 && !this.choices.contains(value)) {
+            return this.label() + " expects one of " + this.choices.joinWith(", ");
+        }
+        return "";
+    }
+
+    String usage() {
+        String text = this.label();
+        if (!this.positional) {
+            if (this.negatable) { text = "--[no-]" + this.name; }
+            if (!this.shortName.isEmpty) { text = "-" + this.shortName + ", " + text; }
+            if (this.kind != "flag") { text = text + " <" + this.kind + ">"; }
+        }
+        if (this.multiple && this.kind != "flag") { text = text + "..."; }
+        return text;
+    }
+
+    String details() {
+        String text = this.help;
+        if (this.mandatory) { text = text + " (required)"; }
+        if (this.choices.length > 0) { text = text + " [" + this.choices.joinWith("|") + "]"; }
+        if (!this.defaultValue.isEmpty) { text = text + " (default " + this.defaultValue + ")"; }
+        if (!this.env.isEmpty) { text = text + " (env " + this.env + ")"; }
+        return text.trim();
+    }
+}
+
+final class CliValues {
+    List<String> entries = [];
+    int occurrences = 0;
+}
+
+final class CliResult {
+    String command = "";
+    List<String> path = [];
+    bool done = false;
+    int exitCode = 0;
+    String message = "";
+    private Map<String, CliValues> fields = Map<String, CliValues>();
+
+    int count(String name) {
+        if (!this.fields.containsKey(name)) { return 0; }
+        CliValues bucket = this.fields[name];
+        return bucket.occurrences;
+    }
+
+    bool has(String name) => this.count(name) > 0;
+
+    List<String> all(String name) {
+        List<String> copy = [];
+        if (this.fields.containsKey(name)) {
+            CliValues bucket = this.fields[name];
+            for (int i = 0; i < bucket.entries.length; i++) { copy.add(bucket.entries[i]); }
+        }
+        return copy;
+    }
+
+    String text(String name, {String fallback = ""}) {
+        if (!this.fields.containsKey(name)) { return fallback; }
+        CliValues bucket = this.fields[name];
+        return bucket.entries[bucket.entries.length - 1];
+    }
+
+    bool flag(String name) => this.text(name).toBoolOr(false);
+    int integer(String name, {int fallback = 0}) => this.text(name).toIntOr(fallback);
+    double decimal(String name, {double fallback = 0.0}) => this.text(name).toDoubleOr(fallback);
+
+    /// 输出帮助或错误，返回适合从 main 返回的退出码。不调用 exit。
+    int finish() {
+        if (this.done) {
+            if (this.exitCode != 0) { Console.error(this.message); }
+            else { Console.writeLine(this.message); }
+        }
+        return this.exitCode;
+    }
+
+    void _record(CliField field, String value, bool explicit) {
+        if (!this.fields.containsKey(field.name)) { this.fields[field.name] = CliValues(); }
+        CliValues bucket = this.fields[field.name];
+        bucket.entries.add(value);
+        if (explicit) { bucket.occurrences = bucket.occurrences + 1; }
+    }
+
+    CliResult _stop(String text, int code) {
+        this.done = true;
+        this.exitCode = code;
+        this.message = text;
+        return this;
+    }
+}
+
+final class Cli {
+    String name;
+    String description;
+    String version;
+    private List<Cli> parents = [];
+    private List<Cli> children = [];
+    private List<CliField> options = [];
+    private List<CliField> positions = [];
+    private List<String> ruleLeft = [];
+    private List<String> ruleRight = [];
+    private List<bool> ruleConflict = [];
+
+    Cli(String name, {String description = "", String version = ""}) {
+        this.name = name;
+        this.description = description;
+        this.version = version;
+    }
+
+    private void _name(String name) {
+        if (name.isEmpty || name.startsWith("-") || name.contains("=") || name.contains(" ")
+            || name.contains("\t") || name.contains("\n") || name.contains("\r")) {
+            throw MathRangeError("invalid CLI name: " + name);
+        }
+    }
+
+    private List<CliField> _options() {
+        List<CliField> out = [];
+        for (int i = 0; i < this.parents.length; i++) {
+            Cli scope = this.parents[i];
+            for (int j = 0; j < scope.options.length; j++) { out.add(scope.options[j]); }
+        }
+        for (int i = 0; i < this.options.length; i++) { out.add(this.options[i]); }
+        return out;
+    }
+
+    private void _distinct(CliField field, CliField old) {
+        if (old.name == field.name || (!field.shortName.isEmpty && old.shortName == field.shortName)
+            || (old.negatable && field.name == "no-" + old.name)
+            || (field.negatable && old.name == "no-" + field.name)) {
+            throw MathRangeError("conflicting CLI definitions: " + field.name + " and " + old.name);
+        }
+    }
+
+    private void _available(CliField field) {
+        for (int i = 0; i < this.options.length; i++) { this._distinct(field, this.options[i]); }
+        for (int i = 0; i < this.positions.length; i++) { this._distinct(field, this.positions[i]); }
+        for (int i = 0; i < this.children.length; i++) { this.children[i]._available(field); }
+    }
+
+    private void _register(CliField field) {
+        this._name(field.name);
+        if (field.kind != "flag" && field.kind != "string" && field.kind != "int"
+            && field.kind != "double" && field.kind != "bool") {
+            throw MathRangeError("unknown CLI type: " + field.kind);
+        }
+        String key = field.shortName;
+        if (!key.isEmpty) {
+            this._name(key);
+            if (key.length != 1 || key == "h" || key == "V" || "0123456789".contains(key)) {
+                throw MathRangeError("invalid or reserved short option: " + key);
+            }
+        }
+        if (!field.positional && (field.name == "help" || field.name == "version")) {
+            throw MathRangeError("reserved option: --" + field.name);
+        }
+        if (!field.defaultValue.isEmpty) {
+            String error = field.validate(field.defaultValue);
+            if (!error.isEmpty) { throw MathRangeError("invalid default: " + error); }
+        }
+        this._available(field);
+        for (int i = 0; i < this.parents.length; i++) {
+            Cli p = this.parents[i];
+            for (int j = 0; j < p.options.length; j++) { this._distinct(field, p.options[j]); }
+        }
+        if (field.positional) { this.positions.add(field); }
+        else { this.options.add(field); }
+    }
+
+    void flag(String name, {String shortName = "", String help = "", bool negatable = false}) {
+        CliField field = CliField(name, "flag", help);
+        field.shortName = shortName;
+        field.multiple = true;
+        field.negatable = negatable;
+        this._register(field);
+    }
+
+    void option(String name, {String shortName = "", String help = "", String kind = "string",
+                bool mandatory = false, bool multiple = false, String defaultValue = "",
+                List<String> choices = [], String env = ""}) {
+        if (kind == "flag") { throw MathRangeError("use flag() for switches"); }
+        CliField field = CliField(name, kind, help);
+        field.shortName = shortName;
+        field.mandatory = mandatory;
+        field.multiple = multiple;
+        field.defaultValue = defaultValue;
+        field.choices = choices;
+        field.env = env;
+        this._register(field);
+    }
+
+    void argument(String name, {String help = "", String kind = "string", bool mandatory = true,
+                  bool multiple = false, List<String> choices = []}) {
+        if (this.children.length > 0 || kind == "flag") { throw MathRangeError("invalid positional definition"); }
+        if (this.positions.length > 0) {
+            CliField last = this.positions[this.positions.length - 1];
+            if (last.multiple || (!last.mandatory && mandatory)) {
+                throw MathRangeError("put required arguments first and a variadic argument last");
+            }
+        }
+        CliField field = CliField(name, kind, help);
+        field.positional = true;
+        field.mandatory = mandatory;
+        field.multiple = multiple;
+        field.choices = choices;
+        this._register(field);
+    }
+
+    Cli command(String name, {String description = ""}) {
+        this._name(name);
+        if (this.positions.length > 0) { throw MathRangeError("put positional arguments on the leaf command"); }
+        for (int i = 0; i < this.children.length; i++) {
+            if (this.children[i].name == name) { throw MathRangeError("duplicate command: " + name); }
+        }
+        Cli child = Cli(name, description: description, version: this.version);
+        for (int i = 0; i < this.parents.length; i++) { child.parents.add(this.parents[i]); }
+        child.parents.add(this);
+        this.children.add(child);
+        return child;
+    }
+
+    private void _rule(String left, String right, bool conflict) {
+        List<CliField> fields = this._options();
+        bool a = false;
+        bool b = false;
+        for (int i = 0; i < fields.length; i++) {
+            if (fields[i].name == left) { a = true; }
+            if (fields[i].name == right) { b = true; }
+        }
+        if (!a || !b || left == right) { throw MathRangeError("rule needs two distinct declared options"); }
+        this.ruleLeft.add(left);
+        this.ruleRight.add(right);
+        this.ruleConflict.add(conflict);
+    }
+
+    void conflicts(String a, String b) { this._rule(a, b, true); }
+    void requires(String a, String b) { this._rule(a, b, false); }
+
+    private String _path() {
+        String path = "";
+        for (int i = 0; i < this.parents.length; i++) { path = path + this.parents[i].name + " "; }
+        return path + this.name;
+    }
+
+    private void _row(StringBuffer out, String label, String text) {
+        if (text.isEmpty) { out.writeln("  " + label); }
+        else if (label.length > 25) {
+            out.writeln("  " + label);
+            out.writeln(" ".repeat(29) + text);
+        } else { out.writeln("  " + label.padRight(27, ' ') + text); }
+    }
+
+    String help() {
+        StringBuffer out = StringBuffer();
+        out.write("Usage: " + this._path() + " [options]");
+        if (this.children.length > 0) { out.write(" <command>"); }
+        for (int i = 0; i < this.positions.length; i++) {
+            CliField field = this.positions[i];
+            String label = field.usage();
+            if (!field.mandatory) { label = "[" + label + "]"; }
+            out.write(" " + label);
+        }
+        out.write("\n");
+        if (!this.description.isEmpty) { out.writeln("\n" + this.description); }
+        if (this.children.length > 0) {
+            out.writeln("\nCommands");
+            for (int i = 0; i < this.children.length; i++) {
+                Cli child = this.children[i];
+                this._row(out, child.name, child.description);
+            }
+        }
+        if (this.positions.length > 0) {
+            out.writeln("\nArguments");
+            for (int i = 0; i < this.positions.length; i++) {
+                CliField field = this.positions[i];
+                this._row(out, field.usage(), field.details());
+            }
+        }
+        out.writeln("\nOptions");
+        List<CliField> options = this._options();
+        for (int i = 0; i < options.length; i++) {
+            CliField field = options[i];
+            this._row(out, field.usage(), field.details());
+        }
+        this._row(out, "-h, --help", "Show this help");
+        if (!this.version.isEmpty) { this._row(out, "-V, --version", "Show the version"); }
+        return out.toString().trimRight();
+    }
+
+    private CliResult _error(CliResult result, String message) {
+        String path = this._path();
+        return result._stop(path + ": " + message + "\nTry '" + path + " --help'.", 2);
+    }
+
+    private String _checkRules(CliResult result) {
+        for (int i = 0; i < this.ruleLeft.length; i++) {
+            String a = this.ruleLeft[i];
+            String b = this.ruleRight[i];
+            if (result.has(a) && result.has(b) == this.ruleConflict[i]) {
+                if (this.ruleConflict[i]) { return "--" + a + " conflicts with --" + b; }
+                return "--" + a + " requires --" + b;
+            }
+        }
+        return "";
+    }
+
+    private CliResult _complete(CliResult result, List<CliField> options) {
+        if (this.children.length > 0) { return this._error(result, "missing command"); }
+        for (int i = 0; i < this.positions.length; i++) {
+            CliField field = this.positions[i];
+            if (field.mandatory && !result.has(field.name)) {
+                return this._error(result, "missing " + field.label());
+            }
+        }
+        for (int i = 0; i < options.length; i++) {
+            CliField field = options[i];
+            if (result.has(field.name)) { continue; }
+            String value = "";
+            if (!field.env.isEmpty) { value = getenv(field.env); }
+            if (value.isEmpty) { value = field.defaultValue; }
+            if (!value.isEmpty) {
+                String issue = field.validate(value);
+                if (!issue.isEmpty) { return this._error(result, issue); }
+                result._record(field, value, false);
+            } else if (field.mandatory) { return this._error(result, "missing " + field.label()); }
+        }
+        for (int i = 0; i < this.parents.length; i++) {
+            String issue = this.parents[i]._checkRules(result);
+            if (!issue.isEmpty) { return this._error(result, issue); }
+        }
+        String issue = this._checkRules(result);
+        if (!issue.isEmpty) { return this._error(result, issue); }
+        return result;
+    }
+
+    private bool _switch(String token) {
+        if (token.length < 2 || !token.startsWith("-")) { return false; }
+        // A finite negative number is legal both after an option and as a positional.
+        return !token.toDoubleOr(1.0 / 0.0).isFinite;
+    }
+
+    /// argv[0] 是脚本或可执行文件名，解析器不接收这一项。
+    CliResult parse() {
+        List<String> args = argv();
+        List<String> tokens = [];
+        for (int i = 1; i < args.length; i++) { tokens.add(args[i]); }
+        return this.parseArgs(tokens);
+    }
+
+    CliResult parseArgs(List<String> tokens) {
+        Cli scope = this;
+        CliResult result = CliResult();
+        List<CliField> options = scope._options();
+        int position = 0;
+        bool literal = false;
+        for (int i = 0; i < tokens.length; i++) {
+            String token = tokens[i];
+            if (!literal && token == "--") { literal = true; continue; }
+            if (!literal && this._switch(token)) {
+                bool full = token.startsWith("--");
+                int offset = full ? 2 : 1;
+                when (offset < token.length) {
+                    int end = offset + 1;
+                    if (full) {
+                        end = token.indexOf("=");
+                        if (end < 0) { end = token.length; }
+                    }
+                    String key = token.substring(offset, end);
+                    offset = end;
+                    bool attached = full && end < token.length;
+                    if (!attached && ((full && key == "help") || (!full && key == "h"))) {
+                        return result._stop(scope.help(), 0);
+                    }
+                    if (!attached && !this.version.isEmpty
+                        && ((full && key == "version") || (!full && key == "V"))) {
+                        return result._stop(this.name + " " + this.version, 0);
+                    }
+                    int found = -1;
+                    bool negative = false;
+                    for (int j = 0; j < options.length; j++) {
+                        CliField candidate = options[j];
+                        if ((full && candidate.name == key) || (!full && candidate.shortName == key)) {
+                            found = j;
+                            break;
+                        }
+                        if (full && candidate.negatable && "no-" + candidate.name == key) {
+                            found = j;
+                            negative = true;
+                            break;
+                        }
+                    }
+                    if (found < 0) {
+                        String unknown = full ? "--" + key : "-" + key;
+                        return scope._error(result, "unknown option " + unknown);
+                    }
+                    CliField field = options[found];
+                    if (field.kind == "flag") {
+                        if (attached) { return scope._error(result, field.label() + " takes no value"); }
+                        result._record(field, negative ? "false" : "true", true);
+                        continue;
+                    }
+                    if (!field.multiple && result.has(field.name)) {
+                        return scope._error(result, "duplicate " + field.label());
+                    }
+                    String value = "";
+                    if (offset < token.length) {
+                        if (token.charAt(offset) == "=") { offset++; }
+                        value = token.substring(offset, token.length);
+                        offset = token.length;
+                    } else {
+                        if (i + 1 >= tokens.length || this._switch(tokens[i + 1])) {
+                            return scope._error(result, "missing value for " + field.label());
+                        }
+                        i++;
+                        value = tokens[i];
+                    }
+                    String issue = field.validate(value);
+                    if (!issue.isEmpty) { return scope._error(result, issue); }
+                    result._record(field, value, true);
+                }
+            } else if (scope.children.length > 0) {
+                int found = -1;
+                for (int j = 0; j < scope.children.length; j++) {
+                    if (scope.children[j].name == token) { found = j; break; }
+                }
+                if (found < 0) { return scope._error(result, "unknown command " + token); }
+                scope = scope.children[found];
+                options = scope._options();
+                result.command = token;
+                result.path.add(token);
+            } else {
+                if (position >= scope.positions.length) {
+                    return scope._error(result, "unexpected argument " + token);
+                }
+                CliField field = scope.positions[position];
+                String issue = field.validate(token);
+                if (!issue.isEmpty) { return scope._error(result, issue); }
+                result._record(field, token, true);
+                if (!field.multiple) { position++; }
+            }
+        }
+        return scope._complete(result, options);
+    }
+}
+
+export { Cli, CliResult, Console };

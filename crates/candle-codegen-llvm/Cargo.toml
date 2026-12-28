@@ -8,6 +8,7 @@ rust-version.workspace = true
 [dependencies]
 candle-cir.workspace = true
 candle-ast.workspace = true
+candle-stdlib.workspace = true
 
 
 [lib]

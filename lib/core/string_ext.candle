@@ -1,157 +1,170 @@
-/// 标准库（可用层）：String 扩展方法
-///
-/// 背景：`lib/*.candle` 目前只是「公开 API 规范源」，编译器不加载它们。
-/// 这个文件是**可 import 的实现**：`import lib.core.string_ext;`
-///
-/// 实现方式：`reflect String { ... }` —— 只加方法、不改内存布局。
-/// 已确认 reflect String 在解释器与原生后端都可用。
-
+/// String 的标准库扩展，随 prelude 自动加载。字符位置和长度按 Unicode 标量计算。
 reflect String {
-    /// 重复若干次："ab".repeat(3) == "ababab"
+    /// 重复指定次数。非正次数返回空串，通过倍增避免重复复制已有长前缀。
     String repeat(int times) {
+        if (times <= 0 || this.isEmpty) {
+            return "";
+        }
+        int remaining = times;
+        String block = this;
         String out = "";
-        int i = 0;
-        when (i < times) {
-            out = out + this;
-            i = i + 1;
+        when (remaining > 0) {
+            if ((remaining & 1) != 0) {
+                out = out + block;
+            }
+            remaining = remaining >> 1;
+            if (remaining > 0) {
+                block = block + block;
+            }
         }
         return out;
     }
 
-    /// 按单个字符分隔："a b c".split(' ') 每个元素为 "a" / "b" / "c"
-    List<String> split(char separator) {
-        List<String> parts = [];
-        String current = "";
+    /// 单个字符分隔，保留连续、开头和结尾分隔符产生的空项。
+    List<String> split(char separator) => stringSplit(this, "" + separator);
+
+    /// 多字符分隔。空分隔符保留整个字符串为唯一一项。
+    List<String> splitBy(String separator) => stringSplit(this, separator);
+
+    /// 按换行符分隔，沿用去掉所有回车符、保留末尾空行的规则。
+    List<String> lines() => stringSplit(stringReplaceAll(this, "\r", ""), "\n");
+
+    /// 首次匹配的起始位置，未找到返回 -1。空串匹配位置 0。
+    int indexOf(String needle) => stringIndexOf(this, needle);
+
+    /// 从指定字符位置（含）开始查找。越界或未找到返回 -1。
+    int indexOfFrom(String needle, int start) {
+        if (start == 0) {
+            return stringIndexOf(this, needle);
+        }
+        int size = this.length;
+        if (start < 0 || start > size) {
+            return -1;
+        }
+        int offset = stringIndexOf(this.substring(start, size), needle);
+        return offset < 0 ? -1 : start + offset;
+    }
+
+    /// 最后一次匹配的起始位置，未找到返回 -1。空串匹配末尾。
+    int lastIndexOf(String needle) => stringLastIndexOf(this, needle);
+
+    /// 保留历史方法名，和内建 contains 一样按字面值匹配。
+    bool containsSlow(String needle) => this.contains(needle);
+
+    /// 从左到右替换不重叠的匹配项。空模式在开头、字符间和结尾插入。
+    String replaceAll(String needle, String replacement) =>
+        stringReplaceAll(this, needle, replacement);
+
+    /// 只替换第一次匹配。空模式在开头插入。
+    String replaceFirst(String needle, String replacement) =>
+        stringReplaceFirst(this, needle, replacement);
+
+    /// 左侧补齐到指定长度。原串足够长时不截断。
+    String padLeft(int total, char pad) {
+        int size = this.length;
+        if (size >= total) {
+            return this;
+        }
+        String fill = "" + pad;
+        return fill.repeat(total - size) + this;
+    }
+
+    /// 右侧补齐到指定长度。原串足够长时不截断。
+    String padRight(int total, char pad) {
+        int size = this.length;
+        if (size >= total) {
+            return this;
+        }
+        String fill = "" + pad;
+        return this + fill.repeat(total - size);
+    }
+
+    /// 按 Unicode 标量比较。返回首个不同字符的码点差，前缀相同时返回长度差。
+    int compareTo(String other) {
+        Iterator<char> left = this.iterator();
+        Iterator<char> right = other.iterator();
+        when (left.moveNext() && right.moveNext()) {
+            char a = left.current;
+            char b = right.current;
+            if (a != b) {
+                return ord(a) - ord(b);
+            }
+        }
+        return this.length - other.length;
+    }
+
+    /// 第 index 个字符，越界返回空串。
+    String charAt(int index) {
+        if (index < 0 || index >= this.length) {
+            return "";
+        }
+        return this.substring(index, index + 1);
+    }
+
+    /// 仅转换 ASCII 字母，保留其他字符。
+    String toUpperCase() => stringAsciiUpper(this);
+    String toLowerCase() => stringAsciiLower(this);
+
+    /// 去掉首尾的空格、制表符、换行符和回车符。只扫描一次，最多切一次子串。
+    String trim() {
+        int start = -1;
+        int end = 0;
+        int i = 0;
         Iterator<char> it = this.iterator();
         when (it.moveNext()) {
             char c = it.current;
-            if (c == separator) {
-                parts.add(current);
-                current = "";
-            } else {
-                current = current + c;
-            }
-        }
-        parts.add(current);
-        return parts;
-    }
-
-    /// 去掉首尾空白（空格 / 制表 / 换行）
-    String trim() {
-        int start = 0;
-        int end = this.length;
-        List<char> chars = [];
-        Iterator<char> it = this.iterator();
-        when (it.moveNext()) {
-            chars.add(it.current);
-        }
-        when (start < end) {
-            char c = chars[start];
-            if (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
-                start = start + 1;
-            } else {
-                break;
-            }
-        }
-        when (start < end) {
-            char c = chars[end - 1];
-            if (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
-                end = end - 1;
-            } else {
-                break;
-            }
-        }
-        String out = "";
-        int i = start;
-        when (i < end) {
-            out = out + chars[i];
-            i = i + 1;
-        }
-        return out;
-    }
-
-    /// 子串首次出现的位置（按字符计），找不到返回 -1
-    int indexOf(String needle) {
-        List<char> chars = [];
-        Iterator<char> it = this.iterator();
-        when (it.moveNext()) {
-            chars.add(it.current);
-        }
-        List<char> target = [];
-        Iterator<char> second = needle.iterator();
-        when (second.moveNext()) {
-            target.add(second.current);
-        }
-        if (target.isEmpty) {
-            return 0;
-        }
-        int i = 0;
-        when (i + target.length <= chars.length) {
-            bool matched = true;
-            int j = 0;
-            when (j < target.length) {
-                if (chars[i + j] != target[j]) {
-                    matched = false;
-                    break;
+            if (c != ' ' && c != '\t' && c != '\n' && c != '\r') {
+                if (start < 0) {
+                    start = i;
                 }
-                j = j + 1;
-            }
-            if (matched) {
-                return i;
+                end = i + 1;
             }
             i = i + 1;
         }
-        return -1;
-    }
-
-    /// 是否包含子串（用 indexOf 实现，用来验证上面那套逻辑）
-    bool containsSlow(String needle) => this.indexOf(needle) >= 0;
-
-    /// 把子串全部替换掉
-    String replaceAll(String needle, String replacement) {
-        int position = this.indexOf(needle);
-        if (position < 0) {
+        if (start < 0) {
+            return "";
+        }
+        if (start == 0 && end == i) {
             return this;
         }
-        String head = this.substring(0, position);
-        String tail = this.substring(position + needle.length, this.length);
-        return head + replacement + tail.replaceAll(needle, replacement);
+        return this.substring(start, end);
     }
 
-    /// 在左侧补齐到给定长度
-    String padLeft(int total, char pad) {
-        if (this.length >= total) {
-            return this;
-        }
-        String out = "";
-        int i = this.length;
-        when (i < total) {
-            out = out + pad;
-            i = i + 1;
-        }
-        return out + this;
-    }
-
-    /// 字典序比较
-    int compareTo(String other) {
-        List<char> left = [];
+    /// 只去掉左侧空白。
+    String trimLeft() {
+        int start = 0;
         Iterator<char> it = this.iterator();
         when (it.moveNext()) {
-            left.add(it.current);
-        }
-        List<char> right = [];
-        Iterator<char> second = other.iterator();
-        when (second.moveNext()) {
-            right.add(second.current);
-        }
-        int limit = left.length < right.length ? left.length : right.length;
-        int i = 0;
-        when (i < limit) {
-            if (left[i] != right[i]) {
-                return ord(left[i]) - ord(right[i]);
+            char c = it.current;
+            if (c != ' ' && c != '\t' && c != '\n' && c != '\r') {
+                if (start == 0) {
+                    return this;
+                }
+                return this.substring(start, this.length);
             }
-            i = i + 1;
+            start = start + 1;
         }
-        return left.length - right.length;
+        return "";
+    }
+
+    /// 只去掉右侧空白。
+    String trimRight() {
+        int end = 0;
+        int i = 0;
+        Iterator<char> it = this.iterator();
+        when (it.moveNext()) {
+            char c = it.current;
+            i = i + 1;
+            if (c != ' ' && c != '\t' && c != '\n' && c != '\r') {
+                end = i;
+            }
+        }
+        if (end == i) {
+            return this;
+        }
+        return this.substring(0, end);
     }
 }
+
+/// 用给定分隔符拼接一个字符串列表。
+String joinLines(List<String> parts, String separator) => stringJoin(parts, separator);

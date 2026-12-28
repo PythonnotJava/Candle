@@ -22,6 +22,7 @@ struct Parser<'a> {
     tokens: &'a [Token],
     cursor: usize,
     diagnostics: Vec<Diagnostic>,
+    documentation: Vec<DocComment>,
 }
 
 impl<'a> Parser<'a> {
@@ -31,11 +32,12 @@ impl<'a> Parser<'a> {
             tokens,
             cursor: 0,
             diagnostics: Vec::new(),
+            documentation: Vec::new(),
         }
     }
 
-    fn parse_annotations(&mut self) -> Option<Vec<Annotation>> {
-        v2::parse_annotations(self)
+    fn parse_annotations(&mut self, docs: &mut Option<Span>) -> Option<Vec<Annotation>> {
+        v2::parse_annotations(self, docs)
     }
     fn parse_expression(&mut self) -> Option<Expression> {
         v2::parse_expression(self)
@@ -92,6 +94,40 @@ impl<'a> Parser<'a> {
             self.advance();
         }
     }
+
+    // Ordinary comments and whitespace aren't tokens. Check the gaps in the
+    // source so a blank line, a // comment or trailing /// breaks the group.
+    fn take_docs(&mut self) -> Option<Span> {
+        let mut group: Option<Span> = None;
+        while self.at(TokenKind::DocComment) {
+            let line = self.advance().span;
+            let prefix = &self.source[..line.start as usize];
+            let indent = prefix.rsplit_once('\n').map_or(prefix, |(_, tail)| tail);
+            let gap = &self.source[line.end as usize..self.current().span.start as usize];
+            if !indent.trim().is_empty()
+                || !gap.strip_prefix('\n').is_some_and(|s| !s.contains('\n') && s.trim().is_empty())
+            {
+                group = None;
+                continue;
+            }
+            group = Some(group.map_or(line, |first| join(first, line)));
+        }
+        group
+    }
+
+    fn attach_docs(&mut self, docs: Option<Span>, declaration: Span) {
+        let Some(span) = docs else { return };
+        let text = self.text(span).lines().map(|line| {
+            let content = line.trim_start().strip_prefix("///").unwrap_or_default();
+            content.strip_prefix(' ').unwrap_or(content)
+        }).collect::<Vec<_>>().join("\n");
+        self.documentation.push(DocComment {
+            declaration,
+            span,
+            text: text.trim_end_matches('\r').into(),
+        });
+    }
+
     fn text(&self, span: Span) -> &str {
         &self.source[span.start as usize..span.end as usize]
     }
@@ -158,6 +194,8 @@ fn statement_span(statement: &Statement) -> Span {
 
 fn assignment_operator(kind: TokenKind) -> Option<AssignmentOperator> {
     Some(match kind {
+        TokenKind::StarStarEqual => AssignmentOperator::Power,
+        TokenKind::TildeSlashEqual => AssignmentOperator::FloorDivide,
         TokenKind::Equal => AssignmentOperator::Assign,
         TokenKind::PlusEqual => AssignmentOperator::Add,
         TokenKind::MinusEqual => AssignmentOperator::Subtract,
@@ -333,6 +371,33 @@ fn decode_string(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+
+    /// 仓库里某个相对目录的绝对路径（`../../grammar_template` 等）。
+    ///
+    /// **不用 `env!("CARGO_MANIFEST_DIR")`**：那是编译期常量，会把「编译时
+    /// 源码在哪」写进测试二进制 —— 仓库一搬（C: → D:）测试就找不到目录。
+    /// 改成**运行时**读 `CARGO_MANIFEST_DIR`（`cargo test` 会设置它）；
+    /// 没有就从当前目录往上找。
+    fn repo_dir(relative: &str) -> PathBuf {
+        let manifest = std::env::var_os("CARGO_MANIFEST_DIR")
+            .map(PathBuf::from)
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_else(|| PathBuf::from("."));
+        let joined = manifest.join(relative);
+        if joined.exists() {
+            return joined;
+        }
+        let mut cursor: Option<&Path> = Some(manifest.as_path());
+        while let Some(directory) = cursor {
+            let candidate = directory.join(relative);
+            if candidate.exists() {
+                return candidate;
+            }
+            cursor = directory.parent();
+        }
+        joined
+    }
+
     use super::*;
     use candle_lexer::lex;
     use candle_source::FileId;
@@ -361,6 +426,59 @@ mod tests {
             parsed.unit.is_some(),
             "production parser did not return an AST"
         );
+    }
+
+    #[test]
+    fn tool_annotations_preserve_docs_named_options_and_function_spans() {
+        let parsed = parse_source(concat!(
+            "/// Calculate cost.\n@register(name: \"cost\", timeout: 2000)\n",
+            "double estimate(double price) => price;\n",
+            "@registerWrapper()\ndouble estimateAgain(double price) => estimate(price);",
+        ));
+        assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+        let unit = parsed.unit.unwrap();
+        let Declaration::Function(first) = &unit.declarations[0] else { panic!() };
+        assert_eq!(unit.documentation[0].declaration, first.name.span);
+        assert_eq!(unit.documentation[0].text.as_ref(), "Calculate cost.");
+        assert_eq!(first.annotations[0].name.text, "register");
+        assert!(matches!(&first.annotations[0].arguments[1],
+            Expression::NamedArgument { name, value, .. } if name.text=="timeout"
+            && matches!(value.as_ref(), Expression::Integer { value: 2000, .. })));
+        let Declaration::Function(next) = &unit.declarations[1] else { panic!() };
+        assert_eq!(next.annotations[0].name.text, "registerWrapper");
+        assert_eq!(unit.documentation.len(), 1);
+    }
+
+    #[test]
+    fn documentation_binds_only_the_contiguous_leading_group() {
+        let source = concat!(
+            "/// ignored\n\n/// 中文\n///\n///   code\nfinal class C {\n",
+            "    /// field\n    private final int n; /// trailing\n",
+            "    int m;\n    /// constructor\n    C(this.n);\n",
+            "    /// method\n    @deprecated(\"old\")\n    String text(\n",
+            "        /// argument\n        int x) {\n",
+            "        /// detached\n        // regular\n        int z = 0;\n",
+            "        /// local\n        const String word = \"one\";\n",
+            "        /// orphan\n        return word;\n    }\n}\n",
+            "/// detached\n\nint f() => 1;\n/// end",
+        );
+        for source in [source.to_owned(), source.replace('\n', "\r\n")] {
+            let result = parse_source(&source);
+            assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+            let unit = result.unit.unwrap();
+            let names: Vec<_> = unit.documentation.iter().map(|doc| {
+                let declaration = &source[doc.declaration.start as usize..doc.declaration.end as usize];
+                assert!(source[doc.span.start as usize..].starts_with("///"));
+                (declaration, doc.text.as_ref())
+            }).collect();
+            assert_eq!(names, [
+                ("C", "中文\n\n  code"), ("n", "field"), ("C(this.n);", "constructor"),
+                ("text", "method"), ("x", "argument"), ("word", "local"),
+            ]);
+        }
+        let only_docs = parse_source("/// orphan\n/// still orphan");
+        assert!(only_docs.diagnostics.is_empty());
+        assert!(only_docs.unit.unwrap().documentation.is_empty());
     }
 
     #[test]
@@ -549,9 +667,8 @@ sync* int statements(Stream<int> stream) {
 
     #[test]
     fn production_parser_handles_project_candle_sources() {
-        let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
         for relative in ["../../lib", "../../examples", "../../bootstrap"] {
-            let root = manifest.join(relative);
+            let root = repo_dir(relative);
             // `bootstrap/` is not part of every checkout (it is not shipped in
             // the public repository), so its absence must not fail this test.
             if !root.is_dir() {
@@ -586,11 +703,11 @@ sync* int statements(Stream<int> stream) {
 
     #[test]
     fn production_parser_handles_all_grammar_templates() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../grammar_template");
+        let root = repo_dir("../../grammar_template");
         let mut files = Vec::new();
         collect_candle_files(&root, &mut files);
         files.sort();
-        assert_eq!(files.len(), 45);
+        assert_eq!(files.len(), 46);
         for path in files {
             let source = fs::read_to_string(&path).expect("read grammar template");
             let lexed = lex(FileId(0), &source);
@@ -638,13 +755,13 @@ sync* int statements(Stream<int> stream) {
 
     #[test]
     fn parses_all_grammar_templates() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../grammar_template");
+        let root = repo_dir("../../grammar_template");
         let mut files = Vec::new();
         collect_candle_files(&root, &mut files);
         files.sort();
         assert_eq!(
             files.len(),
-            45,
+            46,
             "grammar template count changed; review the new/removed templates and update this regression baseline"
         );
         let mut failures = Vec::new();

@@ -1,0 +1,129 @@
+/// 标准库：日志、文本 Diff、通道、Token 预算。
+///
+/// Agent 需要的四件「运行期」小工具：日志（有级别、可落盘）、统一 diff
+/// （改完文件给用户看）、通道（生产者/消费者，网络线程喂 UI 线程）、
+/// token 估算与截断（上下文预算）。
+
+class Log {
+    static final int Debug = 0;
+    static final int Info = 1;
+    static final int Warn = 2;
+    static final int Error = 3;
+
+    /// 日志写到文件（空串 = 写 stderr）。
+    static void toFile(String path) {
+        logSetPath(path);
+    }
+
+    /// 最低输出级别（默认 Info）。
+    static void level(int minimum) {
+        logSetLevel(minimum);
+    }
+
+    static int currentLevel() {
+        return logLevel();
+    }
+
+    static void info(String message) {
+        logWrite(1, message);
+    }
+
+    static void warn(String message) {
+        logWrite(2, message);
+    }
+
+    static void error(String message) {
+        logWrite(3, message);
+    }
+
+    static void debug(String message) {
+        logWrite(0, message);
+    }
+}
+
+/// 统一 diff：`Diff.unified(before, after)` 给出 `--- before / +++ after` 的
+/// 补丁文本（3 行上下文），`Diff.changedLines` 给改动行数。
+class Diff {
+    static String unified(String before, String after) {
+        return diffUnified(before, after);
+    }
+
+    static int changedLines(String before, String after) {
+        return diffChanged(before, after);
+    }
+
+    /// 两个文本是否相同（按行）。
+    static bool same(String before, String after) {
+        return diffChanged(before, after) == 0;
+    }
+}
+
+/// 简单的消息队列（进程内）。`send` 进、`recv` 出。
+///
+/// 类名是 `MsgQueue` 而不是 `Channel` —— Grandeur 的动画模块里已有一个
+/// `Channel`（动画通道），prelude 的名字会冲突。
+///
+/// 固定大小上限 4096 条，满了 `send` 返回 false —— 避免消费者挂掉时内存
+/// 无限涨（Agent 的后台线程必须能被忘掉）。
+class MsgQueue {
+    int id = 0;
+
+    static MsgQueue open() {
+        MsgQueue channel = MsgQueue();
+        channel.id = chanOpen();
+        return channel;
+    }
+
+    bool send(String text) {
+        if (this.id == 0) {
+            return false;
+        }
+        return chanSend(this.id, text) != 0;
+    }
+
+    /// 取一条；`timeoutMs` < 0 一直等。没有就返回空串。
+    String recv(int timeoutMs) {
+        if (this.id == 0) {
+            return "";
+        }
+        return chanRecv(this.id, timeoutMs);
+    }
+
+    /// 排队的条数（-1 = 通道已关）。
+    int pending() {
+        if (this.id == 0) {
+            return -1;
+        }
+        return chanPending(this.id);
+    }
+
+    bool alive() {
+        if (this.id == 0) {
+            return false;
+        }
+        return chanAlive(this.id) != 0;
+    }
+
+    /// 关闭通道（释放队列）。方法名不叫 `close` —— 解释器把任何对象的
+    /// `.close()` 当成生成器/文件的关闭钩子，普通类的 `close()` 会走不到。
+    void release() {
+        if (this.id > 0) {
+            chanClose(this.id);
+            this.id = 0;
+        }
+    }
+}
+
+/// Token 预算：按「CJK 1 字 = 1 token、拉丁 4 字符 = 1 token」粗估。
+///
+/// 不是真正的 BPE 分词器 —— 只用于上下文预算的护栏，别拿它算账单。
+class Tokens {
+    static int estimate(String text) {
+        return tokensEstimate(text);
+    }
+
+    /// 截到大约 `limit` token 以内的最长前缀。
+    static String truncate(String text, int limit) {
+        return tokensTruncate(text, limit);
+    }
+}

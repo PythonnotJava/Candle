@@ -1,0 +1,32 @@
+/// 工具的跨调用对象引用。MCP 客户端只接收随机 ID。
+final class Handle<T> {
+    final T value;
+    private int duration;
+    final String id = stdMcpToken();
+    private int lastUse = stdMcpNow();
+    private bool closed = false;
+
+    Handle(this.value, {int ttl = 1800000}) {
+        this.duration = ttl;
+        if (ttl <= 0 || this.id.isEmpty) {
+            throw MathRangeError("Cannot create handle: invalid ttl or missing entropy");
+        }
+    }
+
+    bool expired() => this.closed || stdMcpNow() - this.lastUse >= this.duration;
+
+    void touch() {
+        if (this.expired()) { throw MathRangeError("Handle expired or closed"); }
+        this.lastUse = stdMcpNow();
+    }
+
+    /// 结束句柄的远程使用。
+    void close() { this.closed = true; }
+}
+
+/// 调用期间的通知。客户端请求进度时，运行时转发递增的进度值。
+final class Mcp {
+    static void progress(double value, double total, String message = "") {
+        stdMcpProgress(value, total, message);
+    }
+}

@@ -1,0 +1,158 @@
+/// 标准库：配置、持久化与凭据。
+///
+/// Agent 需要「记住」的东西有三类：
+///  * 配置（模型、温度、工具开关）—— JSON 文件，env 可覆盖；
+///  * 会话（transcript）—— JSONL 一行一条，可 append；
+///  * 凭据（API key）—— 环境变量优先，其次用户目录里的 secrets.json。
+
+class Config {
+    String path = "";
+    JsonDoc doc = null;
+
+    /// 打开配置文件；不存在时从空对象开始（不会立刻写盘）。
+    static Config open(String path) {
+        Config config = Config();
+        config.path = path;
+        int handle = kvLoad(path);
+        if (handle > 0) {
+            config.doc = JsonDoc();
+            config.doc.handle = handle;
+        } else {
+            config.doc = Json.parse("{}");
+        }
+        return config;
+    }
+
+    /// 读一个值（路径写法同 `JsonDoc.get`）。
+    String text(String path) {
+        return this.doc.get(path).asString();
+    }
+
+    int number(String path, int fallback) {
+        JsonValue value = this.doc.get(path);
+        if (value.isNull()) {
+            return fallback;
+        }
+        return value.asInt();
+    }
+
+    bool flag(String path, bool fallback) {
+        JsonValue value = this.doc.get(path);
+        if (value.isNull()) {
+            return fallback;
+        }
+        return value.asBool();
+    }
+
+    /// 用环境变量覆盖：名字为空时返回配置文件里的值。
+    String envOr(String envName, String path) {
+        String value = getenv(envName);
+        if (value != "") {
+            return value;
+        }
+        return this.text(path);
+    }
+
+    /// 写回文件（会覆盖整个文档）。
+    bool save(String json) {
+        return kvSave(this.path, json) != 0;
+    }
+}
+
+/// 一行一条记录的 JSONL 文件（对话 transcript、事件日志）。
+class Transcript {
+    String path = "";
+
+    static Transcript open(String path) {
+        Transcript transcript = Transcript();
+        transcript.path = path;
+        return transcript;
+    }
+
+    /// 追加一行（已经是 JSON 的文本）。
+    bool appendLine(String jsonLine) {
+        return kvAppendLine(this.path, jsonLine) != 0;
+    }
+
+    /// 追加一条消息：`{"role":"user","content":"..."}`
+    bool append(String role, String content) {
+        String line = "{"
+            + "\"role\":" + Json.quote(role) + ","
+            + "\"content\":" + Json.quote(content) + ","
+            + "\"at\":" + now().toString()
+            + "}";
+        return this.appendLine(line);
+    }
+
+    /// 读出所有行（原始 JSON 文本）。
+    List<String> lines() {
+        return kvReadLines(this.path);
+    }
+
+    /// 行数。
+    int count() {
+        return this.lines().length;
+    }
+
+    /// 某个角色各多少条。
+    int countRole(String role) {
+        int total = 0;
+        List<String> all = this.lines();
+        int i = 0;
+        when (i < all.length) {
+            JsonDoc doc = Json.parse(all[i]);
+            if (doc.valid()) {
+                if (doc.get("role").asString() == role) {
+                    total = total + 1;
+                }
+            }
+            i = i + 1;
+        }
+        return total;
+    }
+}
+
+/// 凭据读取：环境变量 → `secrets.json`（永不硬编码在源码里）。
+class Secrets {
+    /// 取 API key：`CANDLE_SECRET_<NAME>` → `<NAME>` → secrets.json。
+    static String get(String name) {
+        return secretGet(name);
+    }
+
+    static bool has(String name) {
+        return secretGet(name) != "";
+    }
+
+    /// 写进用户目录的 secrets.json（会创建目录）。
+    static bool set(String name, String value) {
+        return secretSet(name, value) != 0;
+    }
+
+    static bool remove(String name) {
+        return secretDelete(name) != 0;
+    }
+}
+
+/// 用户数据目录（Windows 的 `%APPDATA%\Candle` 等）。
+class AppDir {
+    static String config() {
+        String base = getenv("CANDLE_CONFIG_DIR");
+        if (base != "") {
+            return base;
+        }
+        base = getenv("APPDATA");
+        if (base != "") {
+            return Fs.join(base, "Candle");
+        }
+        base = getenv("HOME");
+        if (base != "") {
+            return Fs.join(Fs.join(base, ".config"), "candle");
+        }
+        return Fs.join(Fs.tempDir(), "candle");
+    }
+
+    /// 某个应用专属目录：`AppDir.of("agent")` → `<config>/agent`
+    static String of(String app) {
+        return Fs.join(AppDir.config(), app);
+    }
+}

@@ -1,0 +1,59 @@
+// All kernels operate on signed 64-bit integers within range.
+int recurrence(int i) {
+    int x = i + 1;
+    for (int k = 0; k < 32; k++) {
+        x = (x * 48271 + 17) % 1000003;
+    }
+    return x;
+}
+
+int prime(int i) {
+    int n = i * 2 + 3;
+    for (int d = 3; d * d <= n; d += 2) {
+        if (n % d == 0) { return 0; }
+    }
+    return 1;
+}
+
+// A 1024 x 1024 grid, fixed point with 20 fractional bits.
+int orbit(int i) {
+    int cx = (i & 1023) * 3072 - 2097152;
+    int cy = (i >> 10) * 3072 - 1572864;
+    int x = 0;
+    int y = 0;
+    int k = 0;
+    when (k < 192 && x * x + y * y < 4398046511104) {
+        int nextX = ((x * x - y * y) >> 20) + cx;
+        y = ((x * y) >> 19) + cy;
+        x = nextX;
+        k++;
+    }
+    return k;
+}
+
+int main() {
+    List<String> args = argv();
+    bool multi = args[2] != "1";
+    int total = 0;
+    if (args[1] == "recurrence") {
+        if (multi) {
+            parallel for (int i = 0; i < 1500000; i++) { total += recurrence(i); }
+        } else {
+            for (int i = 0; i < 1500000; i++) { total += recurrence(i); }
+        }
+    } else if (args[1] == "prime") {
+        if (multi) {
+            parallel for (int i = 0; i < 499999; i++) { total += prime(i); }
+        } else {
+            for (int i = 0; i < 499999; i++) { total += prime(i); }
+        }
+    } else if (args[1] == "orbit") {
+        if (multi) {
+            parallel for (int i = 0; i < 1048576; i++) { total += orbit(i); }
+        } else {
+            for (int i = 0; i < 1048576; i++) { total += orbit(i); }
+        }
+    } else { return 2; }
+    print(total);
+    return 0;
+}

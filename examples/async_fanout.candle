@@ -1,0 +1,31 @@
+/// 128 个任务等待同一个计时器。按启动顺序恢复，按相反顺序取结果。
+final class Counter {
+    int starts = 0;
+    int finished = 0;
+}
+
+Future<int> worker(Counter counter, Future<int> gate, int id) async {
+    if (counter.starts != id) { return -1000; }
+    counter.starts++;
+    await gate;
+    if (counter.finished != id) { return -2000; }
+    counter.finished++;
+    return id;
+}
+
+Future<int> main() async {
+    Counter counter = Counter();
+    Future<int> gate = Future.delayed(Duration());
+    List<Future<int>> jobs = [];
+    for (int i = 0; i < 128; i++) {
+        jobs.add(worker(counter, gate, i));
+    }
+    if (counter.starts != 0) { return 1; }
+    int sum = 0;
+    for (int i = 127; i >= 0; i--) {
+        sum += await jobs[i];
+    }
+    if (counter.finished != 128 || sum != 8128) { return 2; }
+    print(sum);
+    return 0;
+}

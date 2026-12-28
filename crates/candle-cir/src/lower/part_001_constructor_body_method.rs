@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 use candle_ast::*;
+use candle_stdlib::primitives::{Param, Ret};
 mod parallel;
 
 use parallel::{extract_parallel_tasks, parallel_plan_key, ParallelPlans};
@@ -37,6 +38,7 @@ struct ClassLayout {
     key_type: Option<CirType>,
     value_type: Option<CirType>,
     fields: HashMap<String, (usize, CirType)>,
+    field_function_types: HashMap<String, TypeRef>,
     static_fields: HashMap<String, (String, CirType, bool)>,
     own_fields: HashMap<String, (usize, CirType)>,
     own_field_count: usize,
@@ -45,7 +47,12 @@ struct ClassLayout {
     constructor: Vec<CirType>,
     constructor_names: Vec<String>,
     constructor_fields: Vec<Option<usize>>,
+    /// Field default initializers (`int kind = 5;`), in declaration order.
+    /// These used to be dropped on the floor for non-static fields.
+    field_defaults: Vec<(usize, CirType, Expression)>,
     super_arguments: Option<Vec<Expression>>,
+    /// Only annotated instance methods participate in implicit operators.
+    operators: std::collections::HashSet<String>,
     methods: HashMap<String, String>,
 }
 
@@ -81,7 +88,9 @@ fn constructor_body_method(class: &ClassDeclaration) -> Option<MethodDeclaration
         visibility: constructor.visibility,
         is_static: false,
         function: FunctionDeclaration {
+            annotations: Vec::new(),
             is_closure: false,
+            is_external: false,
             closure_capture_types: vec![],
             mode: FunctionMode::Sync,
             return_type: TypeRef {
@@ -151,6 +160,8 @@ pub fn lower(unit: &CompilationUnit) -> Result<Module, LowerError> {
         let id = class_ids[&class.name.text];
         let mut fields = HashMap::new();
         let mut static_fields = HashMap::new();
+        let mut field_function_types: HashMap<String, TypeRef> = HashMap::new();
+        let mut field_defaults: Vec<(usize, CirType, Expression)> = Vec::new();
         let mut reference_mask = 0u64;
         for field in &class.fields {
             let ty = lower_type_with_classes(&field.ty, &class_ids)?;
@@ -166,10 +177,16 @@ pub fn lower(unit: &CompilationUnit) -> Result<Module, LowerError> {
                 continue;
             }
             let index = fields.len();
-            if is_reference_type(ty) && index < 64 {
+            if is_gc_reference(ty) && index < 64 {
                 reference_mask |= 1u64 << index;
             }
             fields.insert(field.name.text.clone(), (index, ty));
+            if let Some(initializer) = &field.initializer {
+                field_defaults.push((index, ty, initializer.clone()));
+            }
+            if matches!(ty, CirType::Function) {
+                field_function_types.insert(field.name.text.clone(), field.ty.clone());
+            }
         }
         let constructor = class
             .constructors
@@ -251,6 +268,8 @@ pub fn lower(unit: &CompilationUnit) -> Result<Module, LowerError> {
                 key_type: prelude_map_types(&class.name.text, &class_ids).map(|value| value.0),
                 value_type: prelude_map_types(&class.name.text, &class_ids).map(|value| value.1),
                 static_fields,
+                field_function_types,
+
                 own_fields: fields.clone(),
                 own_field_count: fields.len(),
                 fields,
@@ -259,8 +278,74 @@ pub fn lower(unit: &CompilationUnit) -> Result<Module, LowerError> {
                 constructor,
                 constructor_names,
                 constructor_fields,
+                field_defaults,
                 super_arguments,
+                operators: class.methods.iter()
+                    .filter(|m| !m.is_static && m.annotations.iter().any(|a| a.name.text == "operator"))
+                    .map(|m| m.function.name.text.clone())
+                    .collect(),
                 methods,
+            },
+        );
+    }
+
+    // The built-in `Exception` hierarchy: `catch (Exception e)` binds `e`, and
+    // calling `e.toString()` / reading `e.message` needs a class layout. It used
+    // to be missing (only TypeMetadata existed), so a `catch (Exception error)`
+    // body that touched the error failed lowering with "class layout missing".
+    for name in [
+        "Exception",
+        "Error",
+        "RangeError",
+        "TypeAssertionError",
+        "NullAssertionError",
+        "UnimplementedError",
+        "KeyError",
+        "IntegerDivisionByZeroError",
+        "StateError",
+        "IOException",
+        "FileNotFoundError",
+        "FileExistsError",
+        "PermissionError",
+    ] {
+        if classes.contains_key(name) {
+            continue;
+        }
+        let id = *class_ids.get(name).unwrap_or(&20);
+        let parent = if name == "Exception" {
+            None
+        } else if name == "Error" || name == "IOException" {
+            Some("Exception".to_string())
+        } else {
+            Some("Error".to_string())
+        };
+        classes.insert(
+            name.to_string(),
+            ClassLayout {
+                id,
+                name: name.to_string(),
+                parent,
+                interfaces: vec![],
+                element_type: None,
+                key_type: None,
+                value_type: None,
+                fields: HashMap::from([("message".to_string(), (0usize, CirType::String))]),
+                static_fields: HashMap::new(),
+                field_function_types: HashMap::new(),
+                own_fields: HashMap::from([("message".to_string(), (0usize, CirType::String))]),
+                own_field_count: 1,
+                field_count: 1,
+                reference_mask: 1,
+                constructor: vec![CirType::String],
+                constructor_names: vec!["message".to_string()],
+                constructor_fields: vec![Some(0)],
+                field_defaults: vec![],
+                super_arguments: None,
+                operators: Default::default(),
+                methods: HashMap::from([(
+                    "toString".to_string(),
+                    "Exception__toString".to_string(),
+                )]),
             },
         );
     }
@@ -278,6 +363,7 @@ pub fn lower(unit: &CompilationUnit) -> Result<Module, LowerError> {
                 value_type: None,
                 fields: HashMap::from([("inMicroseconds".into(), (0, CirType::Int))]),
                 static_fields: HashMap::new(),
+                field_function_types: HashMap::new(),
                 own_fields: HashMap::from([("inMicroseconds".into(), (0, CirType::Int))]),
                 own_field_count: 1,
                 field_count: 1,
@@ -292,7 +378,9 @@ pub fn lower(unit: &CompilationUnit) -> Result<Module, LowerError> {
                     "microseconds".into(),
                 ],
                 constructor_fields: vec![None; 6],
+                field_defaults: vec![],
                 super_arguments: None,
+                operators: Default::default(),
                 methods: HashMap::new(),
             },
         );
@@ -311,13 +399,16 @@ pub fn lower(unit: &CompilationUnit) -> Result<Module, LowerError> {
                 fields: HashMap::new(),
                 static_fields: HashMap::new(),
                 own_fields: HashMap::new(),
+                field_function_types: HashMap::new(),
                 own_field_count: 0,
                 field_count: 0,
                 reference_mask: 0,
                 constructor: vec![],
                 constructor_names: vec![],
                 constructor_fields: vec![],
+                field_defaults: vec![],
                 super_arguments: None,
+                operators: Default::default(),
                 methods: HashMap::new(),
             },
         );
@@ -338,6 +429,7 @@ pub fn lower(unit: &CompilationUnit) -> Result<Module, LowerError> {
                     ("handle".into(), (1, CirType::Ptr)),
                 ]),
                 static_fields: HashMap::new(),
+                field_function_types: HashMap::new(),
                 own_fields: HashMap::from([
                     ("path".into(), (0, CirType::String)),
                     ("handle".into(), (1, CirType::Ptr)),
@@ -353,7 +445,9 @@ pub fn lower(unit: &CompilationUnit) -> Result<Module, LowerError> {
                     "encoding".into(),
                 ],
                 constructor_fields: vec![Some(0), None, None, None],
+                field_defaults: vec![],
                 super_arguments: None,
+                operators: Default::default(),
                 methods: HashMap::new(),
             },
         );
@@ -372,13 +466,16 @@ pub fn lower(unit: &CompilationUnit) -> Result<Module, LowerError> {
                 fields: HashMap::new(),
                 static_fields: HashMap::new(),
                 own_fields: HashMap::new(),
+                field_function_types: HashMap::new(),
                 own_field_count: 0,
                 field_count: 0,
                 reference_mask: 0,
                 constructor: vec![CirType::Int],
                 constructor_names: vec!["initialValue".into()],
                 constructor_fields: vec![None],
+                field_defaults: vec![],
                 super_arguments: None,
+                operators: Default::default(),
                 methods: HashMap::new(),
             },
         );
@@ -403,7 +500,7 @@ pub fn lower(unit: &CompilationUnit) -> Result<Module, LowerError> {
             class.reference_mask = parent.reference_mask;
             for (name, (index, ty)) in own {
                 let final_index = parent.field_count + index;
-                if is_reference_type(ty) && final_index < 64 {
+                if is_gc_reference(ty) && final_index < 64 {
                     class.reference_mask |= 1u64 << final_index;
                 }
                 class.fields.insert(name, (final_index, ty));
@@ -419,6 +516,37 @@ pub fn lower(unit: &CompilationUnit) -> Result<Module, LowerError> {
                 })
                 .collect();
             class.field_count = parent.field_count + own_count;
+            // `field_defaults` are recorded against the **own** field indices
+            // (`fields.len()` before the parent's fields are merged in). Shift
+            // them by the parent's field count the same way `own_fields` above
+            // was shifted — otherwise `class Sub inherit Base { int b = 2; }`
+            // wrote its default into slot 0 (Base's first field) and left `b`
+            // at 0. Native backend read 0 for every inherited-class field with
+            // a default; the interpreter was fine (it does not use layouts).
+            // Idempotent: this merge loop runs `classes.len()` times (one per
+            // class, including the built-in exception hierarchy), and the
+            // previous `default.0 = parent.field_count + default.0` accumulated
+            // once per pass — `int b = 2;` in a subclass ended up in slot 19.
+            // Map the own index back to its final slot through the field name
+            // instead, so every pass writes the same answer.
+            let own_index_to_name: HashMap<usize, String> = class
+                .own_fields
+                .iter()
+                .map(|(name, (index, _))| (*index, name.clone()))
+                .collect();
+            for default in &mut class.field_defaults {
+                if let Some(name) = own_index_to_name.get(&default.0) {
+                    if let Some((final_index, _)) = class.fields.get(name) {
+                        default.0 = *final_index;
+                    }
+                }
+            }
+            // A same-named unannotated override masks an inherited operator.
+            for name in &parent.operators {
+                if !class.methods.contains_key(name) {
+                    class.operators.insert(name.clone());
+                }
+            }
             let mut methods = parent.methods.clone();
             methods.extend(class.methods.clone());
             class.methods = methods;
@@ -592,6 +720,59 @@ pub fn lower(unit: &CompilationUnit) -> Result<Module, LowerError> {
             parameters: vec![CirType::Ptr],
         },
     );
+    // `Exception.toString()`: the catch variable is typed `Object(20)` and the
+    // CIR type checker looks the method up in `classes["Exception"].methods`,
+    // then the *signature* by that hidden name. Register both or `catch
+    // (Exception e) { e.toString() }` fails with "method signature missing".
+    signatures.insert(
+        "Exception__toString".into(),
+        Signature {
+            return_type: CirType::String,
+            parameters: vec![CirType::Object(20)],
+        },
+    );
+
+    // ---- standard library primitives (candle-stdlib) ----
+    // One table drives semantic, CIR and codegen so adding a primitive never
+    // needs edits in three files.
+    for entry in candle_stdlib::primitives::PRIMITIVES {
+        let parameter_types = entry
+            .params
+            .iter()
+            .map(|param| match param {
+                Param::Int => CirType::Int,
+                Param::Double => CirType::Double,
+                Param::Bool => CirType::Bool,
+                Param::String => CirType::String,
+                Param::StringList => CirType::Object(classes.get("List__String").map(|c| c.id).unwrap_or(0)),
+                Param::DoubleList => CirType::Object(classes.get("List__double").map(|c| c.id).unwrap_or(0)),
+                Param::IntList => CirType::Object(classes.get("List__int").map(|c| c.id).unwrap_or(0)),
+                Param::Char => CirType::Char,
+                Param::IntTask | Param::IntPairTask | Param::IntMapper | Param::IntReducer
+                | Param::DoubleMapper | Param::DoubleReducer => CirType::Function,
+                Param::Any => CirType::Ptr,
+            })
+            .collect::<Vec<_>>();
+        let return_type = match entry.ret {
+            Ret::Void => CirType::Void,
+            Ret::Int => CirType::Int,
+            Ret::Double => CirType::Double,
+            Ret::Bool => CirType::Bool,
+            Ret::String => CirType::String,
+            Ret::Char => CirType::Char,
+            Ret::StringList | Ret::IntList => CirType::Ptr,
+            Ret::HttpResponse => {
+                CirType::Object(classes.get("HttpResponse").map(|c| c.id).unwrap_or(0))
+            }
+        };
+        signatures.insert(
+            entry.name.into(),
+            Signature {
+                return_type,
+                parameters: parameter_types,
+            },
+        );
+    }
     if let Some(future_response) = classes.get("Future__HttpResponse") {
         signatures.insert(
             "httpPost".into(),
@@ -760,7 +941,11 @@ pub fn lower(unit: &CompilationUnit) -> Result<Module, LowerError> {
                 } else if function.mode == FunctionMode::AsyncGenerator {
                     functions.extend(builder.lower_async_generator()?);
                 } else {
-                    functions.push(builder.lower()?);
+                    let mut lowered = builder.lower()?;
+                    // `ellipsis T f(...);` declares a symbol from a linked
+                    // library: mark it so codegen emits `declare`, not `define`.
+                    lowered.is_external = function.is_external;
+                    functions.push(lowered);
                 }
             }
             Declaration::TypeAlias(_) => {}
@@ -1030,6 +1215,20 @@ pub fn lower(unit: &CompilationUnit) -> Result<Module, LowerError> {
             name: "File".into(),
             parent_id: 3,
         },
+        // Types the runtime raises but the language never names. Without these
+        // the exception matcher walks off the registry and falls back to
+        // "matches only Object(3)", so `catch (Exception e)` never caught a
+        // failed HTTP request.
+        TypeMetadata {
+            id: 39,
+            name: "HttpException".into(),
+            parent_id: 20,
+        },
+        TypeMetadata {
+            id: 38,
+            name: "HttpResponse".into(),
+            parent_id: 3,
+        },
     ];
     for declaration in &unit.declarations {
         if let Declaration::Class(class) = declaration {
@@ -1048,12 +1247,54 @@ pub fn lower(unit: &CompilationUnit) -> Result<Module, LowerError> {
             });
         }
     }
+    fold_infallible_method_checks(&mut functions);
     Ok(Module {
         functions,
         types,
         statics,
         static_initializers,
     })
+}
+
+/// Keep field accessors and simple arithmetic methods free of a runtime TLS
+/// query. Only decide after seeing every override. Preserve the CFG and SSA
+/// result so the normal backend can remove the constant branch.
+fn fold_infallible_method_checks(functions: &mut [Function]) {
+    use Instruction::*;
+    let leaves: std::collections::HashSet<_> = functions.iter().filter(|f| {
+        if f.is_external || f.async_resume || f.generator_resume || f.generator_close {
+            return false;
+        }
+        let [block] = f.blocks.as_slice() else { return false; };
+        matches!(block.terminator, Terminator::Return(_))
+            && block.instructions.iter().all(|op| matches!(op,
+                Load { .. } | Store { .. } | FieldGet { .. } | FieldSet { .. }
+                | ConstInt { .. } | ConstBool { .. } | ConstDouble { .. }
+                | ConstChar { .. } | ConstNull { .. } | IntToDouble { .. }
+                | Binary {
+                    operator: BinaryOperator::Add | BinaryOperator::Subtract
+                        | BinaryOperator::Multiply | BinaryOperator::Equal
+                        | BinaryOperator::NotEqual | BinaryOperator::Less
+                        | BinaryOperator::LessEqual | BinaryOperator::Greater
+                        | BinaryOperator::GreaterEqual,
+                    ..
+                }
+            ))
+    }).map(|f| f.name.clone()).collect();
+
+    for block in functions.iter_mut().flat_map(|f| &mut f.blocks) {
+        let Some([call, check]) = block.instructions.last_chunk_mut::<2>() else { continue; };
+        let ExceptionHas { result } = *check else { continue; };
+        let safe = match call {
+            VirtualCall { candidates, .. } => !candidates.is_empty()
+                && candidates.iter().all(|(_, name)| leaves.contains(name)),
+            Call { function, .. } => function.contains("__") && leaves.contains(function),
+            _ => false,
+        };
+        if safe {
+            *check = ConstBool { result, value: false };
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -1098,4 +1339,3 @@ struct FunctionBuilder<'a> {
     parallel_plans: &'a ParallelPlans,
     next_parallel_run_id: u32,
 }
-

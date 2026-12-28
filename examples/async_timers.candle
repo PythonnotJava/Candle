@@ -1,0 +1,32 @@
+/// 对比先启动两个计时器再等待，与依次启动和等待。输出毫秒数。
+Future<int> waitForTimer() async {
+    await Future.delayed(Duration(milliseconds: 100));
+    return 1;
+}
+
+Future<int> main() async {
+    int start = Time.nowMillis();
+    Future<int> a = Future.delayed(Duration(milliseconds: 100));
+    Future<int> b = Future.delayed(Duration(milliseconds: 100));
+    int created = Time.nowMillis();
+    await b;
+    await a;
+    await a;
+    int joined = Time.nowMillis();
+    await Future.delayed(Duration(milliseconds: 100));
+    await Future.delayed(Duration(milliseconds: 100));
+    int finished = Time.nowMillis();
+    Future<int> first = waitForTimer();
+    Future<int> second = waitForTimer();
+    int launched = Time.nowMillis();
+    int total = await first;
+    total += await second;
+    int completed = Time.nowMillis();
+    if (total != 2) { return 1; }
+    print(created - start);
+    print(joined - start);
+    print(finished - joined);
+    print(launched - finished);
+    print(completed - finished);
+    return 0;
+}

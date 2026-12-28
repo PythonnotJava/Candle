@@ -1,0 +1,46 @@
+/// 两个观察者各等待同一次失败两遍。第二次等待时结果已就绪，仍应轮流恢复。
+final class Log {
+    String trace = "";
+    int runs = 0;
+    int cleanups = 0;
+}
+
+Future<int> failAfter(Log log, Future<int> gate) async {
+    log.runs++;
+    try {
+        await gate;
+        throw "boom";
+    } final {
+        log.cleanups++;
+        log.trace = log.trace + "!";
+    }
+}
+
+Future<int> observe(Log log, Future<int> failure, String label) async {
+    log.trace = log.trace + label;
+    int caught = 0;
+    for (int i = 0; i < 2; i++) {
+        try {
+            int unexpected = await failure;
+            return 1;
+        } catch (error) {
+            log.trace = log.trace + label;
+            caught++;
+        }
+    }
+    return caught;
+}
+
+Future<int> main() async {
+    Log log = Log();
+    Future<int> failed = failAfter(log, Future.delayed(Duration()));
+    Future<int> a = observe(log, failed, "A");
+    Future<int> b = observe(log, failed, "B");
+    log.trace = log.trace + "R";
+    int total = await b;
+    total += await a;
+    print(log.trace);
+    if (log.trace != "RAB!ABAB") { return 1; }
+    if (log.runs != 1 || log.cleanups != 1 || total != 4) { return 2; }
+    return 0;
+}

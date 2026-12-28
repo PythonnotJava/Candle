@@ -1671,6 +1671,8 @@ impl<'a> Adapter<'a> {
 
 fn assignment_binary_text(operator: AssignmentOperator) -> Option<&'static str> {
     Some(match operator {
+        AssignmentOperator::Power => "**",
+        AssignmentOperator::FloorDivide => "~/",
         AssignmentOperator::Add => "+",
         AssignmentOperator::Subtract => "-",
         AssignmentOperator::Multiply => "*",
@@ -1682,6 +1684,8 @@ fn assignment_binary_text(operator: AssignmentOperator) -> Option<&'static str> 
 
 fn assignment_text(operator: AssignmentOperator) -> &'static str {
     match operator {
+        AssignmentOperator::Power => "**=",
+        AssignmentOperator::FloorDivide => "~/=",
         AssignmentOperator::Assign => "=",
         AssignmentOperator::Add => "+=",
         AssignmentOperator::Subtract => "-=",

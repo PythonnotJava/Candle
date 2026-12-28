@@ -1,0 +1,11 @@
+// Measure repeated small parallel regions within one process.
+int main() {
+    int total = 0;
+    for (int batch = 0; batch < 256; batch++) {
+        parallel for (int i = 0; i < 4096; i++) {
+            total += i * i;
+        }
+    }
+    print(total);
+    return 0;
+}

@@ -1,4 +1,46 @@
 impl<'a> FunctionBuilder<'a> {
+    fn lower_list_items(
+        &mut self, elements: &[Expression], type_id: u32, element_ty: CirType,
+    ) -> Result<ValueId, LowerError> {
+        let result = self.value(CirType::Object(type_id));
+        self.emit(Instruction::ListNew {
+            result,
+            type_id,
+            elements_are_references: is_gc_reference(element_ty),
+        });
+        for element in elements {
+            let value = self.lower_expression_as(element, element_ty)?;
+            self.emit(Instruction::ListAdd {
+                object: result,
+                value,
+            });
+        }
+        Ok(result)
+    }
+
+    fn lower_map_entries(
+        &mut self, entries: &[(Expression, Expression)], type_id: u32,
+        key_type: CirType, value_type: CirType,
+    ) -> Result<ValueId, LowerError> {
+        let result = self.value(CirType::Object(type_id));
+        self.emit(Instruction::MapNew {
+            result,
+            type_id,
+            keys_are_references: is_gc_reference(key_type),
+            values_are_references: is_gc_reference(value_type),
+        });
+        for (key, value) in entries {
+            let key = self.lower_expression_as(key, key_type)?;
+            let value = self.lower_expression_as(value, value_type)?;
+            self.emit(Instruction::MapSet {
+                object: result,
+                key,
+                value,
+            });
+        }
+        Ok(result)
+    }
+
     fn lower_expression_group_2(&mut self, expression: &Expression) -> Result<ValueId, LowerError> {
         match expression {
 
@@ -48,12 +90,37 @@ impl<'a> FunctionBuilder<'a> {
                         }
                         FormattedStringPart::Expression(expression) => {
                             let value = self.lower_expression(expression)?;
-                            if self.value_type(value)? != CirType::String {
-                                return Err(error(
-                                    "formatted string interpolation currently requires `String`",
-                                ));
+                            let ty = self.value_type(value)?;
+                            if ty == CirType::String {
+                                value
+                            } else {
+                                // 非 String 插值：int/double/bool/char 走 runtime 转换。
+                                // 解释器早就支持 `f"{n}"`，原生后端以前只能插 String，
+                                // GTK 风格的调试输出（坐标、计数）根本用不了。
+                                let runtime = match ty {
+                                    CirType::Int => Some("candle_rt_int_to_string"),
+                                    CirType::Double => Some("candle_rt_double_to_string"),
+                                    CirType::Bool => Some("candle_rt_bool_to_string"),
+                                    CirType::Char => Some("candle_rt_char_to_string"),
+                                    _ => None,
+                                };
+                                match runtime {
+                                    Some(function) => {
+                                        let converted = self.value(CirType::String);
+                                        self.emit(Instruction::Call {
+                                            result: Some(converted),
+                                            function: function.into(),
+                                            arguments: vec![value],
+                                        });
+                                        converted
+                                    }
+                                    None => {
+                                        return Err(error(
+                                            "formatted string interpolation only supports int/double/bool/char/String",
+                                        ))
+                                    }
+                                }
                             }
-                            value
                         }
                     };
                     result = Some(match result {
@@ -101,20 +168,7 @@ impl<'a> FunctionBuilder<'a> {
                     .get(&class_name)
                     .ok_or_else(|| error(format!("missing specialized `{class_name}`")))?
                     .clone();
-                let result = self.value(CirType::Object(class.id));
-                self.emit(Instruction::ListNew {
-                    result,
-                    type_id: class.id,
-                    elements_are_references: is_reference_type(element_ty),
-                });
-                for element in elements {
-                    let value = self.lower_expression_as(element, element_ty)?;
-                    self.emit(Instruction::ListAdd {
-                        object: result,
-                        value,
-                    });
-                }
-                Ok(result)
+                self.lower_list_items(elements, class.id, element_ty)
             }
             Expression::MapLiteral {
                 entries,
@@ -134,23 +188,7 @@ impl<'a> FunctionBuilder<'a> {
                     .get(&name)
                     .ok_or_else(|| error(format!("missing specialized `{name}`")))?
                     .clone();
-                let result = self.value(CirType::Object(class.id));
-                self.emit(Instruction::MapNew {
-                    result,
-                    type_id: class.id,
-                    keys_are_references: is_reference_type(key_type),
-                    values_are_references: is_reference_type(value_type),
-                });
-                for (key, value) in entries {
-                    let key = self.lower_expression_as(key, key_type)?;
-                    let value = self.lower_expression_as(value, value_type)?;
-                    self.emit(Instruction::MapSet {
-                        object: result,
-                        key,
-                        value,
-                    });
-                }
-                Ok(result)
+                self.lower_map_entries(entries, class.id, key_type, value_type)
             }
             Expression::Member { object, member, .. } => {
                 if matches!(self.expression_type(object).ok(), Some(CirType::Object(id)) if self.classes.values().any(|class| class.id == id && class.name == "HttpResponse"))
@@ -204,6 +242,7 @@ impl<'a> FunctionBuilder<'a> {
                                     function: format!("{}__get__{}", class.name, member.text),
                                     arguments: vec![],
                                 });
+                                self.propagate_pending_exception_now()?;
                                 return Ok(result);
                             }
                             let result = self.value(ty);
@@ -412,14 +451,14 @@ impl<'a> FunctionBuilder<'a> {
                     // payload, not in the object's field slots, so they cannot be
                     // a plain FieldGet (that returned 0 in the native backend).
                     let array_object = self.lower_expression(object)?;
-                    return match member.text.as_str() {
+                    let result = match member.text.as_str() {
                         "size" => {
                             let result = self.value(CirType::Int);
                             self.emit(Instruction::ArraySize {
                                 result,
                                 array: array_object,
                             });
-                            Ok(result)
+                            result
                         }
                         "ndim" => {
                             let result = self.value(CirType::Int);
@@ -427,7 +466,7 @@ impl<'a> FunctionBuilder<'a> {
                                 result,
                                 array: array_object,
                             });
-                            Ok(result)
+                            result
                         }
                         "dtype" => {
                             let result = self.value(CirType::Int);
@@ -435,7 +474,7 @@ impl<'a> FunctionBuilder<'a> {
                                 result,
                                 array: array_object,
                             });
-                            Ok(result)
+                            result
                         }
                         "shape" => {
                             let list = self
@@ -448,10 +487,12 @@ impl<'a> FunctionBuilder<'a> {
                                 array: array_object,
                                 list_type_id: list.id,
                             });
-                            Ok(result)
+                            result
                         }
-                        _ => Err(error(format!("unknown Array member `{}`", member.text))),
+                        _ => return Err(error(format!("unknown Array member `{}`", member.text))),
                     };
+                    self.propagate_pending_exception_now()?;
+                    return Ok(result);
                 }
                 if class.name.starts_with("List__") {
                     let list_object = self.lower_expression(object)?;
@@ -607,6 +648,21 @@ impl<'a> FunctionBuilder<'a> {
                 {
                     return self.lower_expression(&expression);
                 }
+                // Locals win over static fields: a parameter (or local) named
+                // like a static field used to resolve to the *static field*,
+                // so `static void prepare(List<String> names) { C.names = names; }`
+                // assigned the empty static field back to itself.
+                if name.text == "super" {
+                    let local = self.lookup("this")?;
+                    let result = self.value(self.local_type(local)?);
+                    self.emit(Instruction::Load { result, local });
+                    return Ok(result);
+                }
+                if let Ok(local) = self.lookup(&name.text) {
+                    let result = self.value(self.local_type(local)?);
+                    self.emit(Instruction::Load { result, local });
+                    return Ok(result);
+                }
                 if let Some((static_name, ty, is_getter)) = self
                     .current_class
                     .as_ref()
@@ -625,6 +681,7 @@ impl<'a> FunctionBuilder<'a> {
                             ),
                             arguments: vec![],
                         });
+                        self.propagate_pending_exception_now()?;
                     } else {
                         self.emit(Instruction::StaticLoad {
                             result,
@@ -633,17 +690,7 @@ impl<'a> FunctionBuilder<'a> {
                     }
                     return Ok(result);
                 }
-                if name.text == "super" {
-                    let local = self.lookup("this")?;
-                    let result = self.value(self.local_type(local)?);
-                    self.emit(Instruction::Load { result, local });
-                    return Ok(result);
-                }
-                if let Ok(local) = self.lookup(&name.text) {
-                    let result = self.value(self.local_type(local)?);
-                    self.emit(Instruction::Load { result, local });
-                    Ok(result)
-                } else if self.signatures.contains_key(&name.text) {
+                if self.signatures.contains_key(&name.text) {
                     let result = self.value(CirType::Function);
                     self.emit(Instruction::ConstFunction {
                         result,
@@ -672,9 +719,13 @@ impl<'a> FunctionBuilder<'a> {
                     .values()
                     .find(|class| class.id == class_id)
                     .ok_or_else(|| error("safe index class missing"))?;
-                let result_type = class
-                    .value_type
-                    .or(class.element_type)
+                let getter = if class.name.starts_with("List__") || class.name.starts_with("Map__") {
+                    None
+                } else {
+                    self.operator_method(CirType::Object(class_id), "__get__")
+                };
+                let result_type = class.value_type.or(class.element_type)
+                    .or_else(|| getter.as_ref().map(|call| call.signature.return_type))
                     .ok_or_else(|| error("safe indexed object missing element type"))?;
                 let is_map = class.name.starts_with("Map__");
                 let key_type = class.key_type;
@@ -704,41 +755,26 @@ impl<'a> FunctionBuilder<'a> {
                 let null_pred = self.current;
                 self.terminate(Terminator::Jump(merge));
                 self.current = index_block;
-                let raw_value = self.value(result_type);
-                if is_map {
-                    let key = self.lower_expression_as(
-                        index,
-                        key_type.ok_or_else(|| error("Map key type missing"))?,
-                    )?;
-                    self.emit(Instruction::MapGet {
-                        result: raw_value,
-                        object: object_value,
-                        key,
-                    });
+                let raw_value = if let Some(call) = getter {
+                    let index = self.lower_expression_as(index, call.signature.parameters[1])?;
+                    self.operator_value(&call, vec![object_value, index])?
                 } else {
-                    let index = self.lower_expression_as(index, CirType::Int)?;
-                    self.emit(Instruction::ListGet {
-                        result: raw_value,
-                        object: object_value,
-                        index,
-                    });
-                }
-                self.check_pending_exception_now();
-                let value_result = if is_reference_type(result_type) {
-                    raw_value
-                } else {
-                    let boxed = self.value(CirType::Object(3));
-                    self.emit(Instruction::BoxValue {
-                        result: boxed,
-                        operand: raw_value,
-                        source_type: result_type,
-                    });
-                    boxed
+                    let result = self.value(result_type);
+                    if is_map {
+                        let key = self.lower_expression_as(index, key_type.ok_or_else(|| error("Map key type missing"))?)?;
+                        self.emit(Instruction::MapGet { result, object: object_value, key });
+                    } else {
+                        let index = self.lower_expression_as(index, CirType::Int)?;
+                        self.emit(Instruction::ListGet { result, object: object_value, index });
+                    }
+                    self.propagate_pending_exception_now()?;
+                    result
                 };
+                let value_result = self.coerce_value(raw_value, result_type.nullable())?;
                 let value_pred = self.current;
                 self.terminate(Terminator::Jump(merge));
                 self.current = merge;
-                let result = self.value(CirType::Ptr);
+                let result = self.value(result_type.nullable());
                 self.emit(Instruction::Phi {
                     result,
                     incoming: vec![(null_result, null_pred), (value_result, value_pred)],
@@ -767,28 +803,11 @@ impl<'a> FunctionBuilder<'a> {
                     .find(|class| class.id == class_id)
                     .ok_or_else(|| error("indexed object layout missing"))?;
                 if !class.name.starts_with("List__") && !class.name.starts_with("Map__") {
-                    let hidden =
-                        class.methods.get("__get__").cloned().ok_or_else(|| {
-                            error("indexed object has no @operator __get__ method")
-                        })?;
-                    let signature = self
-                        .signatures
-                        .get(&hidden)
-                        .cloned()
-                        .ok_or_else(|| error("__get__ signature missing"))?;
-                    let object = self.lower_expression_as(object, CirType::Object(class_id))?;
-                    let parameter_type = *signature
-                        .parameters
-                        .get(1)
-                        .ok_or_else(|| error("__get__ index parameter missing"))?;
-                    let index = self.lower_expression_as(index, parameter_type)?;
-                    let result = self.value(signature.return_type);
-                    self.emit(Instruction::Call {
-                        result: Some(result),
-                        function: hidden,
-                        arguments: vec![object, index],
-                    });
-                    return Ok(result);
+                    let call = self.operator_method(CirType::Object(class_id), "__get__")
+                        .ok_or_else(|| error("indexed object has no @operator __get__ method"))?;
+                    let object = self.lower_expression(object)?;
+                    let index = self.lower_expression_as(index, call.signature.parameters[1])?;
+                    return self.operator_value(&call, vec![object, index]);
                 }
                 if class.name.starts_with("Map__") {
                     let key_type = class
@@ -827,13 +846,46 @@ impl<'a> FunctionBuilder<'a> {
             } => {
                 let operand = self.lower_expression(expression)?;
                 let target_type = lower_type_with_classes(target, self.class_ids)?;
+                let source_type = self.value_type(operand)?;
+                if matches!(target_type, CirType::Nullable(_)) {
+                    if source_type == target_type || !is_reference_type(source_type) {
+                        return self.coerce_value(operand, target_type);
+                    }
+                    return self.if_present(operand, target_type, |builder| {
+                        builder.unbox_scalar(operand, target_type.non_nullable())?;
+                        Ok(operand)
+                    }, |_| Ok(operand));
+                }
+                // Checked casts take an object pointer at the ABI. A scalar is
+                // already in its native representation, e.g. `x assert double`
+                // inside a numeric callback.
+                let operand = if matches!(
+                    source_type,
+                    CirType::Int | CirType::Double | CirType::Bool | CirType::Char
+                ) {
+                    if source_type == target_type {
+                        return Ok(operand);
+                    }
+                    let boxed = self.value(CirType::Object(3));
+                    self.emit(Instruction::BoxValue {
+                        result: boxed,
+                        operand,
+                        source_type,
+                    });
+                    if target_type == CirType::Object(3) {
+                        return Ok(boxed);
+                    }
+                    boxed
+                } else {
+                    operand
+                };
                 let result = self.value(target_type);
                 self.emit(Instruction::TypeAssert {
                     result,
                     operand,
                     target_type,
                 });
-                self.check_pending_exception_now();
+                self.propagate_pending_exception_now()?;
                 Ok(result)
             }
             Expression::SafeMember { object, member, .. } => {
@@ -869,7 +921,7 @@ impl<'a> FunctionBuilder<'a> {
                     else_block: value_block,
                 });
                 self.current = null_block;
-                let null_result = self.value(field_type);
+                let null_result = self.value(field_type.nullable());
                 self.emit(Instruction::ConstNull {
                     result: null_result,
                 });
@@ -882,10 +934,11 @@ impl<'a> FunctionBuilder<'a> {
                     object: object_value,
                     index,
                 });
+                let value_result = self.coerce_value(value_result, field_type.nullable())?;
                 let value_pred = self.current;
                 self.terminate(Terminator::Jump(merge_block));
                 self.current = merge_block;
-                let result = self.value(field_type);
+                let result = self.value(field_type.nullable());
                 self.emit(Instruction::Phi {
                     result,
                     incoming: vec![(null_result, null_pred), (value_result, value_pred)],
@@ -917,6 +970,9 @@ impl<'a> FunctionBuilder<'a> {
                     );
                 }
                 let operand = self.lower_expression(operand)?;
+                if let Some(call) = self.operator_method(self.value_type(operand)?, magic::unary(*operator)) {
+                    return self.operator_value(&call, vec![operand]);
+                }
                 let result_type = if *operator == UnaryOperator::Not {
                     CirType::Bool
                 } else {

@@ -1,0 +1,46 @@
+/// 同步标准流。命令行输出即时刷新，读取时用 null 区分 EOF 和空行。
+final class Console {
+    static void write(String text) { stdout.write(text); }
+    static void writeLine(String text) { stdout.writeLine(text); }
+    static void error(String text) { stderr.writeLine(text); }
+    static void writeError(String text) { stderr.write(text); }
+
+    static String? readLine() { return stdin.readLine(); }
+    static String? prompt(String text) {
+        stdout.write(text);
+        return stdin.readLine();
+    }
+
+    static bool isInputTerminal() { return stdConsoleTerminal(0); }
+    static bool isOutputTerminal() { return stdConsoleTerminal(1); }
+    static bool isErrorTerminal() { return stdConsoleTerminal(2); }
+    static bool supportsColor({bool toError = false}) { return stdConsoleColor(toError); }
+
+    static final int black = 30;
+    static final int red = 31;
+    static final int green = 32;
+    static final int yellow = 33;
+    static final int blue = 34;
+    static final int magenta = 35;
+    static final int cyan = 36;
+    static final int white = 37;
+
+    /// ANSI 前景色 30..37、90..97。重定向或禁用彩色时原样输出文本。
+    static void writeColor(String text, int color, {bool newline = true, bool toError = false}) {
+        if (!((color >= 30 && color <= 37) || (color >= 90 && color <= 97))) {
+            throw MathRangeError("expected ANSI foreground color 30..37 or 90..97");
+        }
+        String output = text;
+        if (stdConsoleColor(toError)) {
+            String esc = chr(27).toString();
+            output = esc + "[" + color.toString() + "m" + text + esc + "[0m";
+        }
+        if (toError) {
+            if (newline) { stderr.writeLine(output); }
+            else { stderr.write(output); }
+        } else {
+            if (newline) { stdout.writeLine(output); }
+            else { stdout.write(output); }
+        }
+    }
+}

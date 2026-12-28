@@ -1,364 +1,238 @@
-/// Panum 随机数生成模块（自举实现）
-///
-/// # 设计原则
-/// - **3 个底层原语**：uniform、normal、seed（调用系统 RNG）
-/// - **其余 100% Candle 实现**：所有分布都基于这 3 个原语
-/// - **Box-Muller 变换等算法用 Candle 实现**
-
-/// 随机数生成器
+/// 可复现的数值模拟。每个实例拥有独立的 MINSTD 状态，不用于安全用途。
+/// 离散分布的标量为 int，批量接口把整数值保存在 Array<double> 中。
 final class Random inherit Object {
     int seed_value;
+    int _state;
 
-    /// 创建随机数生成器
     Random({int seed = -1}) {
-        if (seed == -1) {
-            this.seed_value = this._system_time_seed();
-        } else {
-            this.seed_value = seed;
-        }
-        this._set_seed(this.seed_value);
+        if (seed == -1) { seed = this._system_time_seed(); }
+        this._set_seed(seed);
     }
 
-    // ==================== 底层原语（3 个 @builtin）====================
-
-    /// [原语 1] 设置随机数种子
-    @builtin
     void _set_seed(int seed) {
-        unimplemented();
+        this.seed_value = seed;
+        int state = seed % 2147483647;
+        if (state < 0) { state = state + 2147483647; }
+        if (state == 0) { state = 1; }
+        this._state = state;
     }
 
-    /// [原语 2] 生成 [0, 1) 均匀分布随机数
-    @builtin
-    double _uniform_01() {
-        unimplemented();
+    int _system_time_seed() { return 1 + rngInt(2147483646); }
+
+    int _next() {
+        this._state = (this._state * 48271) % 2147483647;
+        return this._state;
     }
 
-    /// [原语 3] 生成标准正态分布随机数 N(0, 1)
-    @builtin
+    double _uniform_01() { return (this._next() - 1) / 2147483646.0; }
+
     double _standard_normal() {
-        unimplemented();
+        double u = 1.0 - this._uniform_01();
+        double angle = 6.283185307179586 * this._uniform_01();
+        return (-2.0 * u.log()).sqrt() * angle.cos();
     }
 
-    /// [辅助] 获取系统时间作为种子
-    @builtin
-    int _system_time_seed() {
-        unimplemented();
-    }
-
-    // ==================== 均匀分布（纯 Candle 实现）====================
-
-    /// 生成 [low, high) 均匀分布的单个随机数
     double uniform_single(double low, double high) {
-        double u = this._uniform_01();
-        return low + u * (high - low);
+        if (!(low <= high)) { throw MathRangeError("invalid uniform bounds"); }
+        return low + this._uniform_01() * (high - low);
     }
 
-    /// 生成均匀分布数组
     Array<double> uniform(List<int> shape, double low, double high) {
-        Array<double> arr = Array<double>._allocate(shape, DType.Float);
-
-        int total = 1;
-        for (int i = 0; i < shape.length; i = i + 1) {
-            total = total * shape.get(i);
+        if (!(low <= high)) { throw MathRangeError("invalid uniform bounds"); }
+        Array<double> result = Array<double>.zeros(shape);
+        double span = high - low;
+        int state = this._state;
+        for (int i = 0; i < result.size; i++) {
+            state = (state * 48271) % 2147483647;
+            result._set_flat(i, low + ((state - 1) / 2147483646.0) * span);
         }
-
-        for (int i = 0; i < total; i = i + 1) {
-            double val = this.uniform_single(low, high);
-            arr._set_flat(i, val);
-        }
-
-        return arr;
+        this._state = state;
+        return result;
     }
 
-    // ==================== 正态分布（纯 Candle 实现）====================
-
-    /// 生成 N(mean, std) 正态分布的单个随机数
     double normal_single(double mean, double std) {
-        double z = this._standard_normal();
-        return mean + z * std;
+        if (!(std >= 0.0)) { throw MathRangeError("negative standard deviation"); }
+        return mean + std * this._standard_normal();
     }
 
-    /// 生成正态分布数组
     Array<double> normal(List<int> shape, double mean, double std) {
-        Array<double> arr = Array<double>._allocate(shape, DType.Float);
-
-        int total = 1;
-        for (int i = 0; i < shape.length; i = i + 1) {
-            total = total * shape.get(i);
+        if (!(std >= 0.0)) { throw MathRangeError("negative standard deviation"); }
+        Array<double> result = Array<double>.zeros(shape);
+        for (int i = 0; i < result.size; i++) {
+            result._set_flat(i, mean + std * this._standard_normal());
         }
-
-        for (int i = 0; i < total; i = i + 1) {
-            double val = this.normal_single(mean, std);
-            arr._set_flat(i, val);
-        }
-
-        return arr;
+        return result;
     }
 
-    /// 标准正态分布 N(0, 1)
-    Array<double> randn(List<int> shape) {
-        return this.normal(shape, 0.0, 1.0);
-    }
+    Array<double> randn(List<int> shape) { return this.normal(shape, 0.0, 1.0); }
 
-    // ==================== 指数分布（纯 Candle！）====================
-
-    /// 生成指数分布随机数（纯 Candle 实现！）
-    ///
-    /// 使用逆变换采样：X = -ln(U) / lambda_value
     double exponential_single(double scale) {
-        double u = this._uniform_01();
-        return -mathLog(u) / scale;
+        if (!(scale > 0.0)) { throw MathRangeError("invalid exponential scale"); }
+        return -scale * (1.0 - this._uniform_01()).log();
     }
 
-    /// 生成指数分布数组
     Array<double> exponential(List<int> shape, double scale) {
-        Array<double> arr = Array<double>._allocate(shape, DType.Float);
-
-        int total = 1;
-        for (int i = 0; i < shape.length; i = i + 1) {
-            total = total * shape.get(i);
-        }
-
-        for (int i = 0; i < total; i = i + 1) {
-            double val = this.exponential_single(scale);
-            arr._set_flat(i, val);
-        }
-
-        return arr;
+        if (!(scale > 0.0)) { throw MathRangeError("invalid exponential scale"); }
+        Array<double> samples = this.uniform(shape, 0.0, 1.0);
+        return samples.parallelMap(lambda (double u) => -scale * (1.0 - u).log());
     }
 
-    // ==================== 伽马分布（纯 Candle！）====================
-
-    /// 生成伽马分布随机数（纯 Candle 实现！）
-    ///
-    /// 使用 Marsaglia and Tsang 方法
+    /// Marsaglia–Tsang，形状小于 1 时先提升形状再缩放。
     double gamma_single(double shape, double scale) {
-        // 简化版：使用指数分布近似（shape=1 时精确）
-        if (shape == 1.0) {
-            return this.exponential_single(1.0 / scale);
+        if (!(shape > 0.0 && scale > 0.0) || !shape.isFinite || !scale.isFinite) {
+            throw MathRangeError("invalid gamma parameters");
         }
-
-        // TODO: 实现完整的 Marsaglia-Tsang 算法
-        double sum = 0.0;
-        for (int i = 0; i < shape; i = i + 1) {
-            sum = sum + this.exponential_single(1.0);
+        if (shape < 1.0) {
+            double factor = (1.0 - this._uniform_01()).pow(1.0 / shape);
+            return factor * this.gamma_single(shape + 1.0, scale);
         }
-        return sum * scale;
+        double d = shape - 1.0 / 3.0;
+        double c = 1.0 / (3.0 * d.sqrt());
+        when (true) {
+            double x = this._standard_normal();
+            double v = 1.0 + c * x;
+            if (v > 0.0) {
+                v = v * v * v;
+                double u = 1.0 - this._uniform_01();
+                if (u < 1.0 - 0.0331 * x * x * x * x ||
+                    u.log() < 0.5 * x * x + d * (1.0 - v + v.log())) {
+                    return scale * d * v;
+                }
+            }
+        }
+        throw MathRangeError("gamma sampling failed");
     }
 
-    /// 生成伽马分布数组
     Array<double> gamma(List<int> shape, double shape_param, double scale) {
-        Array<double> arr = Array<double>._allocate(shape, DType.Float);
-
-        int total = 1;
-        for (int i = 0; i < shape.length; i = i + 1) {
-            total = total * shape.get(i);
+        Array<double> result = Array<double>.zeros(shape);
+        for (int i = 0; i < result.size; i++) {
+            result._set_flat(i, this.gamma_single(shape_param, scale));
         }
-
-        for (int i = 0; i < total; i = i + 1) {
-            double val = this.gamma_single(shape_param, scale);
-            arr._set_flat(i, val);
-        }
-
-        return arr;
+        return result;
     }
 
-    // ==================== 贝塔分布（纯 Candle！）====================
-
-    /// 生成贝塔分布随机数（纯 Candle 实现！）
-    ///
-    /// 使用两个独立的伽马分布
     double beta_single(double alpha, double beta_param) {
         double x = this.gamma_single(alpha, 1.0);
         double y = this.gamma_single(beta_param, 1.0);
+        if (x + y == 0.0) { throw MathRangeError("beta sample underflow"); }
         return x / (x + y);
     }
 
-    /// 生成贝塔分布数组
     Array<double> beta(List<int> shape, double alpha, double beta_param) {
-        Array<double> arr = Array<double>._allocate(shape, DType.Float);
-
-        int total = 1;
-        for (int i = 0; i < shape.length; i = i + 1) {
-            total = total * shape.get(i);
+        Array<double> result = Array<double>.zeros(shape);
+        for (int i = 0; i < result.size; i++) {
+            result._set_flat(i, this.beta_single(alpha, beta_param));
         }
-
-        for (int i = 0; i < total; i = i + 1) {
-            double val = this.beta_single(alpha, beta_param);
-            arr._set_flat(i, val);
-        }
-
-        return arr;
+        return result;
     }
 
-    // ==================== 泊松分布（纯 Candle！）====================
-
-    /// 生成泊松分布随机数（纯 Candle 实现！）
-    ///
-    /// 使用 Knuth 算法
+    /// 按指数等待时间累计事件，避免 exp(-lambda) 在大参数下直接下溢。
     int poisson_single(double lambda_value) {
-        double L = mathExp(-lambda_value);
-        int k = 0;
-        double p = 1.0;
-
-        when (p > L) {
-            k = k + 1;
-            double u = this._uniform_01();
-            p = p * u;
+        if (!(lambda_value >= 0.0) || !lambda_value.isFinite) {
+            throw MathRangeError("invalid Poisson rate");
         }
-
-        return k - 1;
-    }
-
-    /// 生成泊松分布数组
-    Array<int> poisson(List<int> shape, double lambda_value) {
-        Array<int> arr = Array<int>._allocate(shape, DType.Int);
-
-        int total = 1;
-        for (int i = 0; i < shape.length; i = i + 1) {
-            total = total * shape.get(i);
-        }
-
-        for (int i = 0; i < total; i = i + 1) {
-            int val = this.poisson_single(lambda_value);
-            arr._set_flat(i, val);
-        }
-
-        return arr;
-    }
-
-    // ==================== 二项分布（纯 Candle！）====================
-
-    /// 生成二项分布随机数（纯 Candle 实现！）
-    int binomial_single(int n, double p) {
+        if (lambda_value == 0.0) { return 0; }
         int count = 0;
-        for (int i = 0; i < n; i = i + 1) {
-            double u = this._uniform_01();
-            if (u < p) {
-                count = count + 1;
-            }
+        double elapsed = this.exponential_single(1.0);
+        when (elapsed < lambda_value) {
+            count++;
+            elapsed = elapsed + this.exponential_single(1.0);
         }
         return count;
     }
 
-    /// 生成二项分布数组
-    Array<int> binomial(List<int> shape, int n, double p) {
-        Array<int> arr = Array<int>._allocate(shape, DType.Int);
-
-        int total = 1;
-        for (int i = 0; i < shape.length; i = i + 1) {
-            total = total * shape.get(i);
+    Array<double> poisson(List<int> shape, double lambda_value) {
+        Array<double> result = Array<double>.zeros(shape);
+        for (int i = 0; i < result.size; i++) {
+            result._set_flat(i, this.poisson_single(lambda_value) * 1.0);
         }
-
-        for (int i = 0; i < total; i = i + 1) {
-            int val = this.binomial_single(n, p);
-            arr._set_flat(i, val);
-        }
-
-        return arr;
+        return result;
     }
 
-    // ==================== 几何分布（纯 Candle！）====================
+    int binomial_single(int n, double p) {
+        if (n < 0 || !(p >= 0.0 && p <= 1.0)) { throw MathRangeError("invalid binomial parameters"); }
+        int count = 0;
+        for (int i = 0; i < n; i++) {
+            if (this._uniform_01() < p) { count++; }
+        }
+        return count;
+    }
 
-    /// 生成几何分布随机数（纯 Candle 实现！）
+    Array<double> binomial(List<int> shape, int n, double p) {
+        Array<double> result = Array<double>.zeros(shape);
+        for (int i = 0; i < result.size; i++) {
+            result._set_flat(i, this.binomial_single(n, p) * 1.0);
+        }
+        return result;
+    }
+
     int geometric_single(double p) {
-        double u = this._uniform_01();
-        return Math.floor(mathLog(u) / mathLog(1.0 - p)) + 1.0;
+        if (!(p > 0.0 && p <= 1.0)) { throw MathRangeError("invalid geometric probability"); }
+        if (p == 1.0) { return 1; }
+        double logFailure = (1.0 - p).log();
+        if (logFailure == 0.0) { logFailure = -p; }
+        double failures = (1.0 - this._uniform_01()).log() / logFailure;
+        int lo = 0;
+        int hi = 1;
+        when (hi <= failures) {
+            if (hi >= 4611686018427387904) { throw MathRangeError("geometric sample too large"); }
+            lo = hi;
+            hi = hi * 2;
+        }
+        when (hi - lo > 1) {
+            int mid = lo + ((hi - lo) >> 1);
+            if (mid <= failures) { lo = mid; } else { hi = mid; }
+        }
+        return hi;
     }
 
-    /// 生成几何分布数组
-    Array<int> geometric(List<int> shape, double p) {
-        Array<int> arr = Array<int>._allocate(shape, DType.Int);
-
-        int total = 1;
-        for (int i = 0; i < shape.length; i = i + 1) {
-            total = total * shape.get(i);
+    Array<double> geometric(List<int> shape, double p) {
+        Array<double> result = Array<double>.zeros(shape);
+        for (int i = 0; i < result.size; i++) {
+            result._set_flat(i, this.geometric_single(p) * 1.0);
         }
-
-        for (int i = 0; i < total; i = i + 1) {
-            int val = this.geometric_single(p);
-            arr._set_flat(i, val);
-        }
-
-        return arr;
+        return result;
     }
 
-    // ==================== 抽样（纯 Candle！）====================
-
-    /// 从范围中随机选择（纯 Candle 实现！）
-    Array<int> choice(int n, List<int> shape, {bool replace = true}) {
-        Array<int> arr = Array<int>._allocate(shape, DType.Int);
-
-        int total = 1;
-        for (int i = 0; i < shape.length; i = i + 1) {
-            total = total * shape.get(i);
-        }
-
-        if (replace) {
-            // 有放回抽样
-            for (int i = 0; i < total; i = i + 1) {
-                double u = this._uniform_01();
-                int idx = Math.floor(u * n);
-                arr._set_flat(i, idx);
-            }
-        } else {
-            // 无放回抽样（简化版：使用 Fisher-Yates）
-            // TODO: 实现完整的无放回抽样
-            for (int i = 0; i < total; i = i + 1) {
-                double u = this._uniform_01();
-                int idx = Math.floor(u * n);
-                arr._set_flat(i, idx);
-            }
-        }
-
-        return arr;
-    }
-
-    /// 打乱数组（纯 Candle 实现！）
-    void shuffle(Array<double> arr) {
-        int n = arr.size;
-
-        // Fisher-Yates 洗牌算法
-        for (int i = n - 1; i > 0; i = i - 1) {
-            double u = this._uniform_01();
-            int j = Math.floor(u * (i + 1));
-
-            // 交换 arr[i] 和 arr[j]
-            double temp = arr._get_flat(i);
-            arr._set_flat(i, arr._get_flat(j));
-            arr._set_flat(j, temp);
-        }
-    }
-
-    // ==================== 随机整数（纯 Candle！）====================
-
-    /// 生成 [low, high) 范围内的随机整数
     int randint_single(int low, int high) {
-        double u = this._uniform_01();
-        return low + Math.floor(u * (high - low));
+        // 通过拒绝采样消除取余偏差。
+        if (low >= high || (low <= 9223372034707292161 && high > low + 2147483646)) {
+            throw MathRangeError("invalid integer sampling interval");
+        }
+        int span = high - low;
+        int limit = 2147483646 - (2147483646 % span);
+        int x = this._next() - 1;
+        when (x >= limit) { x = this._next() - 1; }
+        return low + x % span;
     }
 
-    /// 生成随机整数数组
-    Array<int> randint(int low, int high, List<int> shape) {
-        Array<int> arr = Array<int>._allocate(shape, DType.Int);
-
-        int total = 1;
-        for (int i = 0; i < shape.length; i = i + 1) {
-            total = total * shape.get(i);
+    Array<double> randint(int low, int high, List<int> shape) {
+        Array<double> result = Array<double>.zeros(shape);
+        for (int i = 0; i < result.size; i++) {
+            result._set_flat(i, this.randint_single(low, high) * 1.0);
         }
+        return result;
+    }
 
-        for (int i = 0; i < total; i = i + 1) {
-            int val = this.randint_single(low, high);
-            arr._set_flat(i, val);
+    Array<double> choice(int n, List<int> shape, {bool replace = true}) {
+        if (replace) { return this.randint(0, n, shape); }
+        Array<double> result = Array<double>.zeros(shape);
+        if (result.size > n || n > 2147483646) { throw MathRangeError("invalid sample size"); }
+        Array<double> pool = Array<double>.arange(0.0, n * 1.0, 1.0);
+        for (int i = 0; i < result.size; i++) {
+            int j = this.randint_single(i, n);
+            result._set_flat(i, pool._get_flat(j));
+            pool._set_flat(j, pool._get_flat(i));
         }
+        return result;
+    }
 
-        return arr;
+    void shuffle(Array<double> arr) {
+        for (int i = arr.size - 1; i > 0; i--) {
+            int j = this.randint_single(0, i + 1);
+            double value = arr._get_flat(i);
+            arr._set_flat(i, arr._get_flat(j));
+            arr._set_flat(j, value);
+        }
     }
 }
-
-// ==================== 总结 ====================
-//
-// 原语数量：3 个（_uniform_01, _standard_normal, _set_seed）
-// Candle 实现：15+ 个分布
-//
-// 所有概率分布都基于 3 个原语实现，展示了 Candle 的表达能力！

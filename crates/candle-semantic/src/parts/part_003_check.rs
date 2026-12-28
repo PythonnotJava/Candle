@@ -48,7 +48,21 @@ pub struct FieldInfo {
 }
 
 pub fn check(unit: &CompilationUnit) -> SemanticResult {
-    Checker::new().check(unit)
+    Checker::new().check(unit).0
+}
+
+/// Resolve operator protocols against the actual receiver types, then
+/// materialize method calls in the same unit consumed by either backend.
+pub fn check_and_lower(unit: &mut CompilationUnit) -> SemanticResult {
+    let (semantic, plans) = Checker::new().check(unit);
+    if !semantic
+        .diagnostics
+        .iter()
+        .any(|d| d.severity == candle_diagnostics::Severity::Error)
+    {
+        plans.apply(unit);
+    }
+    semantic
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -79,6 +93,7 @@ struct DeprecationInfo {
 }
 
 struct Checker {
+    protocols: protocols::Plans,
     diagnostics: Vec<Diagnostic>,
     functions: HashMap<String, FunctionInfo>,
     classes: HashMap<String, ClassInfo>,

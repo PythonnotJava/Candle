@@ -1,0 +1,87 @@
+/// Agent CLI：一个能跑的工具调用循环。
+///
+/// 用法：
+///   candlec run examples/agent/agent_cli.candle -- "读一下 Cargo.toml 的前 30 行"
+///
+/// 环境变量：
+///   DEEPSEEK_API_KEY / CANDLE_SECRET_DEEPSEEK_API_KEY（凭据）
+///   CANDLE_AGENT_MODEL（模型名，默认 deepseek-v4.1-flash）
+///   CANDLE_AGENT_BASE（API base）
+///   CANDLE_AGENT_TRANSCRIPT（transcript JSONL 路径）
+
+import agent;
+import llm;
+import llm_client;
+import tools;
+
+void printStep(AgentStep step) {
+    if (step.kind == 1) {
+        print("[tool] " + step.toolName + " " + AgentTools.compact(step.toolArgs));
+        String shown = step.toolResult;
+        if (shown.length > 400) {
+            shown = shown.substring(0, 400) + "...";
+        }
+        print("       -> " + shown);
+    } else if (step.kind == 2) {
+        print("[error] " + step.text);
+    } else if (step.kind == 3) {
+        print("[answer] " + step.text);
+    }
+}
+
+void printDelta(int kind, String text) {
+    if (kind == 1) {
+        print("..." + text);
+    } else {
+        print(text);
+    }
+}
+
+int main() {
+    List<String> raw = argv();
+    String question = "";
+    int i = 1;
+    when (i < raw.length) {
+        String arg = raw[i];
+        if (arg == "--") {
+            i = i + 1;
+            continue;
+        }
+        if (question != "") {
+            question = question + " ";
+        }
+        question = question + arg;
+        i = i + 1;
+    }
+    if (question == "") {
+        print("usage: agent_cli.candle -- <question>");
+        print("env: DEEPSEEK_API_KEY, CANDLE_AGENT_MODEL, CANDLE_AGENT_BASE, CANDLE_AGENT_TRANSCRIPT");
+        return 1;
+    }
+
+    Agent agent = Agent();
+    agent.client.apiKey = Secrets.get("DEEPSEEK_API_KEY");
+    if (agent.client.apiKey == "") {
+        print("error: no API key. Set DEEPSEEK_API_KEY (or CANDLE_SECRET_DEEPSEEK_API_KEY).");
+        return 1;
+    }
+    String model = getenv("CANDLE_AGENT_MODEL");
+    if (model != "") {
+        agent.client.model = model;
+    }
+    String base = getenv("CANDLE_AGENT_BASE");
+    if (base != "") {
+        agent.client.baseUrl = base;
+    }
+    String transcript = getenv("CANDLE_AGENT_TRANSCRIPT");
+    if (transcript != "") {
+        agent.options.transcriptPath = transcript;
+    }
+
+    print("> " + question);
+    String answer = agent.run(question, printDelta, printStep);
+    print("");
+    print(agent.usageText());
+    print("steps: " + agent.steps.length.toString());
+    return 0;
+}

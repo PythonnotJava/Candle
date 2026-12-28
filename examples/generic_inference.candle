@@ -1,0 +1,54 @@
+/// 泛型调用点的类型参数推断（省略 <T>）。
+///
+/// 之前泛型只能全显式写：`identity<int>(7)` / `Box<int>(42)`。这一轮
+/// `candle-generics` 补了推断 —— 从实参/声明类型推类型参数。
+int main() {
+    // 1) 泛型函数调用省略类型参数
+    print(identity(7));
+    print(pick("a", "b"));
+
+    // 2) 声明类型给的构造推断：Box(42) → Box<int>
+    Box<int> b = Box(42);
+    print(b.value);
+
+    // 3) 局部变量类型参与推断
+    int n = 5;
+    Box<int> c = Box(n);
+    print(c.value);
+
+    // 4) 泛型参数是 Box<T>：unwrap(b) 推 T = int
+    print(unwrap(b));
+
+    // 5) 显式写法仍然可用
+    print(identity<int>(9));
+
+    // 6) 嵌套泛型 + 多个类型参数
+    Box<Box<int>> nested = Box<Box<int>>(Box<int>(3));
+    print(nested.value.value);
+    print(convert(1, "ok"));
+
+    return 0;
+}
+
+T identity<T>(T value) {
+    return value;
+}
+
+T pick<T>(T a, T b) {
+    return b;
+}
+
+R convert<T, R>(T v, R r) {
+    return r;
+}
+
+class Box<T> {
+    T value;
+    Box(T value) {
+        this.value = value;
+    }
+}
+
+T unwrap<T>(Box<T> box) {
+    return box.value;
+}

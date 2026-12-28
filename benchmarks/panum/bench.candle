@@ -1,0 +1,42 @@
+// Keep initialization outside the timed loop. All checksums are exactly
+// representable as doubles except for the nonlinear map.
+int main() {
+    List<String> args = argv();
+    String mode = args[1];
+    int repeats = args[2].toIntOr(1);
+    int n = 1048576;
+    if (mode == "matrix") { n = 262144; }
+    if (mode == "small") { n = 256; }
+    Array<double> a = Array<double>.ones([n]);
+    Array<double> b = Array<double>.ones([n]);
+    if (mode == "matrix") {
+        a = a.reshape([512, 512]);
+        b = b.reshape([512, 512]);
+    }
+    if (mode == "transpose") { a = a.reshape([1024, 1024]); }
+    if (mode == "variance") { a._set_flat(0, 1048577.0); }
+    double answer = 0.0;
+    int start = now();
+    for (int rep = 0; rep < repeats; rep++) {
+        if (mode == "matrix") {
+            answer = answer + a.matmul(b).sum();
+        } else if (mode == "map") {
+            Array<double> out = a._parallel_map(lambda (double x) => x.sin().exp().cos().exp().sin().sqrt());
+            answer = answer + out.sum();
+        } else if (mode == "transpose") {
+            answer = answer + a.transpose().sum();
+        } else if (mode == "variance") {
+            answer = answer + a.var();
+        } else if (mode == "dot") {
+            answer = answer + a.dot(b);
+        } else if (mode == "add" || mode == "small") {
+            answer = answer + a.add(b).sum();
+        } else if (mode == "sum") {
+            answer = answer + a.sum();
+        } else { return 2; }
+    }
+    int elapsed = now() - start;
+    print(elapsed);
+    print(answer.toString());
+    return 0;
+}

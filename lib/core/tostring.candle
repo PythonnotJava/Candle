@@ -1,29 +1,6 @@
-/// 标准库（可用层）：基础类型的 toString()
-///
-/// 背景：`int` / `double` / `bool` / `char` 目前没有内置 `toString()`
-/// （`1.toString()` 报 S0057）。这里用 `reflect` 补上，纯 Candle 实现。
-///
-/// 用法：`import core.tostring;`
-
+/// 标量转换。十进制按 64 位整数或可往返的浮点精度输出。
 reflect int {
-    /// 十进制表示，支持负数：-42 -> "-42"
-    String toString() {
-        if (this == 0) {
-            return "0";
-        }
-        bool negative = this < 0;
-        int rest = negative ? -this : this;
-        String out = "";
-        when (rest > 0) {
-            int digit = rest % 10;
-            rest = rest / 10;
-            out = chr(48 + digit) + out;
-        }
-        if (negative) {
-            return "-" + out;
-        }
-        return out;
-    }
+    String toString() => formatInt(this);
 }
 
 reflect String {
@@ -44,62 +21,20 @@ reflect char {
 }
 
 reflect double {
-    /// 十进制表示。注意：Candle 不允许 `int x = 3.7;` 这种隐式 double->int
-    /// 转换（S0043），所以这里全程用 double 比较 + 计数的整数计数器来取位。
-    String toString() {
-        bool negative = this < 0.0;
-        double x = negative ? -this : this;
+    String toString() => formatDouble(this);
+}
 
-        // 找到不超过 x 的最大 10 的幂
-        double scale = 1.0;
-        int exponent = 0;
-        when (scale * 10.0 <= x && exponent < 18) {
-            scale = scale * 10.0;
-            exponent = exponent + 1;
-        }
+reflect String {
+    /// 忽略首尾空白。非法数字或溢出时返回 fallback。
+    int toIntOr(int fallback) => parseIntOr(this, 10, fallback);
+    /// 进制 2 到 36，不带 0x 等前缀。
+    int toRadixIntOr(int radix, int fallback) => parseIntOr(this, radix, fallback);
+    double toDoubleOr(double fallback) => parseDoubleOr(this, fallback);
 
-        // 整数部分逐位取出
-        String out = "";
-        double rest = x;
-        int remaining = exponent;
-        when (remaining >= 0) {
-            int digit = 0;
-            when (rest >= scale) {
-                rest = rest - scale;
-                digit = digit + 1;
-            }
-            out = out + chr(48 + digit);
-            scale = scale / 10.0;
-            remaining = remaining - 1;
-        }
-
-        // 小数部分：最多 6 位，去掉尾随 0
-        String fraction = "";
-        int i = 0;
-        double tail = rest;
-        when (i < 6 && tail > 0.0) {
-            tail = tail * 10.0;
-            int fdigit = 0;
-            when (tail >= 1.0) {
-                tail = tail - 1.0;
-                fdigit = fdigit + 1;
-            }
-            fraction = fraction + chr(48 + fdigit);
-            i = i + 1;
-        }
-        when (fraction.endsWith("0") && fraction.length > 1) {
-            fraction = fraction.substring(0, fraction.length - 1);
-        }
-
-        out = out + ".";
-        if (fraction.length == 0) {
-            out = out + "0";
-        } else {
-            out = out + fraction;
-        }
-        if (negative) {
-            return "-" + out;
-        }
-        return out;
+    bool toBoolOr(bool fallback) {
+        String value = this.trim().toLowerCase();
+        if (value == "true") { return true; }
+        if (value == "false") { return false; }
+        return fallback;
     }
 }

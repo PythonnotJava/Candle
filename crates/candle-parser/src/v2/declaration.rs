@@ -13,31 +13,42 @@ use candle_source::Span;
 use crate::{ParseResult, Parser, join};
 
 pub(super) fn parse_compilation_unit(mut parser: Parser<'_>) -> ParseResult {
-    parser.skip_doc_comments();
+    let mut docs = parser.take_docs();
     let start = parser.current().span;
     let mut imports = Vec::new();
     let mut exports = None;
     let mut declarations = Vec::new();
 
     while !parser.at(TokenKind::Eof) {
+        let index = declarations.len();
         let parsed = {
             let mut declarations_parser = DeclarationParser {
                 parser: &mut parser,
             };
-            declarations_parser.parse_top_level(&mut imports, &mut exports, &mut declarations)
+            declarations_parser.parse_top_level(&mut imports, &mut exports, &mut declarations, &mut docs)
         };
         if !parsed {
             crate::v2::synchronize_top_level(&mut parser);
+        } else if let Some(declaration) = declarations.get(index) {
+            let span = match declaration {
+                Declaration::Function(f) => f.name.span,
+                Declaration::Class(c) => c.name.span,
+                Declaration::TypeAlias(t) => t.name.span,
+                Declaration::Extension(e) => e.target.name.span,
+            };
+            parser.attach_docs(docs, span);
         }
-        parser.skip_doc_comments();
+        docs = parser.take_docs();
     }
 
+    parser.documentation.sort_by_key(|doc| doc.span.start);
     let span = join(start, parser.current().span);
     ParseResult {
         unit: Some(CompilationUnit {
             imports,
             exports,
             declarations,
+            documentation: parser.documentation,
             span,
         }),
         diagnostics: parser.diagnostics,
@@ -75,8 +86,21 @@ impl DeclarationParser<'_, '_> {
         imports: &mut Vec<ImportDeclaration>,
         exports: &mut Option<ExportDeclaration>,
         declarations: &mut Vec<Declaration>,
+        docs: &mut Option<Span>,
     ) -> bool {
         match self.current().kind {
+            TokenKind::At => {
+                let Some(annotations) = self.parse_annotations(docs) else { return false };
+                if let Some(invalid) = annotations.iter().find(|a|
+                    !matches!(a.name.text.as_str(), "register" | "registerWrapper")) {
+                    self.diagnostics.push(Diagnostic::error("P0170", invalid.span,
+                        "unknown top-level function annotation"));
+                }
+                let Some(mut function) = self.parse_function() else { return false };
+                function.annotations = annotations;
+                declarations.push(Declaration::Function(function));
+                true
+            }
             TokenKind::Reflect => self
                 .parse_extension()
                 .map(|v| declarations.push(Declaration::Extension(v)))
@@ -142,14 +166,15 @@ impl DeclarationParser<'_, '_> {
         let mut fields = Vec::new();
         let mut methods = Vec::new();
         while !self.at(TokenKind::RightBrace) && !self.at(TokenKind::Eof) {
-            self.skip_doc_comments();
+            let mut docs = self.take_docs();
             if self.at(TokenKind::RightBrace) {
                 break;
             }
-            let annotations = self.parse_annotations()?;
+            let annotations = self.parse_annotations(&mut docs)?;
             let member_start = self.current().span;
             let ty = self.parse_type()?;
             let name = self.parse_name("P0136", "expected extension member name")?;
+            self.attach_docs(docs, name.span);
             if self.at(TokenKind::LeftParen) {
                 let function = self.parse_function_after_head(member_start, ty, name)?;
                 methods.push(MethodDeclaration {
@@ -231,11 +256,11 @@ impl DeclarationParser<'_, '_> {
         let mut constructors = Vec::new();
         let mut methods = Vec::new();
         while !self.at(TokenKind::RightBrace) && !self.at(TokenKind::Eof) {
-            self.skip_doc_comments();
+            let mut docs = self.take_docs();
             if self.at(TokenKind::RightBrace) {
                 break;
             }
-            let annotations = self.parse_annotations()?;
+            let annotations = self.parse_annotations(&mut docs)?;
             let visibility = if self.consume(TokenKind::Private) {
                 Visibility::Private
             } else {
@@ -255,12 +280,15 @@ impl DeclarationParser<'_, '_> {
                 && self.text(self.current().span) == name.text
                 && matches!(self.peek_kind(1), TokenKind::LeftParen | TokenKind::Dot)
             {
-                constructors.push(self.parse_constructor(&name, visibility)?);
+                let ctor = self.parse_constructor(&name, visibility)?;
+                self.attach_docs(docs, ctor.name.as_ref().map_or(ctor.span, |n| n.span));
+                constructors.push(ctor);
                 continue;
             }
             let member_start = self.current().span;
             let ty = self.parse_type()?;
             let member_name = self.parse_name("P0093", "expected member name")?;
+            self.attach_docs(docs, member_name.span);
             if self.at(TokenKind::LeftParen) {
                 let function = self.parse_function_after_head(member_start, ty, member_name)?;
                 methods.push(MethodDeclaration {
@@ -332,9 +360,11 @@ impl DeclarationParser<'_, '_> {
             loop {
                 // `{` opens the named-parameter group, allowing
                 //     C(this.a, {int b = 0})
+                let mut docs = self.take_docs();
                 if !named_group && self.at(TokenKind::LeftBrace) {
                     self.advance();
                     named_group = true;
+                    docs = self.take_docs().or(docs);
                     if self.at(TokenKind::RightBrace) {
                         break;
                     }
@@ -343,6 +373,7 @@ impl DeclarationParser<'_, '_> {
                 if self.consume(TokenKind::This) {
                     self.expect(TokenKind::Dot, "P0098", "expected `.` after `this`")?;
                     let field = self.parse_name("P0099", "expected field name")?;
+                    self.attach_docs(docs, field.span);
                     parameters.push(ConstructorParameter::Field {
                         span: join(parameter_start, field.span),
                         name: field,
@@ -351,6 +382,7 @@ impl DeclarationParser<'_, '_> {
                     let required = self.consume(TokenKind::Required);
                     let ty = self.parse_type()?;
                     let name = self.parse_name("P0100", "expected parameter name")?;
+                    self.attach_docs(docs, name.span);
                     let default_value = if self.consume(TokenKind::Equal) {
                         Some(self.parse_expression()?)
                     } else {
@@ -447,9 +479,11 @@ impl DeclarationParser<'_, '_> {
                 // A `{` opens the named-parameter group at *any* position, so a
                 // signature may mix positional and named parameters:
                 //     int f(int a, {int b = 0})
+                let mut docs = self.take_docs();
                 if !named_group && self.at(TokenKind::LeftBrace) {
                     self.advance();
                     named_group = true;
+                    docs = self.take_docs().or(docs);
                     if self.at(TokenKind::RightBrace) {
                         break;
                     }
@@ -458,6 +492,7 @@ impl DeclarationParser<'_, '_> {
                 let required = self.consume(TokenKind::Required);
                 let ty = self.parse_type()?;
                 let parameter_name = self.parse_name("P0004", "expected parameter name")?;
+                self.attach_docs(docs, parameter_name.span);
                 let default_value = if self.consume(TokenKind::Equal) {
                     Some(self.parse_expression()?)
                 } else {
@@ -522,7 +557,9 @@ impl DeclarationParser<'_, '_> {
             self.parse_block()?
         };
         Some(FunctionDeclaration {
+            annotations: Vec::new(),
             is_closure: false,
+            is_external: false,
             closure_capture_types: vec![],
             mode,
             return_type,
@@ -658,9 +695,11 @@ impl DeclarationParser<'_, '_> {
         let mut parameters = Vec::new();
         if !self.at(TokenKind::RightParen) {
             loop {
+                let docs = self.take_docs();
                 let begin = self.current().span;
                 let ty = self.parse_type()?;
                 let parameter_name = self.parse_name("P0119", "expected parameter name")?;
+                self.attach_docs(docs, parameter_name.span);
                 parameters.push(Parameter {
                     ty,
                     name: parameter_name.clone(),
@@ -687,7 +726,9 @@ impl DeclarationParser<'_, '_> {
             )?
             .span;
         Some(FunctionDeclaration {
+            annotations: Vec::new(),
             is_closure: false,
+            is_external: true,
             closure_capture_types: vec![],
             mode: FunctionMode::Sync,
             return_type,

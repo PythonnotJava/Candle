@@ -5,6 +5,11 @@ impl Checker {fn check_assignment(
         value: &Expression,
         span: Span,
     ) -> Type {
+        if let Expression::CellGet { value_type, .. } = target {
+            let ty = self.resolve_type(value_type);
+            self.check_write(&ty, operator, value, span);
+            return ty;
+        }
         if let Expression::Index { object, index, .. } = target {
             let receiver = self.check_expression(object);
             let index_type = self.check_expression(index);
@@ -15,6 +20,17 @@ impl Checker {fn check_assignment(
                         && self.lookup_operator_method(name, "__set__").is_some() =>
                 {
                     let method = self.lookup_operator_method(name, "__set__").unwrap();
+                    if operator != AssignmentOperator::Assign {
+                        let get = self.magic_method(&receiver, "__get__");
+                        let set = self.magic_method(&receiver, "__set__").unwrap();
+                        if !get.is_some_and(|g| {
+                            g.parameters.first() == set.parameters.first()
+                                && set.parameters.get(1) == Some(&g.return_type)
+                        }) {
+                            self.diagnostics.push(Diagnostic::error("S0063",span,
+                                "compound indexing requires matching __get__ and __set__ signatures"));
+                        }
+                    }
                     if let Some(expected) = method.parameters.first() {
                         let expected = substitute_type(
                             expected,
@@ -71,15 +87,14 @@ impl Checker {fn check_assignment(
                     Type::Error
                 }
             };
-            let actual = self.check_expression(value);
-            if operator != AssignmentOperator::Assign {
+            if operator == AssignmentOperator::NullCoalesce {
                 self.diagnostics.push(Diagnostic::error(
                     "S0063",
                     span,
-                    "compound indexed assignment is not implemented",
+                    "indexed ??= is not implemented",
                 ));
             }
-            self.require_assignable(&element, &actual, value.span());
+            self.check_write(&element, operator, value, span);
             return element;
         }
         if let Expression::Member { object, member, .. } = target {
@@ -99,55 +114,19 @@ impl Checker {fn check_assignment(
                                     format!("cannot assign to immutable field `{}`", member.text),
                                 ));
                             }
-                            let actual = self.check_expression(value);
-                            match operator {
-                                AssignmentOperator::Assign => {
-                                    self.require_assignable(&field.ty, &actual, value.span());
-                                }
-                                AssignmentOperator::NullCoalesce => {
-                                    let expected = match &field.ty {
-                                        Type::Nullable(inner) => inner.as_ref(),
-                                        Type::Null => &actual,
-                                        other => other,
-                                    };
-                                    self.require_assignable(expected, &actual, value.span());
-                                }
-                                AssignmentOperator::BitwiseAnd
-                                | AssignmentOperator::BitwiseOr
-                                | AssignmentOperator::BitwiseXor
-                                | AssignmentOperator::ShiftLeft
-                                | AssignmentOperator::ShiftRight
-                                | AssignmentOperator::UnsignedShiftRight => {
-                                    if field.ty != Type::Int || actual != Type::Int {
-                                        self.diagnostics.push(Diagnostic::error(
-                                            "S0096",
-                                            span,
-                                            "bitwise compound assignment requires `int` operands",
-                                        ));
-                                    }
-                                }
-                                _ => {
-                                    if !field.ty.is_numeric() || !actual.is_numeric() {
-                                        self.diagnostics.push(Diagnostic::error(
-                                            "S0027",
-                                            span,
-                                            "compound arithmetic assignment requires numeric operands",
-                                        ));
-                                    }
-                                }
-                            }
+                            self.check_write(&field.ty, operator, value, span);
                             return field.ty;
                         }
                     }
                 }
             }
             let receiver = self.check_expression(object);
+            // Assignment looks the field up the same way member *reads* do:
+            // walk the superclass chain. Without this a subclass could not set
+            // a field it inherited (`this.id = ...` in a Button constructor),
+            // which is what makes an object-oriented widget hierarchy possible.
             let field = match receiver {
-                Type::Class(name, _) => self
-                    .classes
-                    .get(&name)
-                    .and_then(|class| class.fields.get(&member.text))
-                    .cloned(),
+                Type::Class(name, _) => self.lookup_field_in_hierarchy(&name, &member.text),
                 _ => None,
             };
             let Some(field) = field else {
@@ -166,15 +145,7 @@ impl Checker {fn check_assignment(
                     format!("cannot assign to immutable field `{}`", member.text),
                 ));
             }
-            let actual = self.check_expression(value);
-            if operator != AssignmentOperator::Assign {
-                self.diagnostics.push(Diagnostic::error(
-                    "S0027",
-                    span,
-                    "compound field assignment is not implemented",
-                ));
-            }
-            self.require_assignable(&field.ty, &actual, value.span());
+            self.check_write(&field.ty, operator, value, span);
             return field.ty;
         }
         let target_name = match target {
@@ -206,23 +177,7 @@ impl Checker {fn check_assignment(
                         format!("cannot assign to immutable field `{}`", target_name.text),
                     ));
                 }
-                let value_ty = self.check_expression(value);
-                if operator == AssignmentOperator::NullCoalesce {
-                    let expected = match &field.ty {
-                        Type::Nullable(inner) => inner.as_ref(),
-                        Type::Null => &value_ty,
-                        other => other,
-                    };
-                    self.require_assignable(expected, &value_ty, value.span());
-                } else if operator == AssignmentOperator::Assign {
-                    self.require_assignable(&field.ty, &value_ty, value.span());
-                } else if !field.ty.is_numeric() || !value_ty.is_numeric() {
-                    self.diagnostics.push(Diagnostic::error(
-                        "S0027",
-                        span,
-                        "compound arithmetic assignment requires numeric operands",
-                    ));
-                }
+                self.check_write(&field.ty, operator, value, span);
                 return field.ty;
             }
         }
@@ -257,81 +212,16 @@ impl Checker {fn check_assignment(
                 .with_secondary(variable.span, "variable declared here"),
             );
         }
-        let value_ty = self.check_expression(value);
-        if operator == AssignmentOperator::NullCoalesce {
-            let expected = match &variable.ty {
-                Type::Nullable(inner) => inner.as_ref(),
-                Type::Null => &value_ty,
-                other => other,
-            };
-            self.require_assignable(expected, &value_ty, value.span());
-        } else if operator == AssignmentOperator::Assign {
-            self.require_assignable(&variable.ty, &value_ty, value.span());
-        } else if matches!(
-            operator,
-            AssignmentOperator::BitwiseAnd
-                | AssignmentOperator::BitwiseOr
-                | AssignmentOperator::BitwiseXor
-                | AssignmentOperator::ShiftLeft
-                | AssignmentOperator::ShiftRight
-                | AssignmentOperator::UnsignedShiftRight
-        ) {
-            if variable.ty != Type::Int || value_ty != Type::Int {
-                self.diagnostics.push(Diagnostic::error(
-                    "S0096",
-                    span,
-                    "bitwise compound assignment requires `int` operands",
-                ));
-            }
-        } else if !variable.ty.is_numeric() || !value_ty.is_numeric() {
-            self.diagnostics.push(Diagnostic::error(
-                "S0027",
-                span,
-                "compound arithmetic assignment requires numeric operands",
-            ));
-        }
-        variable.ty
-    }
-
-    fn check_mutating_operand(&mut self, operand: &Expression, span: Span) -> Type {
-        let Expression::Name(name) = operand else {
-            self.check_expression(operand);
-            self.diagnostics.push(Diagnostic::error(
-                "S0028",
-                span,
-                "increment or decrement target must be a variable",
-            ));
-            return Type::Error;
-        };
-        let Some(variable) = self.find_variable(name).cloned() else {
-            self.diagnostics.push(Diagnostic::error(
-                "S0025",
-                name.span,
-                format!("undefined variable `{}`", name.text),
-            ));
-            return Type::Error;
-        };
-        if !variable.mutable {
-            self.diagnostics.push(
-                Diagnostic::error(
-                    "S0026",
-                    name.span,
-                    format!("cannot modify immutable variable `{}`", name.text),
-                )
-                .with_secondary(variable.span, "variable declared here"),
-            );
-        }
-        if !variable.ty.is_numeric() && variable.ty != Type::Error {
-            self.type_error(
-                span,
-                "increment or decrement requires a numeric variable",
-                &variable.ty,
-            );
-        }
+        self.check_write(&variable.ty, operator, value, span);
         variable.ty
     }
 
     fn check_call(&mut self, callee: &Expression, arguments: &[Expression], span: Span) -> Type {
+        if let Expression::Name(name) = callee {
+            if let Some(ty) = self.protocol_intrinsic(callee, name, arguments, span) {
+                return ty;
+            }
+        }
         if let Expression::SafeMember { object, member, .. } = callee {
             let receiver = self.check_expression(object);
             let (class_name, class_arguments) = match receiver {
@@ -477,6 +367,7 @@ impl Checker {fn check_assignment(
             };
             let mut lookup = Some(class_name.clone());
             let mut found_method = None;
+            let mut found_field: Option<(String, Type)> = None;
             while let Some(name) = lookup {
                 let Some(class) = self.classes.get(&name) else {
                     break;
@@ -485,7 +376,63 @@ impl Checker {fn check_assignment(
                     found_method = Some((name.clone(), method.clone()));
                     break;
                 }
+                // 字段存着函数值也可以调用：`this.cb();` 里 cb 是
+                // `void Function()` 字段（GUI 的回调写法就靠这个）。
+                // 这里在字段表里找同名项，命中就按「函数值调用」处理。
+                if let Some(field) = class.fields.get(&member.text) {
+                    let base_ty = match &field.ty {
+                        Type::Nullable(inner) => (**inner).clone(),
+                        other => other.clone(),
+                    };
+                    if matches!(base_ty, Type::Function { .. }) {
+                        found_field = Some((name.clone(), field.ty.clone()));
+                        break;
+                    }
+                }
                 lookup = class.superclass.clone();
+            }
+            if found_method.is_none() {
+                if let Some((_, field_ty)) = found_field {
+                    // 只接受「调用」形态：实参个数要与 Function 类型的参数列表一致。
+                    let field_base = match &field_ty {
+                        Type::Nullable(inner) => (**inner).clone(),
+                        other => other.clone(),
+                    };
+                    let (parameters, return_type) = match &field_base {
+                        Type::Function { return_type, parameters } => {
+                            (parameters.clone(), (**return_type).clone())
+                        }
+                        _ => unreachable!(),
+                    };
+                    if parameters.len() != arguments.len() {
+                        self.diagnostics.push(Diagnostic::error(
+                            "S0061",
+                            span,
+                            format!(
+                                "function value `{}` expects {} argument(s), found {}",
+                                member.text,
+                                parameters.len(),
+                                arguments.len()
+                            ),
+                        ));
+                        return Type::Error;
+                    }
+                    for (argument, parameter) in arguments.iter().zip(&parameters) {
+                        let given = self.check_expression(argument);
+                        self.require_assignable(parameter, &given, argument.span());
+                    }
+                    return return_type;
+                }
+            }
+            if found_method
+                .as_ref()
+                .is_none_or(|(_, method)| method.builtin)
+            {
+                let ty = Type::Class(class_name.clone(), class_arguments.clone());
+                if let Some(out) = self.protocol_member(callee, &ty, &member.text, arguments, span)
+                {
+                    return out;
+                }
             }
             let (method_owner, method, is_extension) = if let Some((owner, method)) = found_method {
                 (owner, method, false)
@@ -589,6 +536,9 @@ impl Checker {fn check_assignment(
                 self.check_arguments("function value", &info, arguments, span);
                 return *return_type;
             }
+            if let Some(ty) = self.protocol_callable(callee, &callee_type, arguments, span) {
+                return ty;
+            }
             if let Type::Class(class_name, class_arguments) = callee_type {
                 if let Some(method) = self.lookup_method_in_hierarchy(&class_name, "call") {
                     if method.is_static {
@@ -631,10 +581,19 @@ impl Checker {fn check_assignment(
             ));
             return Type::Error;
         };
+        // `void Function(int)?` (a *nullable* function value): calling it is
+        // allowed; the runtime raises when the value is null. Without unwrapping
+        // the Nullable here, `f(x)` on such a parameter errored with S0031
+        // "undefined function `f`".
+        let local_type = self.lookup_variable_optional(name);
+        let local_type = match local_type {
+            Some(Type::Nullable(inner)) => Some(*inner),
+            other => other,
+        };
         if let Some(Type::Function {
             return_type,
             parameters,
-        }) = self.lookup_variable_optional(name)
+        }) = local_type
         {
             let info = FunctionInfo {
                 return_type: (*return_type).clone(),
@@ -651,6 +610,10 @@ impl Checker {fn check_assignment(
         }
         if let Some(Type::Class(class_name, class_arguments)) = self.lookup_variable_optional(name)
         {
+            let ty = Type::Class(class_name.clone(), class_arguments.clone());
+            if let Some(out) = self.protocol_callable(callee, &ty, arguments, span) {
+                return out;
+            }
             if let Some(method) = self.lookup_method_in_hierarchy(&class_name, "call") {
                 self.check_arguments(&format!("{class_name}.call"), &method, arguments, span);
                 return substitute_type(
@@ -732,6 +695,9 @@ impl Checker {fn check_assignment(
         }
         for (index, argument) in arguments.iter().enumerate() {
             let actual = self.check_expression(argument);
+            if name == "print" && function.builtin {
+                self.protocol_text(argument, &actual, false);
+            }
             if let Some(expected) = function.parameters.get(index) {
                 self.require_assignable(expected, &actual, argument.span());
             }

@@ -8,8 +8,8 @@ impl fmt::Display for Value {
             Self::String(value) => write!(formatter, "{value}"),
             Self::Object(id) => write!(formatter, "<object#{id}>"),
             Self::Type(name) => write!(formatter, "{name}"),
-            Self::List(values) => write!(formatter, "{:?}", values),
-            Self::Iterator { .. } => write!(formatter, "<iterator>"),
+            Self::List(values) => write!(formatter, "{:?}", values.borrow()),
+            Self::Iterator(_) => write!(formatter, "<iterator>"),
             Self::Generator(_) => write!(formatter, "<generator>"),
             Self::Future(_) => write!(formatter, "<future>"),
             Self::Duration(microseconds) => write!(formatter, "Duration({microseconds}us)"),
@@ -19,9 +19,9 @@ impl fmt::Display for Value {
             Self::HttpResponse { status_code, .. } => {
                 write!(formatter, "HttpResponse({status_code})")
             }
-            Self::Set(values) => write!(formatter, "{:?}", values),
+            Self::Set(values) => write!(formatter, "{:?}", values.borrow()),
             Self::Array { shape, .. } => write!(formatter, "Array(shape={shape:?})"),
-            Self::Map(values) => write!(formatter, "{:?}", values),
+            Self::Map(values) => write!(formatter, "{:?}", values.borrow()),
             Self::Function(name) => write!(formatter, "<function {name}>"),
             Self::Closure { function, .. } => write!(formatter, "<closure {function}>"),
             Self::Cell(_) => write!(formatter, "<cell>"),

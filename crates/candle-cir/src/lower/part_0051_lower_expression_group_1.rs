@@ -58,7 +58,7 @@ impl<'a> FunctionBuilder<'a> {
                     result,
                     owner: resumed_owner,
                 });
-                self.propagate_await_exception()?;
+                self.propagate_pending_exception_now()?;
                 Ok(result)
             }
             Expression::Lambda { .. } => Err(error("lambda lowering is not implemented yet")),
@@ -73,7 +73,7 @@ impl<'a> FunctionBuilder<'a> {
                 let mut reference_mask = 0u64;
                 for (index, (capture, ty)) in captures.iter().zip(capture_types).enumerate() {
                     let capture_type = lower_type_with_classes(ty, self.class_ids)?;
-                    if is_reference_type(capture_type) && index < 64 {
+                    if is_gc_reference(capture_type) && index < 64 {
                         reference_mask |= 1u64 << index;
                     }
                     values.push(self.lower_expression_as(capture, capture_type)?);

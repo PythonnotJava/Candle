@@ -96,6 +96,12 @@ impl Checker {fn check_expression(&mut self, expression: &Expression) -> Type {
             };
             let mut field_owner = Some(class_name.clone());
             while let Some(owner) = field_owner {
+                if owner == "Object" && member.text == "hashCode" {
+                    let ty = Type::Class(class_name.clone(), class_arguments.clone());
+                    if let Some(out) = self.protocol_property(expression, &ty, "hashCode") {
+                        return out;
+                    }
+                }
                 if let Some(class) = self.classes.get(&owner) {
                     if let Some(field) = class.fields.get(&member.text) {
                         if !self.can_access(field.visibility, field.owner.as_deref()) {
@@ -154,6 +160,9 @@ impl Checker {fn check_expression(&mut self, expression: &Expression) -> Type {
                 }
                 return field_type;
             }
+            if let Some(ty) = self.protocol_property(expression, &receiver_type, &member.text) {
+                return ty;
+            }
             self.diagnostics.push(Diagnostic::error(
                 "S0056",
                 member.span,
@@ -211,7 +220,16 @@ impl Checker {fn check_expression(&mut self, expression: &Expression) -> Type {
             Expression::Integer { .. } => Type::Int,
             Expression::Float { .. } => Type::Double,
             Expression::Bool { .. } => Type::Bool,
-            Expression::String { .. } | Expression::FormattedString { .. } => Type::String,
+            Expression::String { .. } => Type::String,
+            Expression::FormattedString { parts, .. } => {
+                for part in parts {
+                    if let FormattedStringPart::Expression(value) = part {
+                        let ty = self.check_expression(value);
+                        self.protocol_text(value, &ty, true);
+                    }
+                }
+                Type::String
+            }
             Expression::Character { .. } => Type::Char,
             Expression::Null { .. } => Type::Null,
             Expression::ListLiteral { elements, .. } => {
@@ -558,7 +576,22 @@ impl Checker {fn check_expression(&mut self, expression: &Expression) -> Type {
                 let source = self.check_expression(expression);
                 let target = self.resolve_type(target);
                 let object_source = matches!(source, Type::Class(ref name, _) if name == "Object");
-                if !object_source && source != Type::Error && !self.is_assignable(&target, &source)
+                // `x assert T` is a **checked cast**: allow it when the two
+                // types are related in either direction — up-cast (subtype →
+                // supertype) AND down-cast (supertype → subtype). Down-casts are
+                // the whole point of the operator in a language without
+                // generics for containers: you keep a `List<Widget>` and pull a
+                // concrete child back out with `child assert Button`.
+                // Unrelated types are still rejected; a lying down-cast is
+                // caught at runtime (candle_rt_assert_ref walks the superclass
+                // chain, raises TypeAssertionError).
+                let related_downcast = matches!(source, Type::Class(_, _))
+                    && matches!(target, Type::Class(_, _))
+                    && self.is_assignable(&source, &target);
+                if !object_source
+                    && source != Type::Error
+                    && !self.is_assignable(&target, &source)
+                    && !related_downcast
                 {
                     self.diagnostics.push(Diagnostic::error(
                         "S0064",
@@ -692,14 +725,32 @@ impl Checker {fn check_expression(&mut self, expression: &Expression) -> Type {
                     other => other,
                 }
             }
-            Expression::Postfix { operand, span, .. } => {
-                self.check_mutating_operand(operand, *span)
+            Expression::Postfix {
+                operand,
+                span,
+                operator,
+            } => {
+                let op = match operator {
+                    PostfixOperator::Increment => UnaryOperator::PreIncrement,
+                    PostfixOperator::Decrement => UnaryOperator::PreDecrement,
+                    PostfixOperator::NullAssert => unreachable!(),
+                };
+                self.check_mutating_operand(operand, op, *span)
             }
         }
     }
 
     fn check_unary(&mut self, operator: UnaryOperator, operand: &Expression, span: Span) -> Type {
+        if matches!(
+            operator,
+            UnaryOperator::PreIncrement | UnaryOperator::PreDecrement
+        ) {
+            return self.check_mutating_operand(operand, operator, span);
+        }
         let ty = self.check_expression(operand);
+        if let Some(method) = self.magic_method(&ty, magic::unary(operator)) {
+            return method.return_type;
+        }
         match operator {
             UnaryOperator::Not => {
                 if ty != Type::Bool && ty != Type::Error {
@@ -723,10 +774,14 @@ impl Checker {fn check_expression(&mut self, expression: &Expression) -> Type {
                 }
                 ty
             }
-            UnaryOperator::PreIncrement | UnaryOperator::PreDecrement => {
-                self.check_mutating_operand(operand, span)
-            }
+            UnaryOperator::PreIncrement | UnaryOperator::PreDecrement => unreachable!(),
         }
+    }
+
+    /// One side is `String`, the other is a scalar that formats to text.
+    fn is_string_concat_operand(left: &Type, right: &Type) -> bool {
+        let scalar = |ty: &Type| matches!(ty, Type::Int | Type::Double | Type::Bool | Type::Char);
+        (left == &Type::String && scalar(right)) || (right == &Type::String && scalar(left))
     }
 
     fn check_binary(
@@ -738,22 +793,16 @@ impl Checker {fn check_expression(&mut self, expression: &Expression) -> Type {
     ) -> Type {
         let left_ty = self.check_expression(left);
         let right_ty = self.check_expression(right);
-        if let Type::Class(class_name, arguments) = &left_ty {
-            if let Some(method_name) = operator_method_name(operator) {
-                if let Some(method) = self.lookup_operator_method(class_name, method_name) {
-                    if method.parameters.len() == 1 {
-                        let expected = substitute_type(
-                            &method.parameters[0],
-                            &self.classes[class_name].type_parameters,
-                            arguments,
-                        );
-                        self.require_assignable(&expected, &right_ty, right.span());
-                    }
-                    return method.return_type;
-                }
-            }
+        if let Some(ty) = self.binary_overload(&left_ty, operator, &right_ty, span) {
+            return ty;
         }
         use BinaryOperator::*;
+        if operator == Add
+            && ((left_ty == Type::String && self.protocol_text(right, &right_ty, false))
+                || (right_ty == Type::String && self.protocol_text(left, &left_ty, false)))
+        {
+            return Type::String;
+        }
         match operator {
             Add | Subtract | Multiply | Divide | Remainder | Power | FloorDivide => {
                 if operator == Add && left_ty == Type::String && right_ty == Type::String {
@@ -764,6 +813,12 @@ impl Checker {fn check_expression(&mut self, expression: &Expression) -> Type {
                     return Type::String;
                 }
                 if operator == Add && left_ty == Type::Char && right_ty == Type::String {
+                    return Type::String;
+                }
+                // String + int/double/bool (and int/double/bool + String) is
+                // concatenation: agent/status strings get built by gluing numbers
+                // onto text (`"count=" + n`), which used to be S0020.
+                if operator == Add && Self::is_string_concat_operand(&left_ty, &right_ty) {
                     return Type::String;
                 }
                 // Bootstrap: treat char as numeric for arithmetic

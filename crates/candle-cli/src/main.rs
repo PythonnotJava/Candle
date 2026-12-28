@@ -1,5 +1,6 @@
 mod ast_dump;
 mod cir_dump;
+mod mcp;
 mod semantic_dump;
 
 use std::{
@@ -10,18 +11,60 @@ use std::{
 
 use candle_bind::bind_calls;
 use candle_cir::{format_module, lower};
-use candle_codegen_llvm::emit_llvm;
+use candle_codegen_llvm::{emit_executable_llvm, emit_llvm};
 use candle_diagnostics::Severity;
 use candle_generics::monomorphize;
-use candle_interpreter::execute_with_stack;
+use candle_interpreter::execute_program;
 use candle_lambda::lift_lambdas;
 use candle_lexer::lex;
-use candle_modules::load as load_modules;
+use candle_modules::load_with_sdk as load_modules;
 use candle_parser::parse;
-use candle_semantic::check;
+use candle_semantic::check_and_lower;
 use candle_source::{FileId, SourceFile};
 use candle_toolchain::{BuildProfile, NativeToolchain};
 use candle_types::expand_aliases;
+
+/// Prefer the SDK that owns bin/candlec. An unrelated Cargo workspace in
+/// the caller's directory must not supply the compiler's runtime.
+fn installed_root() -> Option<PathBuf> {
+    let exe = env::current_exe().ok()?;
+    let bin = exe.parent()?;
+    let root = bin.parent()?;
+    (bin.file_name()? == "bin" && root.join("lib/core/tostring.candle").is_file())
+        .then(|| root.to_owned())
+}
+
+fn is_workspace_root(directory: &Path) -> bool {
+    directory.join("Cargo.toml").is_file()
+        && directory.join("crates/candle-runtime/Cargo.toml").is_file()
+}
+
+fn workspace_root() -> PathBuf {
+    if let Some(root) = env::var_os("CANDLE_ROOT").map(PathBuf::from) {
+        if is_workspace_root(&root) {
+            return root;
+        }
+    }
+    if let Some(root) = installed_root() {
+        return root;
+    }
+    for start in [env::current_dir(), env::current_exe()].into_iter().flatten() {
+        if let Some(root) = start.ancestors().find(|path| is_workspace_root(path)) {
+            return root.to_owned();
+        }
+    }
+    env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+}
+
+fn native_toolchain() -> Result<NativeToolchain, String> {
+    let root = workspace_root();
+    if let Some(sdk) = installed_root() {
+        if sdk == root || fs::canonicalize(&sdk).is_ok_and(|path| root.canonicalize().ok() == Some(path)) {
+            return NativeToolchain::from_sdk(sdk, env!("CANDLE_COMPILER_TARGET"));
+        }
+    }
+    NativeToolchain::discover(root)
+}
 
 fn main() -> ExitCode {
     match run() {
@@ -34,7 +77,7 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<i32, String> {
-    let mut args = env::args().skip(1);
+    let mut args = env::args_os().skip(1).map(|v| v.to_string_lossy().into_owned());
     let Some(command) = args.next() else {
         print_help();
         return Ok(0);
@@ -44,9 +87,13 @@ fn run() -> Result<i32, String> {
         "build" => build_command(args.collect()),
         "run" => run_command(args.collect()),
         "check" => {
-            let path = one_input(args, "candlec check <file.candle>")?;
-            let (_, _, unit) = frontend(&path)?;
-            let _ = unit;
+            let path = args.next().ok_or("usage: candlec check <file.candle> [--mcp]")?;
+            let serve = match args.next().as_deref() {
+                None => false,
+                Some("--mcp") if args.next().is_none() => true,
+                _ => return Err("usage: candlec check <file.candle> [--mcp]".into()),
+            };
+            frontend(&path, serve)?;
             println!("checked {path} successfully");
             Ok(0)
         }
@@ -72,40 +119,74 @@ fn run() -> Result<i32, String> {
 
 fn build_command(args: Vec<String>) -> Result<i32, String> {
     let options = parse_build_options(&args)?;
-    let output = build_native(&options.input, options.output.as_deref(), options.profile)?;
+    let output = build_native(&options.input, options.output.as_deref(), options.profile, options.mcp)?;
     println!("built {}", output.display());
     Ok(0)
 }
 
 fn run_command(args: Vec<String>) -> Result<i32, String> {
     if args.is_empty() {
-        return Err("usage: candlec run <file.candle> [--backend native|interpreter]".into());
+        return Err("usage: candlec run <file.candle> [--debug|--release] [--backend native|interpreter] [-- arguments...]".into());
     }
     let input = args[0].clone();
     let mut backend = "native";
+    let mut profile = BuildProfile::Debug;
+    let mut serve = false;
+    let mut transport = Vec::new();
+    let mut program_args: Vec<String> = Vec::new();
     let mut index = 1;
     while index < args.len() {
         match args[index].as_str() {
+            "--mcp" => serve = true,
+            "--debug" => profile = BuildProfile::Debug,
+            "--release" => profile = BuildProfile::Release,
+            flag @ ("--transport" | "--host" | "--port" | "--timeout") => {
+                index += 1;
+                transport.push(flag.to_string());
+                transport.push(args.get(index).ok_or_else(|| format!("expected value for {flag}"))?.clone());
+            }
             "--backend" => {
                 index += 1;
                 backend = args.get(index).ok_or("expected backend name")?;
+            }
+            // Everything after `--` is handed to the program as `argv`.
+            "--" => {
+                program_args.extend(args[index + 1..].iter().cloned());
+                break;
             }
             other => return Err(format!("unknown run option `{other}`")),
         }
         index += 1;
     }
+    if !transport.is_empty() && !serve {
+        return Err("server options require --mcp".into());
+    }
+    transport.append(&mut program_args);
+    let mut program_args = transport;
     if backend == "interpreter" {
-        let (_, _, unit) = frontend(&input)?;
-        let result =
-            execute_with_stack(&unit).map_err(|error| format!("runtime error: {error}"))?;
-        print!("{}", result.output);
-        return Ok(result.exit_code as i32);
+        let (_, unit) = frontend(&input, serve)?;
+        program_args.insert(0, input);
+        let code = execute_program(&unit, &program_args)
+            .map_err(|error| format!("runtime error: {error}"))?;
+        return Ok(code as i32);
     }
     if backend != "native" {
         return Err(format!("unknown backend `{backend}`"));
     }
-    let executable = build_native(&input, None, BuildProfile::Debug)?;
+    let executable = build_native(&input, None, profile, serve)?;
+    // Windows 的 CreateProcess 不会在「当前目录」里找程序名（只在父进程
+    // PATH 里找）。`candlec run hello.candle` 时输出路径是 `hello.exe`（没有
+    // 目录分隔符），于是必然报 program not found。把相对路径补成 `./` 前缀，
+    // 或者干脆用绝对路径，两边都稳定。
+    let executable = if executable.is_relative() && executable.parent()
+        .map(|parent| parent.as_os_str().is_empty()).unwrap_or(true)
+    {
+        std::path::Path::new(".").join(&executable)
+    } else {
+        executable
+    };
     let status = std::process::Command::new(&executable)
+        .args(&program_args)
         .status()
         .map_err(|error| format!("failed to run `{}`: {error}", executable.display()))?;
     Ok(status.code().unwrap_or(1))
@@ -121,6 +202,20 @@ fn emit_command(args: Vec<String>) -> Result<i32, String> {
 }
 
 fn emit(kind: &str, path: &str) -> Result<i32, String> {
+    // Executable IR must go through the same module/prelude and semantic
+    // pipeline as build. The bootstrap dumps below intentionally use one file.
+    if matches!(kind, "cir" | "llvm") {
+        let (source, unit) = frontend(path, false)?;
+        let module = lower(&unit).map_err(|e| format!("CIR lowering failed: {}", e.message))?;
+        if kind == "cir" {
+            print!("{}", format_module(&module));
+        } else {
+            let llvm = emit_llvm(&module, source.name())
+                .map_err(|e| format!("LLVM code generation failed: {}", e.message))?;
+            print!("{llvm}");
+        }
+        return Ok(0);
+    }
     let text =
         fs::read_to_string(path).map_err(|error| format!("cannot read `{path}`: {error}"))?;
     let source = SourceFile::new(FileId(0), path, text);
@@ -207,44 +302,12 @@ fn emit(kind: &str, path: &str) -> Result<i32, String> {
             0
         });
     }
-    let unit = expand_aliases(&unit)
-        .map_err(|error| format!("type alias expansion failed: {}", error.message))?;
-    let unit = monomorphize(&unit)
-        .map_err(|error| format!("generic monomorphization failed: {}", error.message))?;
-    let unit =
-        lift_lambdas(&unit).map_err(|error| format!("Lambda lifting failed: {}", error.message))?;
-    let unit = monomorphize(&unit).map_err(|error| {
-        format!(
-            "post-Lambda generic monomorphization failed: {}",
-            error.message
-        )
-    })?;
-    let unit =
-        bind_calls(&unit).map_err(|error| format!("call binding failed: {}", error.message))?;
-    let semantic = check(&unit);
-    print_diagnostics(&source, &semantic.diagnostics);
-    if semantic
-        .diagnostics
-        .iter()
-        .any(|diagnostic| diagnostic.severity == Severity::Error)
-    {
-        return Err(format!("semantic checking failed with error diagnostics"));
-    }
-    let module = lower(&unit).map_err(|error| format!("CIR lowering failed: {}", error.message))?;
-    match kind {
-        "cir" => print!("{}", format_module(&module)),
-        "llvm" => print!(
-            "{}",
-            emit_llvm(&module, source.name())
-                .map_err(|error| format!("LLVM code generation failed: {}", error.message))?
-        ),
-        _ => return Err(format!("unknown emit kind `{kind}`")),
-    }
-    Ok(0)
+    Err(format!("unknown emit kind `{kind}`"))
 }
 
 #[derive(Debug)]
 struct BuildOptions {
+    mcp: bool,
     input: String,
     output: Option<PathBuf>,
     profile: BuildProfile,
@@ -256,6 +319,7 @@ fn parse_build_options(args: &[String]) -> Result<BuildOptions, String> {
         .ok_or("usage: candlec build <file.candle> [-o output] [--debug|--release]")?
         .clone();
     let mut output = None;
+    let mut mcp = false;
     let mut profile = BuildProfile::Debug;
     let mut index = 1;
     while index < args.len() {
@@ -267,12 +331,14 @@ fn parse_build_options(args: &[String]) -> Result<BuildOptions, String> {
                 ));
             }
             "--debug" => profile = BuildProfile::Debug,
+            "--mcp" => mcp = true,
             "--release" => profile = BuildProfile::Release,
             other => return Err(format!("unknown build option `{other}`")),
         }
         index += 1;
     }
     Ok(BuildOptions {
+        mcp,
         input,
         output,
         profile,
@@ -283,17 +349,22 @@ fn build_native(
     input: &str,
     output: Option<&Path>,
     profile: BuildProfile,
+    serve: bool,
 ) -> Result<PathBuf, String> {
-    let (source, _, unit) = frontend(input)?;
+    let (source, unit) = frontend(input, serve)?;
     let module = lower(&unit).map_err(|error| format!("CIR lowering failed: {}", error.message))?;
-    let llvm = emit_llvm(&module, source.name())
-        .map_err(|error| format!("LLVM code generation failed: {}", error.message))?;
+    let llvm = match profile {
+        BuildProfile::Release => emit_executable_llvm(&module, source.name()),
+        BuildProfile::Debug => emit_llvm(&module, source.name()),
+    }
+    .map_err(|error| format!("LLVM code generation failed: {}", error.message))?;
     let source_path = Path::new(input);
     let stem = source_path
         .file_stem()
         .and_then(|value| value.to_str())
         .ok_or("invalid source file name")?;
-    let build_dir = PathBuf::from("build").join(profile.directory()).join(stem);
+    let artifact = if serve { format!("{stem}-mcp") } else { stem.to_owned() };
+    let build_dir = PathBuf::from("build").join(profile.directory()).join(&artifact);
     fs::create_dir_all(&build_dir)
         .map_err(|error| format!("cannot create build directory: {error}"))?;
     let ll_path = build_dir.join(format!("{stem}.ll"));
@@ -301,33 +372,43 @@ fn build_native(
     let object_path = build_dir.join(format!("{stem}.{object_extension}"));
     let executable_extension = if cfg!(windows) { "exe" } else { "" };
     let default_output = if executable_extension.is_empty() {
-        source_path.with_extension("")
+        source_path.with_file_name(&artifact)
     } else {
-        source_path.with_extension(executable_extension)
+        source_path.with_file_name(format!("{artifact}.{executable_extension}"))
     };
     let output_path = output.map(Path::to_path_buf).unwrap_or(default_output);
     fs::write(&ll_path, llvm.as_bytes())
         .map_err(|error| format!("cannot write LLVM IR: {error}"))?;
 
-    let workspace_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let toolchain = NativeToolchain::discover(workspace_root)?;
+    let toolchain = native_toolchain()?;
     toolchain.compile_llvm(&ll_path, &object_path, profile)?;
     let runtime = toolchain.build_runtime(profile)?;
-    toolchain.link_executable(&object_path, &runtime, &output_path)?;
+    let gui = if needs_grandeur(&module) {
+        Some(toolchain.build_grandeur(profile)?)
+    } else {
+        None
+    };
+    toolchain.link_executable_with(
+        &object_path,
+        &runtime,
+        gui.as_deref(),
+        &output_path,
+        profile,
+    )?;
     Ok(output_path)
 }
 
-fn frontend(
-    path: &str,
-) -> Result<
-    (
-        SourceFile,
-        Vec<candle_lexer::Token>,
-        candle_ast::CompilationUnit,
-    ),
-    String,
-> {
-    let graph = load_modules(path)?;
+fn needs_grandeur(module: &candle_cir::Module) -> bool {
+    // Searching the rendered LLVM text also matched paths, string literals
+    // and ordinary function names, silently switching console programs to
+    // the Windows GUI subsystem. Inspect the actual native declarations.
+    module.functions.iter().any(|function| {
+        function.is_external && function.name.starts_with("grandeur_")
+    })
+}
+
+fn frontend(path: &str, serve: bool) -> Result<(SourceFile, candle_ast::CompilationUnit), String> {
+    let graph = load_modules(path, &workspace_root())?;
     for diagnostic in &graph.diagnostics {
         if let Some(source) = graph.source(diagnostic.primary.span.file) {
             print_diagnostics(source, std::slice::from_ref(diagnostic));
@@ -337,8 +418,9 @@ fn frontend(
         return Err("stopped after module loading errors".into());
     }
     let unit = graph.linked_unit()?;
-    let unit = expand_aliases(&unit)
+    let mut unit = expand_aliases(&unit)
         .map_err(|error| format!("type alias expansion failed: {}", error.message))?;
+    let generated = mcp::prepare(&graph, &mut unit, serve)?;
     let unit = monomorphize(&unit)
         .map_err(|error| format!("generic monomorphization failed: {}", error.message))?;
     let unit =
@@ -349,11 +431,12 @@ fn frontend(
             error.message
         )
     })?;
-    let unit =
+    let mut unit =
         bind_calls(&unit).map_err(|error| format!("call binding failed: {}", error.message))?;
-    let semantic = check(&unit);
+    let semantic = check_and_lower(&mut unit);
     for diagnostic in &semantic.diagnostics {
-        if let Some(source) = graph.source(diagnostic.primary.span.file) {
+        if let Some(source) = graph.source(diagnostic.primary.span.file)
+            .or_else(|| generated.as_ref().filter(|s| s.id() == diagnostic.primary.span.file)) {
             print_diagnostics(source, std::slice::from_ref(diagnostic));
         }
     }
@@ -369,8 +452,7 @@ fn frontend(
         .as_ref()
         .and_then(|id| graph.modules.iter().find(|module| &module.id == id))
         .ok_or("entry module missing")?;
-    let lexed = lex(entry.source.id(), entry.source.text());
-    Ok((entry.source.clone(), lexed.tokens, unit))
+    Ok((entry.source.clone(), unit))
 }
 
 fn version_command(args: Vec<String>) -> Result<i32, String> {
@@ -379,10 +461,11 @@ fn version_command(args: Vec<String>) -> Result<i32, String> {
         return Ok(0);
     }
     if args == ["--verbose"] {
-        let workspace_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let toolchain = NativeToolchain::discover(workspace_root)?;
+        let toolchain = native_toolchain()?;
         println!("candlec {}", env!("CARGO_PKG_VERSION"));
         println!("host: {}", toolchain.host);
+        println!("SDK: {}", toolchain.workspace_root.display());
+        println!("runtime: {}", if toolchain.cargo.is_none() { "prebuilt" } else { "source" });
         println!("{}", toolchain.clang_version()?);
         println!("runtime ABI: 1");
         println!("CIR: 1");
@@ -423,6 +506,33 @@ fn print_diagnostics(source: &SourceFile, diagnostics: &[candle_diagnostics::Dia
 
 fn print_help() {
     println!(
-        "Candle compiler\n\nUSAGE:\n    candlec <COMMAND>\n\nCOMMANDS:\n    build <file> [options]       Build a native executable\n    run <file> [options]         Run with native or interpreter backend\n    check <file>                 Resolve names and check types\n    emit <kind> <file>           Emit tokens, stable AST dump, AST, CIR, or LLVM IR\n    version [--verbose]          Print compiler/toolchain version\n    help                         Print this help\n\nBUILD OPTIONS:\n    -o, --output <path>          Output executable path\n    --debug                      Debug build (default)\n    --release                    Optimized release build"
+        "Candle compiler {}\n\nUSAGE:\n    candlec <COMMAND>\n\nCOMMANDS:\n    build <file> [options]       Build a native executable\n    run <file> [options]         Run with native or interpreter backend\n    check <file> [--mcp]         Resolve names and check types\n    emit <kind> <file>           Emit tokens, stable AST dump, AST, CIR, or LLVM IR\n    version [--verbose]          Print compiler/toolchain version\n    help                         Print this help\n\nRUN OPTIONS:\n    --backend native|interpreter Select execution backend (default native)\n    -- [arguments...]            Pass remaining arguments to the program\n\nBUILD OPTIONS:\n    -o, --output <path>          Output executable path\n    --debug                      Debug native build or run (default)\n    --release                    Optimized native build or run\n\nMCP TOOLS (2026-07-28):\n    --mcp                        Generate a server entry point for run/build/check\n    --transport stdio|http       Runtime transport (default stdio)\n    --host IP --port N           HTTP POST /mcp (default 127.0.0.1:8080)\n    --timeout MS                 Default tool timeout (30000 ms)", env!("CARGO_PKG_VERSION")
     );
+}
+
+#[cfg(test)]
+mod native_link_tests {
+    use super::*;
+    use candle_cir::{CirType, Function, Module};
+
+    #[test]
+    fn grandeur_requires_a_native_symbol_with_the_toolkit_prefix() {
+        let mut module = Module {
+            types: vec![], statics: vec![], static_initializers: vec![],
+            functions: vec![Function {
+                name: "grandeur_example".into(),
+                is_external: false,
+                return_type: CirType::Void,
+                async_resume: false, generator_resume: false, generator_close: false,
+                generator_dispatch: vec![], generator_reference_mask: 0,
+                parameters: vec![], locals: vec![], value_types: vec![], blocks: vec![],
+            }],
+        };
+        assert!(!needs_grandeur(&module));
+        module.functions[0].is_external = true;
+        module.functions[0].name = "not_grandeur_background".into();
+        assert!(!needs_grandeur(&module));
+        module.functions[0].name = "grandeur_background".into();
+        assert!(needs_grandeur(&module));
+    }
 }

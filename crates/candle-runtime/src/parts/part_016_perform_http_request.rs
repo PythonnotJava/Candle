@@ -43,6 +43,235 @@ fn perform_http_request(
     parse_http_response(&output.stdout)
 }
 
+/// Same as `perform_http_request` but with caller supplied headers
+/// (`\n`-separated `Name: Value` lines from the Candle side).
+///
+/// This is what makes `Authorization: Bearer ...` possible: the old signature
+/// only carried a Content-Type.
+fn perform_http_request_with_headers(
+    method: &str,
+    url: &str,
+    body: Option<Vec<u8>>,
+    headers: &str,
+) -> Result<(i64, Vec<(Vec<u8>, Vec<u8>)>, Vec<u8>), String> {
+    if !url.starts_with("http://") && !url.starts_with("https://") {
+        return Err("HTTP URL must use http:// or https://".into());
+    }
+    let mut command = std::process::Command::new("curl");
+    command.args([
+        "--silent",
+        "--show-error",
+        "--include",
+        "--max-redirs",
+        "0",
+        "--request",
+        method,
+    ]);
+    for line in headers.lines().map(str::trim).filter(|line| !line.is_empty()) {
+        command.arg("--header").arg(line);
+    }
+    if let Some(body) = body {
+        if !body.is_empty() {
+            command
+                .arg("--data-binary")
+                .arg(String::from_utf8_lossy(&body).as_ref());
+        }
+    }
+    let output = command
+        .arg(url)
+        .output()
+        .map_err(|error| format!("failed to start HTTP transport: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "HTTP transport failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    parse_http_response(&output.stdout)
+}
+
+fn http_response_object(
+    status_code: i64,
+    headers: Vec<(Vec<u8>, Vec<u8>)>,
+    body: Vec<u8>,
+) -> *mut CandleObject {
+    heap().lock().expect("heap poisoned").allocate(
+        ObjectPayload::HttpResponse {
+            status_code,
+            headers: headers.into_boxed_slice(),
+            body,
+        },
+        TYPE_HTTP_RESPONSE,
+    )
+}
+
+/// GET with headers. Returns an `HttpResponse` object (`status`/`headers`/`body`).
+#[unsafe(no_mangle)]
+pub extern "C" fn candle_rt_std_http_get(
+    url: *mut CandleObject,
+    headers: *mut CandleObject,
+) -> *mut CandleObject {
+    let url = managed_string_bytes(url)
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .unwrap_or_default();
+    let headers = managed_string_bytes(headers)
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .unwrap_or_default();
+    match perform_http_request_with_headers("GET", &url, None, &headers) {
+        Ok((status, head, body)) => http_response_object(status, head, body),
+        Err(error) => http_failure(error),
+    }
+}
+
+/// Downloads a URL to a file (bytes bypass any String). Returns size or -1.
+#[unsafe(no_mangle)]
+pub extern "C" fn candle_rt_std_http_download(
+    url: *mut CandleObject,
+    path: *mut CandleObject,
+    headers: *mut CandleObject,
+    timeout_ms: i64,
+) -> i64 {
+    let url = managed_string_bytes(url)
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .unwrap_or_default();
+    let path = managed_string_bytes(path)
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .unwrap_or_default();
+    let headers = managed_string_bytes(headers)
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .unwrap_or_default();
+    match candle_stdlib::httpx::download(&url, &path, &headers, timeout_ms) {
+        Ok(size) => size,
+        Err(_) => -1,
+    }
+}
+
+/// GET with headers + an explicit timeout in milliseconds (`<= 0` = 60 s).
+#[unsafe(no_mangle)]
+pub extern "C" fn candle_rt_std_http_get_timeout(
+    url: *mut CandleObject,
+    headers: *mut CandleObject,
+    timeout_ms: i64,
+) -> *mut CandleObject {
+    let url = managed_string_bytes(url)
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .unwrap_or_default();
+    let headers = managed_string_bytes(headers)
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .unwrap_or_default();
+    match candle_stdlib::httpx::get_timeout(&url, &headers, timeout_ms) {
+        Ok(response) => {
+            let head = response
+                .headers
+                .iter()
+                .map(|(key, value)| (key.clone().into_bytes(), value.clone().into_bytes()))
+                .collect();
+            http_response_object(
+                response.status,
+                head,
+                response.body.into_bytes(),
+            )
+        }
+        Err(error) => http_failure(error),
+    }
+}
+
+/// POST with headers + an explicit timeout in milliseconds (`<= 0` = 60 s).
+#[unsafe(no_mangle)]
+pub extern "C" fn candle_rt_std_http_post_timeout(
+    url: *mut CandleObject,
+    body: *mut CandleObject,
+    headers: *mut CandleObject,
+    timeout_ms: i64,
+) -> *mut CandleObject {
+    let url = managed_string_bytes(url)
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .unwrap_or_default();
+    let body = managed_string_bytes(body)
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        .unwrap_or_default();
+    let headers = managed_string_bytes(headers)
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .unwrap_or_default();
+    match candle_stdlib::httpx::post_timeout(&url, &body, &headers, timeout_ms) {
+        Ok(response) => {
+            let head = response
+                .headers
+                .iter()
+                .map(|(key, value)| (key.clone().into_bytes(), value.clone().into_bytes()))
+                .collect();
+            http_response_object(response.status, head, response.body.into_bytes())
+        }
+        Err(error) => http_failure(error),
+    }
+}
+
+/// POST with headers. `content_type` < 0 means "do not add one" (the caller
+/// put it in `headers`); otherwise it is added automatically.
+#[unsafe(no_mangle)]
+pub extern "C" fn candle_rt_std_http_post(
+    url: *mut CandleObject,
+    body: *mut CandleObject,
+    headers: *mut CandleObject,
+) -> *mut CandleObject {
+    let url = managed_string_bytes(url)
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .unwrap_or_default();
+    let body = managed_string_bytes(body).unwrap_or_default();
+    let headers = managed_string_bytes(headers)
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .unwrap_or_default();
+    match perform_http_request_with_headers("POST", &url, Some(body), &headers) {
+        Ok((status, head, body)) => http_response_object(status, head, body),
+        Err(error) => http_failure(error),
+    }
+}
+
+/// Response status code; 0 when `response` is not an Http response.
+#[unsafe(no_mangle)]
+pub extern "C" fn candle_rt_std_http_response_status(response: *mut CandleObject) -> i64 {
+    match &unsafe { &*response }.payload {
+        ObjectPayload::HttpResponse { status_code, .. } => *status_code,
+        _ => 0,
+    }
+}
+
+/// Response body as a String.
+#[unsafe(no_mangle)]
+pub extern "C" fn candle_rt_std_http_response_body(response: *mut CandleObject) -> *mut CandleObject {
+    let body = match &unsafe { &*response }.payload {
+        ObjectPayload::HttpResponse { body, .. } => body.clone(),
+        _ => Vec::new(),
+    };
+    heap().lock().expect("heap poisoned").allocate(
+        ObjectPayload::String(body.into()),
+        TYPE_STRING,
+    )
+}
+
+/// Response header by name (case-insensitive); empty when absent.
+#[unsafe(no_mangle)]
+pub extern "C" fn candle_rt_std_http_response_header(
+    response: *mut CandleObject,
+    name: *mut CandleObject,
+) -> *mut CandleObject {
+    let name = managed_string_bytes(name)
+        .map(|bytes| String::from_utf8_lossy(&bytes).to_lowercase())
+        .unwrap_or_default();
+    let value = match &unsafe { &*response }.payload {
+        ObjectPayload::HttpResponse { headers, .. } => headers
+            .iter()
+            .find(|(key, _)| String::from_utf8_lossy(key) == name)
+            .map(|(_, value)| value.clone())
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    };
+    heap().lock().expect("heap poisoned").allocate(
+        ObjectPayload::String(value.into()),
+        TYPE_STRING,
+    )
+}
+
 fn parse_http_response(response: &[u8]) -> Result<(i64, Vec<(Vec<u8>, Vec<u8>)>, Vec<u8>), String> {
     let split = response
         .windows(4)
@@ -88,7 +317,7 @@ pub extern "C" fn candle_rt_http_get(url: *mut CandleObject) -> *mut CandleObjec
         Ok((_, _, body)) => heap()
             .lock()
             .expect("heap poisoned")
-            .allocate(ObjectPayload::String(body), TYPE_STRING),
+            .allocate(ObjectPayload::String(body.into()), TYPE_STRING),
         Err(error) => http_failure(error),
     }
 }
@@ -99,7 +328,7 @@ pub extern "C" fn candle_rt_http_get_response(url: *mut CandleObject) -> *mut Ca
         Ok((status_code, headers, body)) => heap().lock().expect("heap poisoned").allocate(
             ObjectPayload::HttpResponse {
                 status_code,
-                headers,
+                headers: headers.into_boxed_slice(),
                 body,
             },
             TYPE_HTTP_RESPONSE,
@@ -121,7 +350,7 @@ pub extern "C" fn candle_rt_http_post_response(
         Ok((status_code, headers, body)) => heap().lock().expect("heap poisoned").allocate(
             ObjectPayload::HttpResponse {
                 status_code,
-                headers,
+                headers: headers.into_boxed_slice(),
                 body,
             },
             TYPE_HTTP_RESPONSE,
@@ -164,7 +393,7 @@ pub extern "C" fn candle_rt_http_response_body(response: *mut CandleObject) -> *
     heap()
         .lock()
         .expect("heap poisoned")
-        .allocate(ObjectPayload::String(body), TYPE_STRING)
+        .allocate(ObjectPayload::String(body.into()), TYPE_STRING)
 }
 
 #[unsafe(no_mangle)]
@@ -187,7 +416,7 @@ pub extern "C" fn candle_rt_http_response_header(
         heap()
             .lock()
             .expect("heap poisoned")
-            .allocate(ObjectPayload::String(value), TYPE_STRING)
+            .allocate(ObjectPayload::String(value.into()), TYPE_STRING)
     })
 }
 
@@ -275,7 +504,7 @@ pub extern "C" fn candle_rt_file_open(
         Ok(file) => heap().lock().expect("heap").allocate(
             ObjectPayload::FileHandle {
                 file: Some(file),
-                path: p,
+                path: p.into_boxed_str(),
                 mode,
                 content_type,
                 encoding,
@@ -427,7 +656,7 @@ pub extern "C" fn candle_rt_file_read(handle: *mut CandleObject) -> *mut CandleO
         Ok(text) => heap()
             .lock()
             .expect("heap")
-            .allocate(ObjectPayload::String(text.into_bytes()), TYPE_STRING),
+            .allocate(ObjectPayload::String(text.into_bytes().into()), TYPE_STRING),
         Err(_) => {
             set_typed_exception(33, "invalid encoded text");
             ptr::null_mut()
@@ -499,7 +728,7 @@ pub extern "C" fn candle_rt_file_read_line(handle: *mut CandleObject) -> *mut Ca
     heap()
         .lock()
         .expect("heap")
-        .allocate(ObjectPayload::String(line.as_bytes().to_vec()), TYPE_STRING)
+        .allocate(ObjectPayload::String(line.as_bytes().into()), TYPE_STRING)
 }
 
 #[unsafe(no_mangle)]
@@ -544,23 +773,8 @@ pub extern "C" fn candle_rt_file_read_lines(
             return ptr::null_mut();
         }
     };
-    let mut line_objects = Vec::new();
-    {
-        let mut heap = heap().lock().expect("heap");
-        for line in text.lines() {
-            let line = line.strip_suffix('\r').unwrap_or(line);
-            let object =
-                heap.allocate(ObjectPayload::String(line.as_bytes().to_vec()), TYPE_STRING);
-            line_objects.push(object as u64);
-        }
-        heap.allocate(
-            ObjectPayload::List {
-                elements: line_objects,
-                elements_are_references: true,
-            },
-            list_type_id,
-        )
-    }
+    let lines = text.lines().map(|s| s.strip_suffix('\r').unwrap_or(s).to_owned()).collect();
+    std_list(lines, list_type_id)
 }
 
 #[unsafe(no_mangle)]
@@ -891,7 +1105,7 @@ pub extern "C" fn candle_rt_file_read_text(path: *mut CandleObject) -> *mut Cand
             Ok(text) => heap()
                 .lock()
                 .expect("heap")
-                .allocate(ObjectPayload::String(text.into_bytes()), TYPE_STRING),
+                .allocate(ObjectPayload::String(text.into_bytes().into()), TYPE_STRING),
             Err(_) => {
                 set_typed_exception(33, "invalid UTF-8");
                 ptr::null_mut()
@@ -927,20 +1141,8 @@ pub extern "C" fn candle_rt_file_read_text_lines(
         set_typed_exception(33, "invalid UTF-8");
         return ptr::null_mut();
     };
-    let mut line_objects = Vec::new();
-    let mut heap = heap().lock().expect("heap");
-    for line in text.lines() {
-        let line = line.strip_suffix('\r').unwrap_or(line);
-        let object = heap.allocate(ObjectPayload::String(line.as_bytes().to_vec()), TYPE_STRING);
-        line_objects.push(object as u64);
-    }
-    heap.allocate(
-        ObjectPayload::List {
-            elements: line_objects,
-            elements_are_references: true,
-        },
-        list_type_id,
-    )
+    let lines = text.lines().map(|s| s.strip_suffix('\r').unwrap_or(s).to_owned()).collect();
+    std_list(lines, list_type_id)
 }
 
 #[unsafe(no_mangle)]
@@ -1021,7 +1223,7 @@ pub unsafe extern "C" fn candle_rt_print_string(value: *mut CandleObject) {
         return;
     }
     let heap = heap().lock().expect("Candle heap lock poisoned");
-    if !heap.objects.contains(&(value as usize)) {
+    if !heap.object_set.contains(&(value as usize)) {
         eprintln!("Candle runtime error: invalid managed String pointer");
         return;
     }
@@ -1034,9 +1236,9 @@ pub unsafe extern "C" fn candle_rt_print_string(value: *mut CandleObject) {
         | ObjectPayload::List { .. }
         | ObjectPayload::ListIterator { .. }
         | ObjectPayload::StringIterator { .. }
-        | ObjectPayload::Generator { .. }
-        | ObjectPayload::Stream { .. }
-        | ObjectPayload::Future { .. }
+        | ObjectPayload::Generator(_)
+        | ObjectPayload::Stream(_)
+        | ObjectPayload::Future(_)
         | ObjectPayload::Set { .. }
         | ObjectPayload::Map { .. }
         | ObjectPayload::Closure { .. }
@@ -1044,7 +1246,7 @@ pub unsafe extern "C" fn candle_rt_print_string(value: *mut CandleObject) {
         | ObjectPayload::HttpResponse { .. }
         | ObjectPayload::FileHandle { .. }
         | ObjectPayload::AtomicInt { .. }
-        | ObjectPayload::Array { .. } => {
+        | ObjectPayload::Array(_) => {
             eprintln!("Candle runtime error: object is not a String")
         }
     }
@@ -1063,11 +1265,12 @@ pub extern "C" fn candle_rt_gc_shutdown() {
         scheduler.timers.clear();
         scheduler.next_timer_sequence = 0;
     }
-    unsafe { *pending_exception() = std::ptr::null_mut() };
+    candle_rt_exception_take();
     ACTIVE_PARALLEL_REGIONS.store(0, Ordering::SeqCst);
     GC_SAFEPOINT_REQUESTED.store(false, Ordering::SeqCst);
     let mut heap = heap().lock().expect("Candle heap lock poisoned");
     heap.roots.clear();
+    heap.parallel_errors.clear();
     heap.stress = false;
     // SAFETY: all runtime-owned roots and stack roots have been cleared.
     unsafe { heap.collect() };
@@ -1082,7 +1285,7 @@ pub extern "C" fn candle_rt_object_type(value: *mut CandleObject) -> u32 {
         return 0;
     }
     let heap = heap().lock().expect("Candle heap lock poisoned");
-    if !heap.objects.contains(&(value as usize)) {
+    if !heap.object_set.contains(&(value as usize)) {
         return 0;
     }
     // SAFETY: membership is checked while the heap is locked.
@@ -1132,3 +1335,40 @@ fn parse_parallel_max_workers(config: &str) -> Result<Option<i64>, String> {
         .map_err(|_| "`parallel.max_workers` is outside the supported integer range".into())
 }
 
+
+
+/// `Exception.toString()`: 把异常对象变成 String。
+///
+/// 内置异常实例的 `fields[0]` 是 message（字符串）；字符串异常直接返回；
+/// 其他（没有字段的对象）给占位文本。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn candle_rt_exception_to_string(value: *mut CandleObject) -> *mut CandleObject {
+    let text = if value.is_null() {
+        "null".to_string()
+    } else {
+        match &unsafe { &*value }.payload {
+            ObjectPayload::String(bytes) => String::from_utf8_lossy(bytes).into_owned(),
+            ObjectPayload::Instance {
+                fields,
+                reference_mask,
+            } if !fields.is_empty() && (reference_mask & 1) != 0 => {
+                let message = fields[0] as usize as *mut CandleObject;
+                if message.is_null() {
+                    "<exception>".to_string()
+                } else {
+                    match &unsafe { &*message }.payload {
+                        ObjectPayload::String(bytes) => {
+                            String::from_utf8_lossy(bytes).into_owned()
+                        }
+                        _ => "<exception>".to_string(),
+                    }
+                }
+            }
+            _ => "<exception>".to_string(),
+        }
+    };
+    heap()
+        .lock()
+        .expect("Candle heap lock poisoned")
+        .allocate(ObjectPayload::String(text.into_bytes().into()), TYPE_STRING)
+}

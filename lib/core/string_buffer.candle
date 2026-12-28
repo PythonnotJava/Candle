@@ -1,0 +1,35 @@
+/// 分段累积文本。write 只追加片段，toString 一次拼接所有片段。
+class StringBuffer {
+    private List<String> parts = [];
+    private int size = 0;
+
+    int count() => this.size;
+
+    void write(String text) {
+        if (!text.isEmpty) {
+            this.parts.add(text);
+            this.size = this.size + text.length;
+        }
+    }
+
+    void writeln(String text) {
+        this.write(text);
+        this.write("\n");
+    }
+
+    void writeChar(char c) {
+        this.write("" + c);
+    }
+
+    void clear() {
+        this.parts = [];
+        this.size = 0;
+    }
+
+    String toString() => stringJoin(this.parts, "");
+}
+
+reflect StringBuffer {
+    int length => this.count();
+    bool isEmpty => this.count() == 0;
+}

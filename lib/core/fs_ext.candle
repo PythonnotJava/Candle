@@ -1,0 +1,122 @@
+/// 标准库：文件与路径。
+///
+/// 覆盖 Agent 需要的基本动作：读写、存在性、递归列举、glob、按内容搜索、
+/// 路径拼接与规范化。底层是 `candle-stdlib::fsx`（Rust），这里只是门面。
+
+class Fs {
+    /// 整个文件读成字符串；读不到返回空串。
+    static String readText(String path) {
+        return fileReadText(path);
+    }
+
+    /// 把内容写入文件（必要时建父目录）。返回是否成功。
+    static bool writeText(String path, String text) {
+        return fileWriteText(path, text) != 0;
+    }
+
+    /// 写原始字节（`data` 是 base64Decode 出来的那种一字符一字节的串）。
+    ///
+    /// 图片下载、二进制协议都用它 —— `writeText` 走 UTF-8，字节会被改写。
+    static bool writeBytes(String path, String data) {
+        return fileWriteBytes(path, data) != 0;
+    }
+
+    /// 读原始字节（返回「一字符一字节」的串，可以喂给 encode/hex 等）。
+    static String readBytes(String path) {
+        return fileReadBytes(path);
+    }
+
+    /// 追加写。
+    static bool appendText(String path, String text) {
+        return fileAppendText(path, text) != 0;
+    }
+
+    static bool exists(String path) {
+        return pathExists(path) != 0;
+    }
+
+    static bool isDir(String path) {
+        return pathIsDir(path) != 0;
+    }
+
+    /// 文件大小（字节）；不存在返回 -1。
+    static int size(String path) {
+        int size = pathSize(path);
+        return size;
+    }
+
+    /// 最后修改时间（Unix 毫秒）。
+    static int modified(String path) {
+        return pathModified(path);
+    }
+
+    static bool rename(String from, String to) {
+        return pathRename(from, to) != 0;
+    }
+
+    static bool copy(String from, String to) {
+        return pathCopy(from, to) != 0;
+    }
+
+    static bool delete(String path) {
+        return pathDelete(path) != 0;
+    }
+
+    /// 递归列举 `root` 下的文件（相对路径，`/` 分隔）。`maxDepth` < 0 不限。
+    static List<String> walk(String root, bool includeHidden, int maxDepth) {
+        return pathWalk(root, includeHidden ? 1 : 0, maxDepth);
+    }
+
+    /// glob：`Fs.glob("src", "**/*.candle")`
+    static List<String> glob(String root, String pattern) {
+        return pathGlob(root, pattern);
+    }
+
+    /// 在目录树里按内容搜索，返回 `path:line: text` 列表。
+    static List<String> grep(String root, String needle) {
+        return fsGrep(root, needle);
+    }
+
+    /// 路径拼接（`/` 分隔）。
+    static String join(String parent, String child) {
+        return pathJoin(parent, child);
+    }
+
+    static String normalize(String path) {
+        return pathNormalize(path);
+    }
+
+    static String parent(String path) {
+        return pathParent(path);
+    }
+
+    static String basename(String path) {
+        return pathBasename(path);
+    }
+
+    static String extname(String path) {
+        return pathExtname(path);
+    }
+
+    /// 用户数据目录（Windows 的 `%APPDATA%`、Unix 的 `~/.config`）。
+    static String configDir(String app) {
+        String base = getenv("APPDATA");
+        if (base == "") {
+            base = getenv("HOME");
+            return Fs.join(Fs.join(base, ".config"), app);
+        }
+        return Fs.join(base, app);
+    }
+
+    /// 临时目录。
+    static String tempDir() {
+        String base = getenv("TEMP");
+        if (base == "") {
+            base = getenv("TMPDIR");
+        }
+        if (base == "") {
+            base = "/tmp";
+        }
+        return base;
+    }
+}

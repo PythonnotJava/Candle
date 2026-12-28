@@ -1,26 +1,11 @@
 fn is_reference_type(ty: CirType) -> bool {
-    matches!(ty, CirType::String | CirType::Object(_) | CirType::Ptr)
+    matches!(ty, CirType::String | CirType::Object(_) | CirType::Ptr | CirType::Nullable(_))
 }
 
-fn operator_method_name(operator: BinaryOperator) -> Option<&'static str> {
-    use BinaryOperator::*;
-    Some(match operator {
-        Add => "__add__",
-        Subtract => "__sub__",
-        Multiply => "__mul__",
-        Divide => "__div__",
-        Remainder => "__mod__",
-        Power => "__pow__",
-        FloorDivide => "__floordiv__",
-        Equal => "__eq__",
-        NotEqual => "__ne__",
-        Less => "__lt__",
-        LessEqual => "__le__",
-        Greater => "__gt__",
-        GreaterEqual => "__ge__",
-        LogicalAnd | LogicalOr | BitwiseAnd | BitwiseOr | BitwiseXor | ShiftLeft | ShiftRight
-        | UnsignedShiftRight => return None,
-    })
+// A callable has its own conversion rules, but its representation is a
+// managed closure. Trace it in fields, captures, containers and generators.
+fn is_gc_reference(ty: CirType) -> bool {
+    is_reference_type(ty) || ty == CirType::Function
 }
 
 fn cir_type_mangle(ty: CirType, classes: &HashMap<String, ClassLayout>) -> String {
@@ -30,7 +15,7 @@ fn cir_type_mangle(ty: CirType, classes: &HashMap<String, ClassLayout>) -> Strin
         CirType::Bool => "bool".into(),
         CirType::Char => "char".into(),
         CirType::String => "String".into(),
-        CirType::Object(3) | CirType::Ptr => "Object".into(),
+        CirType::Object(3) | CirType::Ptr | CirType::Nullable(_) => "Object".into(),
         CirType::Object(id) => classes
             .values()
             .find(|class| class.id == id)
@@ -89,9 +74,7 @@ pub(super) fn generator_reference_mask(locals: &[Local]) -> u64 {
     // one alive across a yield, so its frame slot must be traced by the GC.
     locals
         .iter()
-        .filter(|local| {
-            local.id < 64 && (is_reference_type(local.ty) || local.ty == CirType::Function)
-        })
+        .filter(|local| local.id < 64 && is_gc_reference(local.ty))
         .fold(0u64, |mask, local| mask | (1u64 << local.id))
 }
 
@@ -117,7 +100,7 @@ fn lower_type_with_classes(
 }
 
 fn lower_type(ty: &TypeRef) -> Result<CirType, LowerError> {
-    Ok(match ty.name.text.as_str() {
+    let scalar = match ty.name.text.as_str() {
         "int" => CirType::Int,
         "double" => CirType::Double,
         "bool" => CirType::Bool,
@@ -127,24 +110,6 @@ fn lower_type(ty: &TypeRef) -> Result<CirType, LowerError> {
         "Function" => CirType::Function,
         "__Cell" => CirType::Ptr,
         other => return Err(error(format!("unsupported CIR type `{other}`"))),
-    })
+    };
+    Ok(if ty.nullable { scalar.nullable() } else { scalar })
 }
-
-fn assignment_binary(operator: AssignmentOperator) -> BinaryOperator {
-    match operator {
-        AssignmentOperator::Add => BinaryOperator::Add,
-        AssignmentOperator::Subtract => BinaryOperator::Subtract,
-        AssignmentOperator::Multiply => BinaryOperator::Multiply,
-        AssignmentOperator::Divide => BinaryOperator::Divide,
-        AssignmentOperator::Remainder => BinaryOperator::Remainder,
-        AssignmentOperator::BitwiseAnd => BinaryOperator::BitwiseAnd,
-        AssignmentOperator::BitwiseOr => BinaryOperator::BitwiseOr,
-        AssignmentOperator::BitwiseXor => BinaryOperator::BitwiseXor,
-        AssignmentOperator::ShiftLeft => BinaryOperator::ShiftLeft,
-        AssignmentOperator::ShiftRight => BinaryOperator::ShiftRight,
-        AssignmentOperator::UnsignedShiftRight => BinaryOperator::UnsignedShiftRight,
-        AssignmentOperator::NullCoalesce => unreachable!(),
-        AssignmentOperator::Assign => unreachable!(),
-    }
-}
-

@@ -51,54 +51,6 @@ fn collect_nested_signals(statement: &Statement, top_level: bool, output: &mut V
     }
 }
 
-fn operator_method_name(operator: BinaryOperator) -> Option<&'static str> {
-    use BinaryOperator::*;
-    Some(match operator {
-        Add => "__add__",
-        Subtract => "__sub__",
-        Multiply => "__mul__",
-        Divide => "__div__",
-        Remainder => "__mod__",
-        Power => "__pow__",
-        FloorDivide => "__floordiv__",
-        Equal => "__eq__",
-        NotEqual => "__ne__",
-        Less => "__lt__",
-        LessEqual => "__le__",
-        Greater => "__gt__",
-        GreaterEqual => "__ge__",
-        LogicalAnd | LogicalOr | BitwiseAnd | BitwiseOr | BitwiseXor | ShiftLeft | ShiftRight
-        | UnsignedShiftRight => return None,
-    })
-}
-fn operator_kind(name: &str) -> Option<()> {
-    matches!(
-        name,
-        "__add__"
-            | "__sub__"
-            | "__mul__"
-            | "__div__"
-            | "__mod__"
-            | "__pow__"
-            | "__floordiv__"
-            | "__eq__"
-            | "__ne__"
-            | "__lt__"
-            | "__le__"
-            | "__gt__"
-            | "__ge__"
-            | "__get__"
-            | "__set__"
-    )
-    .then_some(())
-}
-fn is_comparison_operator_name(name: &str) -> bool {
-    matches!(
-        name,
-        "__eq__" | "__ne__" | "__lt__" | "__le__" | "__gt__" | "__ge__"
-    )
-}
-
 fn deprecation_info(annotations: &[Annotation]) -> Option<DeprecationInfo> {
     annotations
         .iter()
@@ -192,7 +144,7 @@ fn eval_const_binary(
             .checked_pow(b as u32)
             .map(ConstValue::Int)
             .ok_or("integer constant overflow"),
-        (ConstValue::Int(a), Power, ConstValue::Int(_)) => Err("integer constant overflow"),
+        (ConstValue::Int(_), Power, ConstValue::Int(_)) => Err("integer constant overflow"),
         (ConstValue::Int(a), FloorDivide, ConstValue::Int(b)) => {
             let quotient = a.checked_div(b).ok_or("integer constant overflow")?;
             let rounded = if (a % b != 0) && ((a < 0) != (b < 0)) {
@@ -276,8 +228,9 @@ fn statement_definitely_returns(statement: &Statement) -> bool {
                     .is_some_and(statement_definitely_returns)
         }
         Statement::Try(statement) => {
+            // Without a catch, an exception propagates after the finalizer.
+            // It cannot introduce a path that falls through the function.
             let protected = block_definitely_returns(&statement.body)
-                && !statement.catches.is_empty()
                 && statement
                     .catches
                     .iter()
@@ -305,6 +258,25 @@ mod tests {
         assert!(lexed.diagnostics.is_empty());
         assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
         check(parsed.unit.as_ref().unwrap()).diagnostics
+    }
+
+    #[test]
+    fn parallel_primitives_reject_non_functions_and_mismatched_callback_types() {
+        let errors = diagnostics(
+            r#"
+void invalid(void Function(int) task, int Function(int) map, double Function(int) scale,
+             int Function(int, int) combine, double Function(double, double) merge) {
+    stdParallelForRange(0, 1, 1, null);
+    stdParallelForRange(0, 1, 1, 42);
+    stdParallelForChunks(0, 1, 1, task);
+    stdParallelReduceInt(0, 1, 1, scale, merge, 0);
+    stdParallelReduceDouble(0, 1, 1, map, combine, 0.0);
+}
+int main() { return 0; }
+"#,
+        );
+        assert_eq!(errors.len(), 7, "{errors:?}");
+        assert!(errors.iter().all(|error| error.code == Some("S0043")));
     }
 
     #[test]
@@ -542,7 +514,7 @@ int main() { Value result = Value(20) + Value(22); print(result == Value(42)); r
 "#;
         assert!(diagnostics(valid).is_empty());
         let invalid = r#"
-class Bad { @operator static int __add__(int a) => a; @operator int unknown(int a) => a; @operator int __eq__(Bad other) => 1; }
+class Bad { @operator static int __add__(int a) => a; @operator int unknown(int a) => a; @operator void __eq__(Bad other) {} }
 int main() { return 0; }
 "#;
         let values = diagnostics(invalid);
@@ -562,6 +534,135 @@ int main() { return 0; }
                 .any(|diagnostic| diagnostic.code == Some("S0092"))
         );
     }
+    #[test]
+    fn missing_operator_on_cyclic_class_reports_the_cycle() {
+        let source = "class A inherit B {} class B inherit A {} int main() { A a = A(); print(a + 1); return 0; }";
+        assert!(diagnostics(source).iter().any(|d| d.code == Some("S0078")));
+    }
+
+    #[test]
+    fn rejects_invalid_magic_signatures_and_stores() {
+        for (source, code) in [
+            ("class Bad { @operator int __neg__(int a) => a; }", "S0091"),
+            (
+                "class Bad { @operator int __len__() => 0; @operator int __bool__() => 1; }",
+                "S0092",
+            ),
+            (
+                "class Bad { @operator String __format__(int a) => \"x\"; }",
+                "S0091",
+            ),
+            (
+                "class Bad { @operator int __set__(int i, int v) => v; }",
+                "S0093",
+            ),
+            (
+                "class Bad { @operator int __get__(int i) => i; @operator void __set__(int i, String v) {} } void f(Bad b) { b[0] += 1; }",
+                "S0063",
+            ),
+            (
+                "class Bad { @operator int __iadd__(int i) => i; } void f(Bad b) { b += 1; }",
+                "S0043",
+            ),
+        ] {
+            let errors = diagnostics(&format!("{source} int main() {{ return 0; }}"));
+            assert!(
+                errors.iter().any(|d| d.code == Some(code)),
+                "{source}: {errors:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn symbolic_comparisons_require_explicit_boolean_conditions() {
+        let class = "class Rule { @operator Rule __ge__(int n) => this; }";
+        let valid =
+            format!("{class} int main() {{ Rule r = Rule() >= 1; Rule s = 1 <= r; return 0; }}");
+        assert!(diagnostics(&valid).is_empty());
+        let invalid =
+            format!("{class} int main() {{ if (Rule() >= 1) {{ return 1; }} return 0; }}");
+        assert!(
+            diagnostics(&invalid)
+                .iter()
+                .any(|d| d.code == Some("S0040"))
+        );
+    }
+
+    #[test]
+    fn nullable_symbolic_equality_needs_unwrapping_but_keeps_null_checks() {
+        let class = "class Rule { @operator Rule __eq__(Rule other) => this; }";
+        let valid =
+            format!("{class} bool f(Rule? a) {{ return null == a; }} int main() {{ return 0; }}");
+        assert!(diagnostics(&valid).is_empty());
+        let invalid = format!(
+            "{class} bool f(Rule? a, Rule? b) {{ return a == b; }} int main() {{ return 0; }}"
+        );
+        assert!(
+            diagnostics(&invalid)
+                .iter()
+                .any(|d| d.code == Some("S0092"))
+        );
+    }
+
+    #[test]
+    fn format_specifier_is_text_and_does_not_bind_to_a_global_function() {
+        let source = r#"
+class Number {
+    @operator String __format__(String spec) => spec;
+}
+int format() => 1;
+int main() {
+    Number x = Number();
+    String message = f"{true ? x : Number():#.2f}";
+    return format();
+}
+"#;
+        let mut unit = parse(source, &lex(FileId(0), source).tokens).unit.unwrap();
+        let result = check_and_lower(&mut unit);
+        assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+        assert!(check(&unit).diagnostics.is_empty());
+    }
+
+    #[test]
+    fn operator_protocols_lower_once_and_keep_explicit_user_functions() {
+        let source = r#"
+class F {
+    @operator int __call__(int x) => x;
+    @operator int __len__() => 2;
+}
+int len(F f) => 9;
+int main() { F f = F(); return f(len(f) + f.length); }
+"#;
+        let mut unit = parse(source, &lex(FileId(0), source).tokens).unit.unwrap();
+        let result = check_and_lower(&mut unit);
+        assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+        let once = unit.clone();
+        assert!(check_and_lower(&mut unit).diagnostics.is_empty());
+        assert_eq!(unit, once);
+        let Declaration::Function(main) = unit.declarations.last().unwrap() else {
+            panic!()
+        };
+        let Statement::Return(ret) = main.body.statements.last().unwrap() else {
+            panic!()
+        };
+        let Some(Expression::Call {
+            callee, arguments, ..
+        }) = &ret.value
+        else {
+            panic!()
+        };
+        assert!(
+            matches!(&**callee, Expression::Member { member, .. } if member.text == "__call__")
+        );
+        let Expression::Binary { left, right, .. } = &arguments[0] else {
+            panic!()
+        };
+        assert!(matches!(&**left, Expression::Call { callee, .. }
+            if matches!(&**callee, Expression::Name(name) if name.text == "len")));
+        assert!(matches!(&**right, Expression::Call { callee, .. }
+            if matches!(&**callee, Expression::Member { member, .. } if member.text == "__len__")));
+    }
+
     #[test]
     fn validates_parallel_signal_dependencies() {
         let valid = r#"

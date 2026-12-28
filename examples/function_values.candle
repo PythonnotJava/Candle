@@ -1,0 +1,39 @@
+/// 函数值 / 闭包 / 可空回调 / 字符串插值 / char-String 互操作 的综合用例。
+class Button {
+    public String label;
+    public void Function()? onClick;
+    public Button(this.label);
+    public void setOnClick(void Function() callback) { this.onClick = callback; }
+    public void click() {
+        if (this.onClick != null) { this.onClick(); }
+    }
+}
+
+String describe(char c, int count) {
+    return f"{c} x {count}";
+}
+
+int main() {
+    // 1. 函数值：顶层函数作为值存进变量、作为参数传
+    int Function(int) twice = lambda(int n) { return n * 2; };
+    print(twice(21));
+
+    // 2. 闭包捕获局部变量
+    int base = 10;
+    alias addBase = lambda(int n) { return n + base; };
+    print(addBase(5));
+
+    // 3. 可空函数字段 + 调用（Button 回调的标准写法）
+    alias b = Button("OK");
+    b.setOnClick(lambda() { print("clicked " + b.label); });
+    b.click();
+
+    // 4. 字符串插值（非 String 也能插）
+    print(f"base={base} twice={twice(2)}");
+
+    // 5. char / String 互操作
+    alias c = 'x';
+    print(describe(c, 3));
+    print(ord(c) - ord('a'));
+    return 0;
+}

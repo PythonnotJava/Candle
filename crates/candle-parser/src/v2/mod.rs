@@ -20,8 +20,11 @@ pub(crate) fn parse(source: &str, tokens: &[Token]) -> ParseResult {
     declaration::parse_compilation_unit(Parser::new(source, tokens))
 }
 
-pub(crate) fn parse_annotations(parser: &mut Parser<'_>) -> Option<Vec<Annotation>> {
-    annotation::parse(parser)
+pub(crate) fn parse_annotations(
+    parser: &mut Parser<'_>,
+    docs: &mut Option<candle_source::Span>,
+) -> Option<Vec<Annotation>> {
+    annotation::parse(parser, docs)
 }
 
 pub(crate) fn parse_expression(parser: &mut Parser<'_>) -> Option<Expression> {

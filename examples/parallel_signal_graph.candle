@@ -1,0 +1,34 @@
+/// 逆序声明依赖、同名嵌套信号和重复执行。同一字段的访问通过信号排序。
+final class Data {
+    int nested = 0;
+    int first = 0;
+    int second = 0;
+    int observed = 0;
+    int both = 0;
+    int tail = 0;
+}
+
+int main() {
+    for (int round = 0; round < 16; round++) {
+        Data d = Data();
+        parallel {
+            delay(a,b) section { d.both = d.first + d.second; }
+            delay(a) section {
+                d.observed = d.first;
+                signal(b) { d.second = d.observed + 2; }
+            }
+            section {
+                int local = 20;
+                parallel {
+                    section { signal(a) { d.nested = 5; } }
+                    delay(a) section { d.nested = d.nested + 1; }
+                }
+                signal(a) { d.first = local; }
+                d.tail = local + 1;
+            }
+        }
+        if (d.nested != 6 || d.both != 42 || d.observed != 20 || d.tail != 21) { return 1; }
+    }
+    print("signal-graph-ok");
+    return 0;
+}

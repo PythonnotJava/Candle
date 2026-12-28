@@ -1084,6 +1084,8 @@ impl<'a> Adapter<'a> {
                                 | AssignmentOperator::Subtract
                                 | AssignmentOperator::Multiply
                                 | AssignmentOperator::Divide
+                                | AssignmentOperator::Power
+                                | AssignmentOperator::FloorDivide
                                 | AssignmentOperator::Remainder
                         );
                         if !supported {
@@ -1144,6 +1146,8 @@ impl<'a> Adapter<'a> {
                                 | AssignmentOperator::Subtract
                                 | AssignmentOperator::Multiply
                                 | AssignmentOperator::Divide
+                                | AssignmentOperator::Power
+                                | AssignmentOperator::FloorDivide
                                 | AssignmentOperator::Remainder
                         );
                         if !supported {
@@ -1559,6 +1563,8 @@ fn postfix_text(operator: PostfixOperator) -> &'static str {
 
 fn assignment_text(operator: AssignmentOperator) -> &'static str {
     match operator {
+        AssignmentOperator::Power => "**=",
+        AssignmentOperator::FloorDivide => "~/=",
         AssignmentOperator::Assign => "=",
         AssignmentOperator::Add => "+=",
         AssignmentOperator::Subtract => "-=",

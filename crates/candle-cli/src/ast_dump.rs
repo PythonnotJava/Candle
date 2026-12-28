@@ -627,6 +627,8 @@ fn postfix_text(operator: PostfixOperator) -> &'static str {
 
 fn assignment_text(operator: AssignmentOperator) -> &'static str {
     match operator {
+        AssignmentOperator::Power => "**=",
+        AssignmentOperator::FloorDivide => "~/=",
         AssignmentOperator::Assign => "=",
         AssignmentOperator::Add => "+=",
         AssignmentOperator::Subtract => "-=",

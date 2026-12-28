@@ -20,6 +20,38 @@ pub enum CirType {
     Void,
     Ptr,
     Function,
+    /// A managed box or null. Keep the scalar type for `!` and `??`.
+    Nullable(ScalarType),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ScalarType {
+    Int,
+    Double,
+    Bool,
+    Char,
+}
+
+impl CirType {
+    fn nullable(self) -> Self {
+        match self {
+            Self::Int => Self::Nullable(ScalarType::Int),
+            Self::Double => Self::Nullable(ScalarType::Double),
+            Self::Bool => Self::Nullable(ScalarType::Bool),
+            Self::Char => Self::Nullable(ScalarType::Char),
+            ty => ty,
+        }
+    }
+
+    fn non_nullable(self) -> Self {
+        match self {
+            Self::Nullable(ScalarType::Int) => Self::Int,
+            Self::Nullable(ScalarType::Double) => Self::Double,
+            Self::Nullable(ScalarType::Bool) => Self::Bool,
+            Self::Nullable(ScalarType::Char) => Self::Char,
+            ty => ty,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -79,6 +111,9 @@ pub struct TypeMetadata {
 pub struct Function {
     pub name: String,
     pub return_type: CirType,
+    /// `ellipsis T f(...);` declaration: no body here, the symbol comes from a
+    /// linked library. Codegen emits `declare` rather than `define`.
+    pub is_external: bool,
     /// Native async resume functions keep locals in their Future frame.
     pub async_resume: bool,
     /// Native sync-generator resume functions keep locals in a managed frame.
@@ -116,6 +151,14 @@ pub struct BasicBlock {
     pub id: BlockId,
     pub instructions: Vec<Instruction>,
     pub terminator: Terminator,
+}
+
+/// One task of a `ParallelRun` batch: the lifted function plus the closure
+/// environment that carries its captures.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ParallelTaskCall {
+    pub function: String,
+    pub closure: Option<ValueId>,
 }
 
 #[derive(Debug, Clone)]
@@ -424,6 +467,16 @@ pub enum Instruction {
         result: ValueId,
         list_type_id: u32,
     },
+    /// A standard-library primitive (`candle-stdlib`).
+    ///
+    /// `symbol` is the runtime's `extern "C"` name; `list_type_id` is only used
+    /// for primitives that hand back a specialized list.
+    StdCall {
+        result: Option<ValueId>,
+        symbol: String,
+        arguments: Vec<ValueId>,
+        list_type_id: u32,
+    },
     SetToList {
         result: ValueId,
         type_id: u32,
@@ -660,11 +713,22 @@ pub enum Instruction {
         left: ValueId,
         right: ValueId,
     },
-    /// Run a batch of capture-free task functions concurrently and join them.
+    /// Run all sections in one team and join them. An edge (signal, task)
+    /// blocks that task until the signal is published by its producer.
+    ///
+    /// Each task is a closure: `closure` is the environment object built with
+    /// `ClosureNew` in the enclosing frame (`None` when the section captures
+    /// nothing — the runtime then passes a null environment). The lifted task
+    /// function takes that environment as its hidden first parameter, so a
+    /// `parallel { section { ... } }` body can read (and, via a `__Cell`
+    /// capture, mutate) outer locals.
     ParallelRun {
         id: u32,
-        functions: Vec<String>,
+        tasks: Vec<ParallelTaskCall>,
+        dependencies: Vec<(u32, u32)>,
     },
+    /// Publish a section-local signal after the block has succeeded.
+    ParallelSignal { signal: u32 },
     /// Run a canonical integer range loop concurrently and join all workers.
     ParallelForRun {
         id: u32,
@@ -723,7 +787,6 @@ pub enum Instruction {
         desired: ValueId,
     },
     // ==================== Panum Array 指令（自举实现）====================
-    // Phase 1: 核心原语（7 个）
     /// 分配多维数组内存
     ArrayAllocate {
         result: ValueId,
@@ -770,7 +833,6 @@ pub enum Instruction {
         /// object reaches the runtime.
         closure: ValueId,
     },
-    // Phase 2: 完整运算（5 个）
     /// 并行减法
     ArraySub {
         result: ValueId,
@@ -799,18 +861,51 @@ pub enum Instruction {
         result: ValueId,
         array: ValueId,
     },
-    // Phase 3: 高级功能（3 个）
-    /// 矩阵乘法（调用 OpenBLAS GEMM）
+    /// 矩阵乘法
     ArrayMatmul {
         result: ValueId,
         left: ValueId,
         right: ValueId,
     },
-    /// 并行 reduce（规约操作）
+    ArrayDot {
+        result: ValueId,
+        left: ValueId,
+        right: ValueId,
+    },
+    ArrayConvolve {
+        result: ValueId,
+        array: ValueId,
+        kernel: ValueId,
+        mode: ValueId,
+    },
+    ArraySquaredDeviations {
+        result: ValueId,
+        array: ValueId,
+        mean: ValueId,
+    },
+    ArrayTranspose {
+        result: ValueId,
+        array: ValueId,
+    },
+    ArrayFill {
+        result: ValueId,
+        array: ValueId,
+        value: ValueId,
+    },
+    ArrayIota {
+        result: ValueId,
+        array: ValueId,
+        start: ValueId,
+        step: ValueId,
+    },
+    ArrayCopy {
+        result: ValueId,
+        array: ValueId,
+    },
     ArrayParallelReduce {
         result: ValueId,
         array: ValueId,
-        function: String,       // 二元函数名
+        closure: ValueId,
         initial: ValueId,
     },
     /// 创建零拷贝视图
@@ -897,6 +992,7 @@ pub enum Terminator {
     Unreachable,
 }
 
+mod operands;
 mod format;
 mod lower;
 

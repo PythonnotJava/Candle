@@ -64,7 +64,9 @@ impl<'a> FunctionBuilder<'a> {fn expression_type(&self, expression: &Expression)
                 {
                     return self.expression_type(expression);
                 }
-                if matches!(name.text.as_str(), "stdout" | "stderr" | "stdin") {
+                if matches!(name.text.as_str(), "stdout" | "stderr" | "stdin")
+                    && self.lookup(&name.text).is_err()
+                {
                     return Ok(CirType::Ptr);
                 }
                 if let Some(class) = self.classes.get(&name.text) {
@@ -260,11 +262,11 @@ impl<'a> FunctionBuilder<'a> {fn expression_type(&self, expression: &Expression)
                     .values()
                     .find(|class| class.id == class_id)
                     .ok_or_else(|| error("safe index class missing"))?;
-                class
-                    .value_type
-                    .or(class.element_type)
-                    .ok_or_else(|| error("safe indexed object missing element type"))?;
-                Ok(CirType::Ptr)
+                class.value_type.or(class.element_type)
+                    .or_else(|| self.operator_method(CirType::Object(class_id), "__get__")
+                        .map(|call| call.signature.return_type))
+                    .map(CirType::nullable)
+                    .ok_or_else(|| error("safe indexed object missing element type"))
             }
             Expression::Index { object, .. } => {
                 if self.expression_type(object)? == CirType::String {
@@ -281,14 +283,9 @@ impl<'a> FunctionBuilder<'a> {fn expression_type(&self, expression: &Expression)
                 if let Some(ty) = class.value_type.or(class.element_type) {
                     return Ok(ty);
                 }
-                let hidden = class
-                    .methods
-                    .get("__get__")
-                    .ok_or_else(|| error("object is not indexable"))?;
-                self.signatures
-                    .get(hidden)
-                    .map(|signature| signature.return_type)
-                    .ok_or_else(|| error("__get__ signature missing"))
+                self.operator_method(CirType::Object(class_id), "__get__")
+                    .map(|call| call.signature.return_type)
+                    .ok_or_else(|| error("object is not indexable"))
             }
             Expression::TypeAssert { target, .. } => {
                 lower_type_with_classes(target, self.class_ids)
@@ -305,40 +302,30 @@ impl<'a> FunctionBuilder<'a> {fn expression_type(&self, expression: &Expression)
                 class
                     .fields
                     .get(&member.text)
-                    .map(|(_, ty)| *ty)
+                    .map(|(_, ty)| ty.nullable())
                     .ok_or_else(|| error(format!("unknown field `{}`", member.text)))
             }
-            Expression::NullCoalesce { right, .. } => self.expression_type(right),
+            Expression::NullCoalesce { left, right, .. } => self.coalesce_type(left, right),
             Expression::Conditional {
                 then_expression, ..
             } => self.expression_type(then_expression),
             Expression::Group { expression, .. } => self.expression_type(expression),
             Expression::Unary {
                 operator, operand, ..
-            } => Ok(if *operator == UnaryOperator::Not {
-                CirType::Bool
-            } else {
-                self.expression_type(operand)?
-            }),
+            } => {
+                let ty = self.expression_type(operand)?;
+                if let Some(call) = self.operator_method(ty, magic::unary(*operator)) {
+                    return Ok(call.signature.return_type);
+                }
+                Ok(if *operator == UnaryOperator::Not { CirType::Bool } else { ty })
+            }
             Expression::Binary {
-                left,
-                operator,
-                right,
-                ..
+                left, operator, right, ..
             } => {
                 let left_type = self.expression_type(left)?;
-                if let CirType::Object(class_id) = left_type {
-                    if let Some(method_name) = operator_method_name(*operator) {
-                        if let Some(class) =
-                            self.classes.values().find(|class| class.id == class_id)
-                        {
-                            if let Some(hidden) = class.methods.get(method_name) {
-                                if let Some(signature) = self.signatures.get(hidden) {
-                                    return Ok(signature.return_type);
-                                }
-                            }
-                        }
-                    }
+                let right_type = self.expression_type(right)?;
+                if let Some(call) = self.resolve_binary_operator(left_type, *operator, right_type, None) {
+                    return Ok(call.signature.return_type);
                 }
                 Ok(match operator {
                     BinaryOperator::Equal
@@ -349,12 +336,9 @@ impl<'a> FunctionBuilder<'a> {fn expression_type(&self, expression: &Expression)
                     | BinaryOperator::GreaterEqual
                     | BinaryOperator::LogicalAnd
                     | BinaryOperator::LogicalOr => CirType::Bool,
-                    _ if self.expression_type(left)? == CirType::Double
-                        || self.expression_type(right)? == CirType::Double =>
-                    {
-                        CirType::Double
-                    }
-                    _ => self.expression_type(left)?,
+                    BinaryOperator::Add if left_type == CirType::String || right_type == CirType::String => CirType::String,
+                    _ if left_type == CirType::Double || right_type == CirType::Double => CirType::Double,
+                    _ => left_type,
                 })
             }
             Expression::Assignment { target, .. } => self.expression_type(target),
@@ -374,7 +358,7 @@ impl<'a> FunctionBuilder<'a> {fn expression_type(&self, expression: &Expression)
                         .ok_or_else(|| error(format!("unknown method `{}`", member.text)))?;
                     self.signatures
                         .get(hidden)
-                        .map(|signature| signature.return_type)
+                        .map(|signature| signature.return_type.nullable())
                         .ok_or_else(|| error("method signature missing"))
                 }
                 Expression::Name(name) if self.classes.contains_key(&name.text) => {
@@ -430,6 +414,9 @@ impl<'a> FunctionBuilder<'a> {fn expression_type(&self, expression: &Expression)
                     .ok_or_else(|| error("Function type requires return type"))
                     .and_then(|ty| lower_type_with_classes(ty, self.class_ids)),
                 Expression::Member { object, member, .. } => {
+                    if self.is_stdin_read_line(object, member) {
+                        return Ok(CirType::String);
+                    }
                     if matches!(object.as_ref(), Expression::Name(name) if name.text == "Future")
                         && member.text == "delayed"
                     {
@@ -569,6 +556,9 @@ impl<'a> FunctionBuilder<'a> {fn expression_type(&self, expression: &Expression)
                 }
                 _ => Err(error("unnamed call has no CIR type")),
             },
+            Expression::Postfix { operand, operator: PostfixOperator::NullAssert, .. } => {
+                Ok(self.expression_type(operand)?.non_nullable())
+            }
             Expression::Postfix { operand, .. } => self.expression_type(operand),
         }
     }
@@ -583,6 +573,12 @@ impl<'a> FunctionBuilder<'a> {fn expression_type(&self, expression: &Expression)
         });
         self.names.last_mut().unwrap().insert(name.into(), id);
         id
+    }
+
+    fn is_stdin_read_line(&self, object: &Expression, member: &Name) -> bool {
+        member.text == "readLine"
+            && matches!(object, Expression::Name(name) if name.text == "stdin")
+            && self.lookup("stdin").is_err()
     }
 
     fn lookup(&self, name: &str) -> Result<LocalId, LowerError> {

@@ -1,0 +1,38 @@
+/// candlec run examples/cli_demo.candle -- greet -vvn2 --tag=hello 烛光
+import cli;
+
+int main() {
+    Cli app = Cli("hello", description: "Greet people or read a line from stdin.", version: "1.0");
+    app.flag("verbose", shortName: "v", help: "Show the number of messages");
+    Cli greet = app.command("greet", description: "Greet one or more people");
+    greet.argument("names", multiple: true, help: "Who to greet");
+    greet.option("count", shortName: "n", kind: "int", defaultValue: "1", help: "Repetitions from 1 to 20");
+    greet.option("style", shortName: "s", choices: ["hello", "hi"], defaultValue: "hello", env: "CANDLE_GREETING");
+    greet.option("tag", shortName: "t", multiple: true, help: "Label each message");
+    app.command("read", description: "Echo one line from stdin");
+    CliResult args = app.parse();
+    if (args.done) { return args.finish(); }
+    if (args.command == "read") {
+        String? line = Console.readLine();
+        if (line == null) { return 1; }
+        print(line);
+        return 0;
+    }
+    int count = args.integer("count");
+    if (count < 1 || count > 20) {
+        Console.error("--count must be between 1 and 20");
+        return 2;
+    }
+    List<String> names = args.all("names");
+    String tags = args.all("tag").joinWith(",");
+    String prefix = tags.isEmpty ? "" : "[" + tags + "] ";
+    for (int i = 0; i < count; i++) {
+        for (int j = 0; j < names.length; j++) {
+            Console.writeLine(prefix + args.text("style") + " " + names[j]);
+        }
+    }
+    if (args.flag("verbose")) {
+        Console.error("messages=" + (count * names.length).toString() + " verbosity=" + args.count("verbose").toString());
+    }
+    return 0;
+}

@@ -1,0 +1,45 @@
+/// 结构化并行。所有区间均为 [start, end)，调用返回时工作已结束。
+/// 回调可以只读捕获数据。需要共享写入时使用 AtomicInt 或不重叠的数组区间。
+/// 空区间直接返回，非法粒度仍交给运行时抛出 RangeError。
+final class Parallel {
+    /// 当前调用可用的并行度。解释器和已在执行任务的工作线程返回 1。
+    static int maxWorkers() {
+        return stdParallelMaxWorkers();
+    }
+
+    /// 每个下标调用一次 body。grainSize 为 0 时由运行时选择调度粒度。
+    static void forRange(int start, int end, void Function(int) body, {int grainSize = 0}) {
+        if (start >= end && grainSize >= 0) { return; }
+        stdParallelForRange(start, end, grainSize, body);
+    }
+
+    /// 每个连续区间调用一次 body(lo, hi)。最后一块可以短于 chunkSize。
+    static void forChunks(int start, int end, int chunkSize, void Function(int, int) body) {
+        if (start >= end && chunkSize > 0) { return; }
+        stdParallelForChunks(start, end, chunkSize, body);
+    }
+
+    /// 按下标映射，按区间顺序合并。combine 必须满足结合律，initial 只使用一次。
+    static int reduceInt(int start, int end, int Function(int) map,
+                         int Function(int, int) combine, int initial, {int grainSize = 0}) {
+        if (start >= end && grainSize >= 0) { return initial; }
+        return stdParallelReduceInt(start, end, grainSize, map, combine, initial);
+    }
+
+    static double reduceDouble(int start, int end, double Function(int) map,
+                               double Function(double, double) combine, double initial,
+                               {int grainSize = 0}) {
+        if (start >= end && grainSize >= 0) { return initial; }
+        return stdParallelReduceDouble(start, end, grainSize, map, combine, initial);
+    }
+
+    static int sumInt(int start, int end, int Function(int) map, {int grainSize = 0}) {
+        if (start >= end && grainSize >= 0) { return 0; }
+        return stdParallelReduceInt(start, end, grainSize, map, lambda (int x, int y) => x + y, 0);
+    }
+
+    static double sumDouble(int start, int end, double Function(int) map, {int grainSize = 0}) {
+        if (start >= end && grainSize >= 0) { return 0.0; }
+        return stdParallelReduceDouble(start, end, grainSize, map, lambda (double x, double y) => x + y, 0.0);
+    }
+}

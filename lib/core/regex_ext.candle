@@ -1,0 +1,78 @@
+/// 标准库：正则。
+///
+/// Rust `regex` 语法（UTF-8、线性时间、无回溯）。`Regex` 是编译结果的门面，
+/// 也可以直接用静态方法（每次查缓存，模式重复时很快）。
+
+class RegexMatch {
+    /// 整段匹配（group 0）。
+    String text = "";
+    /// 各分组（Group 1..）。
+    List<String> groups = [];
+}
+
+class Regex {
+    String pattern = "";
+
+    /// 真值：整段是否匹配。
+    bool matches(String text) {
+        return regexMatches(this.pattern, text) != 0;
+    }
+
+    /// 第一处匹配：group 0 是整体，后面是分组。没有匹配返回空表。
+    List<String> find(String text) {
+        return regexFind(this.pattern, text);
+    }
+
+    /// 所有匹配的所有分组（按出现顺序摊平）。
+    List<String> findAll(String text) {
+        return regexFindAll(this.pattern, text);
+    }
+
+    /// 第一处匹配的整段文本（空串 = 没匹配）。
+    String first(String text) {
+        List<String> groups = regexFind(this.pattern, text);
+        if (groups.length == 0) {
+            return "";
+        }
+        return groups[0];
+    }
+
+    /// 替换全部（`$1` 引用分组）。
+    String replaceAll(String text, String replacement) {
+        return regexReplaceAll(this.pattern, text, replacement);
+    }
+
+    /// 替换第一处。
+    String replaceFirst(String text, String replacement) {
+        return regexReplaceFirst(this.pattern, text, replacement);
+    }
+
+    /// 按正则切分；`limit` > 0 时最多 `limit + 1` 段。
+    List<String> split(String text, int limit) {
+        return regexSplit(this.pattern, text, limit);
+    }
+
+    /// 匹配次数。
+    int count(String text) {
+        return regexCount(this.pattern, text);
+    }
+
+    static Regex compile(String pattern) {
+        Regex regex = Regex();
+        regex.pattern = pattern;
+        return regex;
+    }
+
+    // 静态快捷方式：
+    static bool test(String pattern, String text) {
+        return regexMatches(pattern, text) != 0;
+    }
+
+    static List<String> findStatic(String pattern, String text) {
+        return regexFind(pattern, text);
+    }
+
+    static String replaceAllStatic(String pattern, String text, String replacement) {
+        return regexReplaceAll(pattern, text, replacement);
+    }
+}

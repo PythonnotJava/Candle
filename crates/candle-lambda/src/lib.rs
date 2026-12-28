@@ -14,21 +14,59 @@ pub struct LambdaError {
     pub message: String,
 }
 
+struct MethodResult<'a> {
+    ty: &'a TypeRef,
+    operator: bool,
+}
+type MethodReturns<'a> = HashMap<(&'a str, &'a str), MethodResult<'a>>;
+
+struct Lifted<'a> {
+    functions: Vec<FunctionDeclaration>,
+    methods: MethodReturns<'a>,
+}
+
 pub fn lift_lambdas(unit: &CompilationUnit) -> Result<CompilationUnit, LambdaError> {
+    // Monomorphization has resolved class method signatures. Use their actual
+    // return types when lifting callbacks such as `i => values._get_flat(i)`.
+    let mut methods = HashMap::new();
+    for decl in &unit.declarations {
+        if let Declaration::Class(class) = decl {
+            if class.type_parameters.is_empty() {
+                for method in &class.methods {
+                    let f = &method.function;
+                    if f.type_parameters.is_empty() && f.mode == FunctionMode::Sync {
+                        methods.insert(
+                            (class.name.text.as_str(), f.name.text.as_str()),
+                            MethodResult {
+                                ty: &f.return_type,
+                                operator: method
+                                    .annotations
+                                    .iter()
+                                    .any(|a| a.name.text == "operator"),
+                            },
+                        );
+                    }
+                }
+            }
+        }
+    }
     let mut unit = unit.clone();
-    let mut lifted = Vec::new();
+    let mut lifted = Lifted {
+        functions: Vec::new(),
+        methods,
+    };
     let mut next = 0usize;
     for declaration in &mut unit.declarations {
         lift_declaration(declaration, &mut lifted, &mut next)?;
     }
     unit.declarations
-        .extend(lifted.into_iter().map(Declaration::Function));
+        .extend(lifted.functions.into_iter().map(Declaration::Function));
     Ok(unit)
 }
 
 fn lift_declaration(
     decl: &mut Declaration,
-    out: &mut Vec<FunctionDeclaration>,
+    out: &mut Lifted<'_>,
     next: &mut usize,
 ) -> Result<(), LambdaError> {
     match decl {
@@ -159,7 +197,7 @@ fn collect_statement_types(statement: &Statement, env: &mut HashMap<String, Type
 fn lift_block(
     block: &mut Block,
     env: &HashMap<String, TypeRef>,
-    out: &mut Vec<FunctionDeclaration>,
+    out: &mut Lifted<'_>,
     next: &mut usize,
 ) -> Result<(), LambdaError> {
     for statement in &mut block.statements {
@@ -171,7 +209,7 @@ fn lift_block(
 fn lift_stmt(
     statement: &mut Statement,
     env: &HashMap<String, TypeRef>,
-    out: &mut Vec<FunctionDeclaration>,
+    out: &mut Lifted<'_>,
     next: &mut usize,
 ) -> Result<(), LambdaError> {
     match statement {
@@ -229,7 +267,7 @@ fn lift_stmt(
 fn lift_opt(
     value: &mut Option<Expression>,
     env: &HashMap<String, TypeRef>,
-    out: &mut Vec<FunctionDeclaration>,
+    out: &mut Lifted<'_>,
     next: &mut usize,
 ) -> Result<(), LambdaError> {
     if let Some(value) = value {
@@ -242,7 +280,7 @@ fn lift_opt(
 fn lift_expr(
     expression: &mut Expression,
     env: &HashMap<String, TypeRef>,
-    out: &mut Vec<FunctionDeclaration>,
+    out: &mut Lifted<'_>,
     next: &mut usize,
 ) -> Result<(), LambdaError> {
     match expression {
@@ -296,19 +334,22 @@ fn lift_expr(
             }
             rewrite_captures_block(body, &slots);
 
-            let return_type =
-                infer_return_type(*mode, body, parameters, &slots).ok_or_else(|| LambdaError {
-                    message:
-                        "a Lambda must return a directly inferable value in this implementation"
-                            .into(),
-                })?;
+            // A named local function already has an explicit result type.
+            // Inferring it from the RHS can lose an overloaded operation's type.
+            let return_type = local_type
+                .as_ref()
+                .and_then(|ty| ty.arguments.first().cloned())
+                .or_else(|| infer_return_type(*mode, body, parameters, &slots, &out.methods))
+                .unwrap_or_else(|| void_type(*span));
             let name = Name {
                 text: format!("__candle_lambda_{}", *next),
                 span: *span,
             };
             *next += 1;
-            out.push(FunctionDeclaration {
+            out.functions.push(FunctionDeclaration {
+                annotations: Vec::new(),
                 is_closure: true,
+                is_external: false,
                 closure_capture_types: capture_types.clone(),
                 mode: *mode,
                 return_type,
@@ -667,43 +708,19 @@ fn rewrite_promoted_expr(
             if let Expression::Name(name) = target.as_ref() {
                 if promoted.contains(&name.text) {
                     let ty = env[&name.text].clone();
-                    let rhs = if *operator == AssignmentOperator::Assign {
-                        (**value).clone()
-                    } else {
-                        let bop = match operator {
-                            AssignmentOperator::Add => BinaryOperator::Add,
-                            AssignmentOperator::Subtract => BinaryOperator::Subtract,
-                            AssignmentOperator::Multiply => BinaryOperator::Multiply,
-                            AssignmentOperator::Divide => BinaryOperator::Divide,
-                            AssignmentOperator::Remainder => BinaryOperator::Remainder,
-                            AssignmentOperator::BitwiseAnd => BinaryOperator::BitwiseAnd,
-                            AssignmentOperator::BitwiseOr => BinaryOperator::BitwiseOr,
-                            AssignmentOperator::BitwiseXor => BinaryOperator::BitwiseXor,
-                            AssignmentOperator::ShiftLeft => BinaryOperator::ShiftLeft,
-                            AssignmentOperator::ShiftRight => BinaryOperator::ShiftRight,
-                            AssignmentOperator::UnsignedShiftRight => {
-                                BinaryOperator::UnsignedShiftRight
-                            }
-                            AssignmentOperator::NullCoalesce => unreachable!(),
-                            AssignmentOperator::Assign => unreachable!(),
-                        };
-                        Expression::Binary {
-                            left: Box::new(Expression::CellGet {
-                                cell: Box::new(Expression::Name(name.clone())),
-                                value_type: ty.clone(),
-                                span: name.span,
-                            }),
-                            operator: bop,
-                            right: value.clone(),
+                    // Compound operations need the slot as an lvalue so an
+                    // in-place overload can take precedence over the binary one.
+                    rewrite_promoted_expr(value, promoted, env, false);
+                    if *operator == AssignmentOperator::Assign {
+                        *expression = Expression::CellSet {
+                            cell: Box::new(Expression::Name(name.clone())),
+                            value: value.clone(),
+                            value_type: ty,
                             span: *span,
-                        }
-                    };
-                    *expression = Expression::CellSet {
-                        cell: Box::new(Expression::Name(name.clone())),
-                        value: Box::new(rhs),
-                        value_type: ty,
-                        span: *span,
-                    };
+                        };
+                    } else {
+                        rewrite_promoted_expr(target, promoted, env, false);
+                    }
                     return;
                 }
             }
@@ -800,6 +817,7 @@ fn collect_referenced_names_statement(statement: &Statement, out: &mut Vec<Strin
             if let Some(initializer) = &value.initializer {
                 collect_referenced_names_statement(initializer, out);
             }
+            let start = out.len();
             if let Some(condition) = &value.condition {
                 collect_referenced_names(condition, out);
             }
@@ -807,10 +825,26 @@ fn collect_referenced_names_statement(statement: &Statement, out: &mut Vec<Strin
                 collect_referenced_names(increment, out);
             }
             collect_referenced_names_block(&value.body, out);
+            if let Some(Statement::Variable(binding)) = value.initializer.as_deref() {
+                // The loop variable shadows an outer binding only until the
+                // end of this loop, including in the increment expression.
+                let references = out.split_off(start);
+                out.extend(
+                    references
+                        .into_iter()
+                        .filter(|name| *name != binding.name.text),
+                );
+            }
         }
         Statement::ForEach(value) => {
             collect_referenced_names(&value.iterable, out);
-            collect_referenced_names_block(&value.body, out);
+            let mut names = Vec::new();
+            collect_referenced_names_block(&value.body, &mut names);
+            out.extend(
+                names
+                    .into_iter()
+                    .filter(|name| *name != value.variable.text),
+            );
         }
         Statement::Yield(value) => collect_referenced_names(&value.value, out),
         Statement::Return(value) => {
@@ -1125,6 +1159,15 @@ fn rewrite_captures_statement(
             if let Some(initializer) = &mut value.initializer {
                 rewrite_captures_statement(initializer, slots);
             }
+            let mut scoped;
+            let slots = match value.initializer.as_deref() {
+                Some(Statement::Variable(binding)) if slots.contains_key(&binding.name.text) => {
+                    scoped = slots.clone();
+                    scoped.remove(&binding.name.text);
+                    &scoped
+                }
+                _ => slots,
+            };
             if let Some(condition) = &mut value.condition {
                 rewrite_captures(condition, slots);
             }
@@ -1135,7 +1178,9 @@ fn rewrite_captures_statement(
         }
         Statement::ForEach(value) => {
             rewrite_captures(&mut value.iterable, slots);
-            rewrite_captures_block(&mut value.body, slots);
+            let mut scoped = slots.clone();
+            scoped.remove(&value.variable.text);
+            rewrite_captures_block(&mut value.body, &scoped);
         }
         Statement::Yield(value) => rewrite_captures(&mut value.value, slots),
         Statement::Return(value) => {
@@ -1255,11 +1300,25 @@ fn rewrite_captures(expression: &mut Expression, slots: &HashMap<String, (usize,
     }
 }
 
+
+fn void_type(span: candle_source::Span) -> TypeRef {
+    TypeRef {
+        name: Name {
+            text: "void".into(),
+            span,
+        },
+        arguments: vec![],
+        nullable: false,
+        span,
+    }
+}
+
 fn infer_return_type(
     mode: FunctionMode,
     block: &Block,
     parameters: &[Parameter],
     slots: &HashMap<String, (usize, TypeRef)>,
+    methods: &MethodReturns<'_>,
 ) -> Option<TypeRef> {
     let mut env = parameter_env(parameters);
     for (name, (_, ty)) in slots {
@@ -1286,10 +1345,16 @@ fn infer_return_type(
         });
     }
     for statement in &block.statements {
-        if let Statement::Return(value) = statement {
-            if let Some(value) = &value.value {
-                return expr_type(value, &env);
+        match statement {
+            // Only declarations preceding this return in the same scope are
+            // visible. In particular a nested block cannot shadow the result.
+            Statement::Variable(_) => collect_statement_types(statement, &mut env),
+            Statement::Return(value) => {
+                if let Some(value) = &value.value {
+                    return expr_type_with_methods(value, &env, Some(methods));
+                }
             }
+            _ => {}
         }
     }
     None
@@ -1337,6 +1402,15 @@ fn first_yield_type(block: &Block, env: &HashMap<String, TypeRef>) -> Option<Typ
     None
 }
 fn expr_type(expression: &Expression, env: &HashMap<String, TypeRef>) -> Option<TypeRef> {
+    expr_type_with_methods(expression, env, None)
+}
+
+fn expr_type_with_methods(
+    expression: &Expression,
+    env: &HashMap<String, TypeRef>,
+    methods: Option<&MethodReturns<'_>>,
+) -> Option<TypeRef> {
+    let infer = |expr: &Expression| expr_type_with_methods(expr, env, methods);
     let span = expression.span();
     let primitive = |name: &str| TypeRef {
         name: Name {
@@ -1356,8 +1430,65 @@ fn expr_type(expression: &Expression, env: &HashMap<String, TypeRef>) -> Option<
         Expression::ClosureSelf { ty, .. } | Expression::ClosureCapture { ty, .. } => {
             Some(ty.clone())
         }
-        Expression::Binary { left, right, .. } => {
-            expr_type(left, env).or_else(|| expr_type(right, env))
+        Expression::Postfix {
+            operand, operator, ..
+        } => {
+            let mut ty = infer(operand)?;
+            if matches!(operator, PostfixOperator::NullAssert) {
+                ty.nullable = false;
+            }
+            Some(ty)
+        }
+        Expression::Assignment { target, .. } => infer(target),
+        Expression::Binary {
+            left,
+            operator,
+            right,
+            ..
+        } => {
+            use BinaryOperator::*;
+            let lhs = infer(left);
+            let rhs = infer(right);
+            if let Some(table) = methods {
+                for (ty, method) in [
+                    (&lhs, magic::binary(*operator)),
+                    (&rhs, magic::reflected(*operator)),
+                ] {
+                    if let (Some(owner), Some(name)) = (ty, method) {
+                        if let Some(result) = table
+                            .get(&(owner.name.text.as_str(), name))
+                            .filter(|m| m.operator)
+                        {
+                            return Some(result.ty.clone());
+                        }
+                    }
+                }
+            }
+            if matches!(
+                operator,
+                Equal
+                    | NotEqual
+                    | Less
+                    | LessEqual
+                    | Greater
+                    | GreaterEqual
+                    | LogicalAnd
+                    | LogicalOr
+            ) {
+                return Some(primitive("bool"));
+            }
+            // Range mappers often start with the integer iteration index.
+            // Numeric promotion applies to either operand of `i * scale`.
+            if matches!(
+                operator,
+                Add | Subtract | Multiply | Divide | Remainder | Power | FloorDivide
+            ) && lhs.as_ref().is_some_and(|ty| ty.name.text == "int")
+            {
+                if rhs.as_ref().is_some_and(|ty| ty.name.text == "double") {
+                    return rhs;
+                }
+            }
+            lhs.or(rhs)
         }
         Expression::Integer { .. } => Some(primitive("int")),
         Expression::Float { .. } => Some(primitive("double")),
@@ -1369,28 +1500,60 @@ fn expr_type(expression: &Expression, env: &HashMap<String, TypeRef>) -> Option<
             then_expression,
             else_expression,
             ..
-        } => expr_type(then_expression, env).or_else(|| expr_type(else_expression, env)),
+        } => infer(then_expression).or_else(|| infer(else_expression)),
         // `-x`, `!flag`, `~bits`: the operand's type is preserved (except `!`).
         Expression::Unary { operator, operand, .. } => {
+            let ty = infer(operand);
+            if let (Some(table), Some(owner)) = (methods, &ty) {
+                if let Some(result) = table
+                    .get(&(owner.name.text.as_str(), magic::unary(*operator)))
+                    .filter(|m| m.operator)
+                {
+                    return Some(result.ty.clone());
+                }
+            }
             if matches!(operator, UnaryOperator::Not) {
                 Some(primitive("bool"))
             } else {
-                expr_type(operand, env)
+                ty
             }
         }
         // `x ?? y` keeps the left type (its nullable form is stripped by semantic).
-        Expression::NullCoalesce { left, right, .. } => {
-            expr_type(left, env).or_else(|| expr_type(right, env))
-        }
-        Expression::Group { expression, .. } => expr_type(expression, env),
+        Expression::NullCoalesce { left, right, .. } => infer(left).or_else(|| infer(right)),
+        Expression::Group { expression, .. } => infer(expression),
         Expression::TypeAssert { target, .. } => Some(target.clone()),
-        // `x.pow(e)` / `x.sqrt()` / `this._raw_add(o)` — numeric methods keep the
-        // receiver's type. Without this the lambda return type is unknown and
-        // lifting fails ("must return a directly inferable value"), which is
-        // exactly what panum's `_parallel_map(lambda (T x) => x.sqrt())` hits.
         Expression::Call { callee, .. } => match callee.as_ref() {
-            Expression::Member { object, .. } => expr_type(object, env),
-            Expression::Name(name) => Some(primitive(&name.text)),
+            Expression::Member { object, member, .. } => {
+                let receiver = infer(object);
+                let owner = match (&receiver, object.as_ref()) {
+                    (Some(ty), _) => ty.name.text.as_str(),
+                    (None, Expression::Name(class)) => class.text.as_str(),
+                    _ => return None,
+                };
+                if let Some(ty) =
+                    methods.and_then(|table| table.get(&(owner, member.text.as_str())))
+                {
+                    return Some(ty.ty.clone());
+                }
+                // Numeric extensions such as x.sqrt() preserve the receiver type.
+                receiver
+            }
+            Expression::Name(name) => {
+                if let (Some(table), Some(receiver)) = (methods, env.get(&name.text)) {
+                    if let Some(result) = table
+                        .get(&(receiver.name.text.as_str(), "__call__"))
+                        .filter(|m| m.operator)
+                    {
+                        return Some(result.ty.clone());
+                    }
+                }
+                Some(primitive(match name.text.as_str() {
+                    "len" | "hash" => "int",
+                    "contains" => "bool",
+                    "repr" | "format" | "str" => "String",
+                    other => other,
+                }))
+            }
             _ => None,
         },
         _ => None,

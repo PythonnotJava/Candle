@@ -1,5 +1,5 @@
 param(
-    [int]$ExpectedCount = 45
+    [int]$ExpectedCount = 46
 )
 
 $ErrorActionPreference = 'Stop'

@@ -1,70 +1,280 @@
 /// List<int> / List<String> 的 reflect 方法（已进 prelude，无需 import）
 ///
-/// 注意：`reflect` 方法里**不要改 `this`**（`this.add(...)` / `this[i] = ...` /
-/// `this.sortAscending()`）。
-/// 解释器按值传递 List，扩展方法拿到的是一份拷贝，改它不会写回调用方的 List
-/// （原生后端会写回）—— 这就成了两端行为不一致。所以这里的方法全部是**只读**
-/// 或**返回新 List**。
+/// 所有方法都只读原列表。返回列表时总是新建，即使输入为空或已有序。
+/// 字符串列表的方法用 Text 区分，避免两个 reflect 块在分派时重名。
+/// 高阶方法按调用时的长度遍历，回调不应改变原列表的长度。
 
 reflect List<int> {
-    /// 求和
+    // 每次回调读取连续的 8192 个整数，减少跨线程调度和回调开销。
+    // 小列表和嵌套并行任务直接遍历，不分配迭代器，也不再启动线程。
     int sumOf() {
+        int n = this.length;
+        if (n == 0) { return 0; }
+        if (n >= 131072 && Parallel.maxWorkers() > 1) {
+            List<int> source = this;
+            int chunks = (n + 8191) >> 13;
+            return Parallel.sumInt(0, chunks, lambda (int k) {
+                int lo = k * 8192;
+                int hi = lo + 8192;
+                if (hi > n) { hi = n; }
+                int partial = 0;
+                for (int j = lo; j < hi; j++) {
+                    partial += source[j];
+                }
+                return partial;
+            }, grainSize: 1);
+        }
         int total = 0;
-        Iterator<int> it = this.iterator();
-        when (it.moveNext()) {
-            total = total + it.current;
+        for (int i = 0; i < n; i++) {
+            total += this[i];
         }
         return total;
     }
 
     int maxOf() {
-        if (this.isEmpty) {
-            return 0;
+        int n = this.length;
+        if (n == 0) { return 0; }
+        if (n >= 131072 && Parallel.maxWorkers() > 1) {
+            List<int> source = this;
+            int chunks = (n + 8191) >> 13;
+            return Parallel.reduceInt(0, chunks, lambda (int k) {
+                int lo = k * 8192;
+                int hi = lo + 8192;
+                if (hi > n) { hi = n; }
+                int partial = source[lo];
+                for (int j = lo + 1; j < hi; j++) {
+                    int value = source[j];
+                    if (value > partial) { partial = value; }
+                }
+                return partial;
+            }, lambda (int a, int b) => a > b ? a : b, this[0], grainSize: 1);
         }
         int best = this[0];
-        Iterator<int> it = this.iterator();
-        when (it.moveNext()) {
-            if (it.current > best) {
-                best = it.current;
-            }
+        for (int i = 1; i < n; i++) {
+            int value = this[i];
+            if (value > best) { best = value; }
         }
         return best;
     }
 
     int minOf() {
-        if (this.isEmpty) {
-            return 0;
+        int n = this.length;
+        if (n == 0) { return 0; }
+        if (n >= 131072 && Parallel.maxWorkers() > 1) {
+            List<int> source = this;
+            int chunks = (n + 8191) >> 13;
+            return Parallel.reduceInt(0, chunks, lambda (int k) {
+                int lo = k * 8192;
+                int hi = lo + 8192;
+                if (hi > n) { hi = n; }
+                int partial = source[lo];
+                for (int j = lo + 1; j < hi; j++) {
+                    int value = source[j];
+                    if (value < partial) { partial = value; }
+                }
+                return partial;
+            }, lambda (int a, int b) => a < b ? a : b, this[0], grainSize: 1);
         }
         int best = this[0];
-        Iterator<int> it = this.iterator();
-        when (it.moveNext()) {
-            if (it.current < best) {
-                best = it.current;
-            }
+        for (int i = 1; i < n; i++) {
+            int value = this[i];
+            if (value < best) { best = value; }
         }
         return best;
     }
 
-    /// 返回升序的新 List（插入排序，不改 this）
+    /// 自底向上稳定归并。最坏 O(n log n)，已升序时只需一次复制。
     List<int> sortedAscending() {
+        int n = this.length;
         List<int> out = [];
+        bool ordered = true;
         int i = 0;
-        when (i < this.length) {
-            out.add(this[i]);
-            i = i + 1;
-        }
-        int k = 1;
-        when (k < out.length) {
-            int key = out[k];
-            int j = k - 1;
-            when (j >= 0 && out[j] > key) {
-                out[j + 1] = out[j];
-                j = j - 1;
+        when (i < n) {
+            int value = this[i];
+            if (ordered && i > 0 && out[i - 1] > value) {
+                ordered = false;
             }
-            out[j + 1] = key;
-            k = k + 1;
+            out.add(value);
+            i++;
+        }
+        if (ordered) {
+            return out;
+        }
+        List<int> work = [];
+        when (work.length < n) {
+            work.add(0);
+        }
+        int width = 1;
+        when (width < n) {
+            int start = 0;
+            when (start < n) {
+                int middle = start + width;
+                if (middle > n) {
+                    middle = n;
+                }
+                int end = middle + width;
+                if (end > n) {
+                    end = n;
+                }
+                int left = start;
+                int right = middle;
+                int dest = start;
+                when (dest < end) {
+                    if (right == end || (left < middle && out[left] <= out[right])) {
+                        work[dest] = out[left];
+                        left++;
+                    } else {
+                        work[dest] = out[right];
+                        right++;
+                    }
+                    dest++;
+                }
+                start = end;
+            }
+            List<int> swap = out;
+            out = work;
+            work = swap;
+            width *= 2;
         }
         return out;
+    }
+
+    /// 升序列表中第一个 >= needle 的位置。没有时返回 length。
+    int lowerBound(int needle) {
+        int lo = 0;
+        int hi = this.length;
+        when (lo < hi) {
+            int mid = lo + ((hi - lo) >> 1);
+            if (this[mid] < needle) {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        return lo;
+    }
+
+    /// 升序列表中第一个 > needle 的位置。重复值占 [lowerBound, upperBound)。
+    int upperBound(int needle) {
+        int lo = 0;
+        int hi = this.length;
+        when (lo < hi) {
+            int mid = lo + ((hi - lo) >> 1);
+            if (this[mid] <= needle) {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        return lo;
+    }
+
+    /// 在升序列表中返回第一个匹配位置，找不到返回 -1。
+    int binarySearch(int needle) {
+        int index = this.lowerBound(needle);
+        return index < this.length && this[index] == needle ? index : -1;
+    }
+
+    int firstOr(int fallback) => this.isEmpty ? fallback : this[0];
+    int lastOr(int fallback) => this.isEmpty ? fallback : this[this.length - 1];
+
+    /// 截取左闭右开的 [start, end)，越界部分忽略，反向区间返回空列表。
+    List<int> slice(int start, int end) {
+        List<int> out = [];
+        int i = start < 0 ? 0 : start;
+        int stop = end > this.length ? this.length : end;
+        when (i < stop) {
+            out.add(this[i]);
+            i++;
+        }
+        return out;
+    }
+
+    /// 保留每个值的首次出现。用排序后的位置标记，避免逐项扫描已见列表。
+    List<int> distinct() {
+        List<int> sorted = this.sortedAscending();
+        int n = this.length;
+        List<bool> seen = [];
+        when (seen.length < n) {
+            seen.add(false);
+        }
+        List<int> out = [];
+        int i = 0;
+        when (i < n) {
+            int value = this[i];
+            int slot = sorted.lowerBound(value);
+            if (!seen[slot]) {
+                seen[slot] = true;
+                out.add(value);
+            }
+            i++;
+        }
+        return out;
+    }
+
+    /// 按顺序变换整数，返回新列表。
+    List<int> map(int Function(int) transform) {
+        List<int> out = [];
+        int n = this.length;
+        int i = 0;
+        when (i < n) {
+            out.add(transform(this[i]));
+            i++;
+        }
+        return out;
+    }
+
+    /// 按原顺序保留满足条件的元素。
+    List<int> where(bool Function(int) predicate) {
+        List<int> out = [];
+        int n = this.length;
+        int i = 0;
+        when (i < n) {
+            int value = this[i];
+            if (predicate(value)) {
+                out.add(value);
+            }
+            i++;
+        }
+        return out;
+    }
+
+    /// 从左向右累积，空列表返回 initial。
+    int fold(int initial, int Function(int, int) combine) {
+        int total = initial;
+        int n = this.length;
+        int i = 0;
+        when (i < n) {
+            total = combine(total, this[i]);
+            i++;
+        }
+        return total;
+    }
+
+    /// 遇到第一个匹配项立即返回 true，空列表返回 false。
+    bool any(bool Function(int) predicate) {
+        int n = this.length;
+        int i = 0;
+        when (i < n) {
+            if (predicate(this[i])) {
+                return true;
+            }
+            i++;
+        }
+        return false;
+    }
+
+    /// 遇到第一个不匹配项立即返回 false，空列表返回 true。
+    bool every(bool Function(int) predicate) {
+        int n = this.length;
+        int i = 0;
+        when (i < n) {
+            if (!predicate(this[i])) {
+                return false;
+            }
+            i++;
+        }
+        return true;
     }
 
     /// 返回逆序的新 List
@@ -95,19 +305,76 @@ reflect List<int> {
 }
 
 reflect List<String> {
-    /// 用分隔符拼接
-    String joinWith(String separator) {
-        String out = "";
-        int i = 0;
-        when (i < this.length) {
-            if (i > 0) {
-                out = out + separator;
-            }
-            out = out + this[i];
-            i = i + 1;
+    String firstTextOr(String fallback) => this.isEmpty ? fallback : this[0];
+    String lastTextOr(String fallback) => this.isEmpty ? fallback : this[this.length - 1];
+
+    /// 与整数列表的 slice 相同，截取 [start, end) 与列表的交集。
+    List<String> sliceText(int start, int end) {
+        List<String> out = [];
+        int i = start < 0 ? 0 : start;
+        int stop = end > this.length ? this.length : end;
+        when (i < stop) {
+            out.add(this[i]);
+            i++;
         }
         return out;
     }
+
+    /// 按文本内容去重，保留首次出现的顺序。冲突时比较完整文本并线性探测。
+    List<String> distinctText() {
+        List<String> out = [];
+        List<int> slots = [];
+        int capacity = this.length * 2 + 1;
+        when (slots.length < capacity) {
+            slots.add(-1);
+        }
+        int i = 0;
+        when (i < this.length) {
+            String value = this[i];
+            int slot = 0;
+            Iterator<char> chars = value.iterator();
+            when (chars.moveNext()) {
+                slot = (slot * 31 + ord(chars.current)) % capacity;
+            }
+            when (slots[slot] >= 0 && out[slots[slot]] != value) {
+                slot = (slot + 1) % capacity;
+            }
+            if (slots[slot] < 0) {
+                slots[slot] = out.length;
+                out.add(value);
+            }
+            i++;
+        }
+        return out;
+    }
+
+    List<String> mapText(String Function(String) transform) {
+        List<String> out = [];
+        int n = this.length;
+        int i = 0;
+        when (i < n) {
+            out.add(transform(this[i]));
+            i++;
+        }
+        return out;
+    }
+
+    List<String> whereText(bool Function(String) predicate) {
+        List<String> out = [];
+        int n = this.length;
+        int i = 0;
+        when (i < n) {
+            String value = this[i];
+            if (predicate(value)) {
+                out.add(value);
+            }
+            i++;
+        }
+        return out;
+    }
+
+    /// 用分隔符拼接，包含空元素。原语一次性构建结果，避免反复复制前缀。
+    String joinWith(String separator) => stringJoin(this, separator);
 
     int indexOfText(String needle) {
         int i = 0;

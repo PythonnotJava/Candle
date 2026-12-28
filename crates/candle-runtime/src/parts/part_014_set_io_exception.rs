@@ -7,25 +7,43 @@ fn set_io_exception(error: &std::io::Error, path: &str) {
     };
     set_typed_exception(kind, &format!("{path}: {error}"));
 }
-#[unsafe(no_mangle)]
-pub extern "C" fn candle_rt_stdout_write(value: *mut CandleObject, newline: bool) {
+fn console_write(value: *mut CandleObject, newline: bool, to_error: bool) {
+    // Copy the managed bytes before parking a worker at a GC safepoint.
     if let Some(bytes) = managed_string_bytes(value) {
-        let mut out = std::io::stdout();
-        let _ = out.write_all(&bytes);
-        if newline {
-            let _ = out.write_all(b"\n");
+        if let Err(error) = blocking_io(|| candle_stdlib::console::write(&bytes, newline, to_error)) {
+            set_typed_exception(29, &error.to_string());
         }
-        let _ = out.flush();
     }
 }
+
+#[unsafe(no_mangle)]
+pub extern "C" fn candle_rt_stdout_write(value: *mut CandleObject, newline: bool) {
+    console_write(value, newline, false);
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn candle_rt_stderr_write(value: *mut CandleObject, newline: bool) {
-    if let Some(bytes) = managed_string_bytes(value) {
-        let mut out = std::io::stderr();
-        let _ = out.write_all(&bytes);
-        if newline {
-            let _ = out.write_all(b"\n");
+    console_write(value, newline, true);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn candle_rt_stdin_read_line() -> *mut CandleObject {
+    match blocking_io(candle_stdlib::console::read_line) {
+        Ok(Some(line)) => heap_string(line),
+        Ok(None) => std::ptr::null_mut(),
+        Err(error) => {
+            set_typed_exception(29, &error.to_string());
+            std::ptr::null_mut()
         }
-        let _ = out.flush();
     }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn candle_rt_std_console_terminal(stream: i64) -> bool {
+    candle_stdlib::console::is_terminal(stream)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn candle_rt_std_console_color(to_error: bool) -> bool {
+    candle_stdlib::console::supports_color(to_error)
 }

@@ -121,7 +121,9 @@ pub enum TokenKind {
 
     // Appended after freeze; existing IDs must never be renumbered.
     StarStar,
+    StarStarEqual,
     TildeSlash,
+    TildeSlashEqual,
 }
 
 impl TokenKind {
@@ -305,7 +307,7 @@ impl<'src> Lexer<'src> {
             }
             '*' => {
                 if self.consume_if('*') {
-                    self.push(TokenKind::StarStar, start);
+                    self.one_or_equal(start, TokenKind::StarStarEqual, TokenKind::StarStar);
                 } else {
                     self.one_or_equal(start, TokenKind::StarEqual, TokenKind::Star);
                 }
@@ -370,7 +372,7 @@ impl<'src> Lexer<'src> {
             '^' => self.one_or_equal(start, TokenKind::CaretEqual, TokenKind::Caret),
             '~' => {
                 if self.consume_if('/') {
-                    self.push(TokenKind::TildeSlash, start);
+                    self.one_or_equal(start, TokenKind::TildeSlashEqual, TokenKind::TildeSlash);
                 } else {
                     self.push(TokenKind::Tilde, start);
                 }

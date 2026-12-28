@@ -25,6 +25,12 @@ struct Monomorphizer<'a> {
     pending: VecDeque<(String, Vec<TypeRef>, bool)>,
     queued: HashSet<String>,
     generated: Vec<Declaration>,
+    /// Local variable types per enclosing block, used to infer type arguments
+    /// at a call site (`identity(n)` where `int n`).
+    scopes: Vec<HashMap<String, TypeRef>>,
+    /// Every class declared in the unit (generic or not): a bare `Name` that is
+    /// a class name yields that type when inferring a call argument.
+    class_names: HashSet<String>,
 }
 
 impl<'a> Monomorphizer<'a> {
@@ -43,6 +49,14 @@ impl<'a> Monomorphizer<'a> {
                 _ => {}
             }
         }
+        let class_names = source
+            .declarations
+            .iter()
+            .filter_map(|declaration| match declaration {
+                Declaration::Class(value) => Some(value.name.text.clone()),
+                _ => None,
+            })
+            .collect::<HashSet<String>>();
         Self {
             source,
             generic_classes,
@@ -51,6 +65,8 @@ impl<'a> Monomorphizer<'a> {
             pending: VecDeque::new(),
             queued: HashSet::new(),
             generated: Vec::new(),
+            scopes: Vec::new(),
+            class_names,
         }
     }
 
@@ -141,6 +157,7 @@ impl<'a> Monomorphizer<'a> {
         Ok(CompilationUnit {
             imports: self.source.imports.clone(),
             exports: self.source.exports.clone(),
+            documentation: self.source.documentation.clone(),
             declarations,
             span: self.source.span,
         })
@@ -211,7 +228,221 @@ impl<'a> Monomorphizer<'a> {
         for parameter in &mut value.parameters {
             self.rewrite_type(&mut parameter.ty, substitutions)?;
         }
-        self.rewrite_block(&mut value.body, substitutions)
+        self.push_scope();
+        for parameter in &value.parameters {
+            self.remember(&parameter.name.text, parameter.ty.clone());
+        }
+        let result = self.rewrite_block(&mut value.body, substitutions);
+        self.pop_scope();
+        result
+    }
+
+    /// Infers the type arguments of a generic function call from its arguments.
+    ///
+    /// Only handles the common shapes: a parameter typed exactly `T` takes the
+    /// argument's type; `Box<T>` matches a `Box<int>` argument's type
+    /// argument. Anything else (a parameter that does not mention `T` at all)
+    /// leaves that parameter unbound.
+    fn infer_from_arguments(
+        &self,
+        template: &FunctionDeclaration,
+        arguments: &[Expression],
+    ) -> Option<Vec<TypeRef>> {
+        let mut bound: Vec<Option<TypeRef>> = vec![None; template.type_parameters.len()];
+        for (parameter, argument) in template.parameters.iter().zip(arguments) {
+            let actual = self.infer_expression_type(argument)?;
+            self.bind_type(&parameter.ty, &actual, &template.type_parameters, &mut bound);
+        }
+        let mut inferred = Vec::with_capacity(bound.len());
+        for slot in bound {
+            inferred.push(slot?);
+        }
+        Some(inferred)
+    }
+
+    fn bind_type(
+        &self,
+        declared: &TypeRef,
+        actual: &TypeRef,
+        parameters: &[Name],
+        bound: &mut Vec<Option<TypeRef>>,
+    ) {
+        if let Some(index) = parameters
+            .iter()
+            .position(|parameter| parameter.text == declared.name.text)
+        {
+            if bound[index].is_none() {
+                bound[index] = Some(actual.clone());
+            }
+            return;
+        }
+        // `actual` may already be specialized (`Box__int`): recover its
+        // original name/arguments so `Box<T>` still binds `T = int`.
+        let actual = self.unspecialize(actual);
+        if declared.arguments.len() == actual.arguments.len() {
+            for (inner_declared, inner_actual) in declared.arguments.iter().zip(&actual.arguments) {
+                self.bind_type(inner_declared, inner_actual, parameters, bound);
+            }
+        }
+    }
+
+    /// Best-effort static type of an argument expression, used only to infer
+    /// type arguments at a generic call site.
+    fn infer_expression_type(&self, expression: &Expression) -> Option<TypeRef> {
+        let span = expression.span();
+        let named = |name: &str| TypeRef {
+            name: Name {
+                text: name.to_owned(),
+                span,
+            },
+            arguments: vec![],
+            nullable: false,
+            span,
+        };
+        match expression {
+            Expression::Integer { .. } => Some(named("int")),
+            Expression::Float { .. } => Some(named("double")),
+            Expression::Bool { .. } => Some(named("bool")),
+            Expression::Character { .. } => Some(named("char")),
+            Expression::String { .. } | Expression::FormattedString { .. } => Some(named("String")),
+            Expression::Name(name) => self.lookup(&name.text),
+            // `Box<int>(1)`: the callee already carries the concrete name.
+            Expression::Call { callee, .. } => match callee.as_ref() {
+                Expression::Name(name) => {
+                    if self.class_names.contains(&name.text) {
+                        Some(named(&name.text))
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            },
+            Expression::ListLiteral { elements, .. } => {
+                let element = if elements.is_empty() {
+                    "Object".to_owned()
+                } else {
+                    self.infer_expression_type(&elements[0])?.name.text
+                };
+                Some(TypeRef {
+                    name: Name {
+                        text: "List".into(),
+                        span,
+                    },
+                    arguments: vec![named(&element)],
+                    nullable: false,
+                    span,
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// Turns a mangled specialization name (`Box__int`, `List__String`) back
+    /// into the generic type it came from, using the recorded names.
+    fn unspecialize(&self, ty: &TypeRef) -> TypeRef {
+        let Some(generic) = self
+            .concrete_names
+            .iter()
+            .find(|(_, concrete)| **concrete == ty.name.text)
+            .map(|(key, _)| key.clone())
+        else {
+            return ty.clone();
+        };
+        // key = `Box<int>` or `Map<String,List<int>>`
+        let Some((name, rest)) = generic.split_once('<') else {
+            return ty.clone();
+        };
+        let inner = rest.strip_suffix('>').unwrap_or(rest);
+        let mut arguments = Vec::new();
+        let mut depth = 0usize;
+        let mut current = String::new();
+        for ch in inner.chars() {
+            match ch {
+                '<' => {
+                    depth += 1;
+                    current.push(ch);
+                }
+                '>' => {
+                    depth -= 1;
+                    current.push(ch);
+                }
+                ',' if depth == 0 => {
+                    arguments.push(current.trim().to_owned());
+                    current.clear();
+                }
+                _ => current.push(ch),
+            }
+        }
+        if !current.trim().is_empty() {
+            arguments.push(current.trim().to_owned());
+        }
+        let span = ty.span;
+        let parse = |text: &str| -> TypeRef {
+            let (head, tail) = match text.split_once('<') {
+                Some((h, rest)) => (h, rest.strip_suffix('>').unwrap_or(rest)),
+                None => (text, ""),
+            };
+            let arguments = if tail.is_empty() {
+                vec![]
+            } else {
+                tail.split(',')
+                    .map(|part| TypeRef {
+                        name: Name {
+                            text: part.trim().to_owned(),
+                            span,
+                        },
+                        arguments: vec![],
+                        nullable: false,
+                        span,
+                    })
+                    .collect()
+            };
+            TypeRef {
+                name: Name {
+                    text: head.to_owned(),
+                    span,
+                },
+                arguments,
+                nullable: false,
+                span,
+            }
+        };
+        TypeRef {
+            name: Name {
+                text: name.to_owned(),
+                span,
+            },
+            arguments: arguments.iter().map(|part| parse(part)).collect(),
+            nullable: ty.nullable,
+            span,
+        }
+    }
+
+    fn is_generic_class(&self, name: &str) -> bool {
+        self.generic_classes.contains_key(name) || is_prelude_generic(name)
+    }
+
+    fn push_scope(&mut self) {
+        self.scopes.push(HashMap::new());
+    }
+
+    fn pop_scope(&mut self) {
+        self.scopes.pop();
+    }
+
+    fn remember(&mut self, name: &str, ty: TypeRef) {
+        if let Some(scope) = self.scopes.last_mut() {
+            scope.insert(name.to_owned(), ty);
+        }
+    }
+
+    fn lookup(&self, name: &str) -> Option<TypeRef> {
+        for scope in self.scopes.iter().rev() {
+            if let Some(ty) = scope.get(name) {
+                return Some(ty.clone());
+            }
+        }
+        None
     }
 
     fn rewrite_type(
@@ -248,9 +479,11 @@ impl<'a> Monomorphizer<'a> {
         block: &mut Block,
         substitutions: &HashMap<String, TypeRef>,
     ) -> Result<(), MonomorphizeError> {
+        self.push_scope();
         for statement in &mut block.statements {
             self.rewrite_statement(statement, substitutions)?;
         }
+        self.pop_scope();
         Ok(())
     }
 
@@ -279,11 +512,37 @@ impl<'a> Monomorphizer<'a> {
                         *value_type = Some(arguments[1].clone());
                     }
                 }
+                // `Box<int> b = Box(1)` — the declared type supplies the type
+                // arguments the constructor call omitted.
+                let declared_generic = value.ty.as_ref().and_then(|ty| {
+                    if ty.arguments.is_empty() {
+                        None
+                    } else {
+                        Some((ty.name.text.clone(), ty.arguments.clone()))
+                    }
+                });
+                let declared_before_rewrite = value.ty.clone();
                 if let Some(ty) = &mut value.ty {
                     self.rewrite_type(ty, substitutions)?;
                 }
                 if let Some(value) = &mut value.initializer {
                     self.rewrite_expression(value, substitutions)?;
+                }
+                if let Some((name, arguments)) = declared_generic {
+                    if let Some(expression) = &mut value.initializer {
+                        if let Expression::Call { callee, .. } = expression {
+                            if let Expression::Name(target) = callee.as_mut() {
+                                if target.text == name && self.is_generic_class(&name) {
+                                    let concrete = self.enqueue(&name, &arguments, true);
+                                    target.text = concrete;
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some(ty) = declared_before_rewrite.or_else(|| value.ty.clone()) {
+                    let name = value.name.text.clone();
+                    self.remember(&name, ty);
                 }
             }
             Statement::Expression(value) => {
@@ -506,11 +765,37 @@ impl<'a> Monomorphizer<'a> {
                 self.rewrite_expression(value, substitutions)?;
             }
             Expression::Call {
-                callee, arguments, ..
+                callee,
+                arguments,
+                span,
             } => {
                 self.rewrite_expression(callee, substitutions)?;
-                for value in arguments {
+                for value in arguments.iter_mut() {
                     self.rewrite_expression(value, substitutions)?;
+                }
+                // `identity(7)` — a generic function called without explicit
+                // type arguments: infer them from the argument types.
+                //
+                // `Box(1)` (a constructor call that omitted its type arguments)
+                // is *not* inferred here: the declared variable type supplies
+                // them (see `Statement::Variable`), so an untyped `Box(1)` is
+                // still an error instead of silently picking `Object`.
+                if let Expression::Name(name) = callee.as_ref() {
+                    if let Some(template) = self.generic_functions.get(&name.text) {
+                        let inferred = self
+                            .infer_from_arguments(template, arguments)
+                            .ok_or_else(|| {
+                                err(format!(
+                                    "cannot infer type arguments for generic `{}`",
+                                    name.text
+                                ))
+                            })?;
+                        let concrete = self.enqueue(&name.text, &inferred, false);
+                        let _ = span;
+                        if let Expression::Name(target) = callee.as_mut() {
+                            target.text = concrete;
+                        }
+                    }
                 }
             }
             Expression::ListLiteral { elements, span } => {
@@ -637,6 +922,14 @@ fn infer_literal_element_type(elements: &[Expression], span: candle_source::Span
                 Expression::Bool { .. } => "bool",
                 Expression::Character { .. } => "char",
                 Expression::String { .. } => "String",
+                // `[Item("a", 1), Item("b", 2)]`：元素是构造调用，
+                // 元素类型就是那个类。之前一律 Object → List__Object，
+                // 于是 `alias xs = [Item(..)]` 在原生后端找不到 List__Item。
+                Expression::Call { callee, .. } => match callee.as_ref() {
+                    Expression::Name(name) if !matches!(name.text.as_str(),
+                        "int" | "double" | "bool" | "char" | "String") => name.text.as_str(),
+                    _ => "Object",
+                },
                 _ => "Object",
             };
             current = match current {

@@ -40,7 +40,7 @@ python scripts/audit-syntax.py
 
 - TokenKind：108 个；关键字：43 个；符号 Token：53 个（新增 `StarStar` = 106、`TildeSlash` = 107，追加在末尾，已有编号未重排）。
 - 源 Statement AST：17 个；源 Expression AST：28 个；内部 Expression AST：6 个。
-- grammar templates：45 个，当前 45/45 可解析。
+- grammar templates：46 个，当前 46/46 可解析。
 - `->` 没有 Candle 语法含义，但为保持 Rust/Bootstrap 稳定 Token ABI，保留 `ReservedArrow`（编号 101）；Parser 明确拒绝该 Token。当前生效的箭头语法是 `=>`。
 - 控制流设计已冻结：`continue` 为基础语法；`when` 是 Candle 的前测循环（对应传统 `while`）；暂不引入 `switch/case` 与 `enum`。
 
@@ -69,7 +69,7 @@ python scripts/audit-syntax.py
 | `if` | complete |
 | `implement` | semantic contract checking and interpreter/LLVM interface dispatch complete |
 | `import` | complete |
-| `in` | complete for synchronous for-in and asynchronous await-for |
+| `in` | synchronous for-in, asynchronous await-for and membership via contains |
 | `inherit` | hierarchy checking, inherited layout, constructors and dynamic dispatch complete |
 | `lambda` | complete for closures, recursion, value captures and shared mutable Cell captures |
 | `null` | complete for null constants, nullable references, null assertion and safe access paths currently covered by compiler tests |
@@ -117,7 +117,7 @@ python scripts/audit-syntax.py
 | List 字面量 `[...]` | Parser、类型推断、解释器、CIR、LLVM/Runtime complete |
 | Map 字面量 `{key: value}` | Parser、泛型推断、Semantic、解释器、CIR、LLVM/Runtime complete；不提供 Set 字面量 |
 | `const` 构造表达式 | Parser 接受 `const Type(...)` 并保留底层构造表达式，Semantic 负责常量合法性 |
-| `@deprecated` / `@override` / `@operator` | `@deprecated` emits W0001 at field/method/reflect use sites with optional message; `@override` checked; `@operator` supports arithmetic, comparison, and indexed `__get__`/`__set__` overloads on class instances across semantic/interpreter/CIR/LLVM |
+| `@deprecated` / `@override` / `@operator` | `@deprecated` emits W0001 at field/method/reflect use sites with optional message; `@override` checked; `@operator` supports [65 magic methods](OPERATORS.md) across semantic analysis, interpreter, CIR and LLVM |
 | `=>` | 普通函数、方法、lambda、static getter 与现有实例 getter 路径已支持 |
 | `parallel for` | Interpreter 保留顺序参考语义；Native 对 canonical `int i = start; i < end; i++` 多核 cyclic scheduling；自动识别单一外层 `int += contribution` 并使用 worker-local reduction，其他外层捕获继续拒绝；通用 atomic/shared object 待实现 |
 
@@ -130,14 +130,16 @@ python scripts/audit-syntax.py
 ## Prelude Object API
 
 - `runtimeType`: interpreter/CIR/LLVM/Runtime complete.
-- `hashCode`: stable identity hash for default objects.
+- `hashCode`: stable identity hash for default objects. Classes can provide `@operator __hash__`.
 - `toString()`: dynamic class override used by `print(object)`; default representation uses runtime class identity.
-- `==`: identity equality by default; `@operator __eq__` enables user value equality.
+- `==`: identity equality by default. Boolean `__eq__` and `__ne__` each supply the missing counterpart. Symbolic comparisons preserve the declared result type.
 
 ## grammar_template 实测
 
-- `grammar_template/**/*.candle` 当前共 45 个文件。
-- `candle-parser` 的 `parses_all_grammar_templates` 回归测试会递归读取全部模板，固定基线为 45 个文件；`cargo test --workspace` 默认执行。
-- `scripts/test-grammar-templates.ps1` 使用真实 `candlec emit ast` 命令逐文件验证，默认要求 45/45；失败时输出具体文件及诊断。
-- 当前验证结果：45/45 解析通过。
+顶层函数支持 `@register` 和 `@registerWrapper`，通过 `--mcp` 生成工具入口。参数说明、跨调用对象和传输选项见 [MCP 指南](MCP.md)。
+
+- `grammar_template/**/*.candle` 当前共 46 个文件，包含[函数工具注册与文档转发](../grammar_template/symbol/mcp_tools.candle)。
+- `candle-parser` 的 `parses_all_grammar_templates` 回归测试会递归读取全部模板，固定基线为 46 个文件。`cargo test --workspace` 默认执行。
+- `scripts/test-grammar-templates.ps1` 使用真实 `candlec emit ast` 命令逐文件验证，默认要求 46/46。失败时输出具体文件及诊断。
+- 当前验证结果为 46/46 解析通过。
 - 多字符文本统一使用双引号，单引号仅表示一个 Unicode 标量字符。

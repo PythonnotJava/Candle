@@ -1,195 +1,77 @@
-/// Panum 示例 2: 线性代数
-///
-/// 演示矩阵运算、分解、求解线性方程组
+/// Panum 线性代数回归示例。每个算例同时校验结果。
+import panum.linalg_bootstrap;
+
+void checkClose(double actual, double expected) {
+    if (!((actual - expected).abs() <= 0.0000000001)) {
+        print(actual);
+        print(expected);
+        throw MathRangeError("unexpected linear algebra result");
+    }
+}
+
+void checkMatrix(Array<double> actual, Array<double> expected) {
+    checkClose(LinAlg.norm(actual.sub(expected)), 0.0);
+}
 
 int main() {
-    print("=== Panum 线性代数示例 ===\n");
+    Array<double> A = Array<double>.from_nested([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]);
+    Array<double> At = LinAlg.transpose(A);
+    Array<double> gram = Array<double>.from_nested([[14.0, 32.0], [32.0, 77.0]]);
+    checkMatrix(LinAlg.matmul(A, At), gram);
+    checkMatrix(LinAlg.matmul_ex(A, A, trans_b: true), gram);
+    checkMatrix(LinAlg.matmul_ex(At, At, trans_a: true), gram);
+    checkMatrix(LinAlg.matmul_ex(At, A, trans_a: true, trans_b: true), gram);
+    checkClose(LinAlg.trace(gram), 91.0);
+    checkClose(LinAlg.norm(A), 91.0.sqrt());
+    checkClose(LinAlg.norm(A, ord: "1"), 9.0);
+    checkClose(LinAlg.norm(A, ord: "inf"), 15.0);
 
-    // ==================== 矩阵创建 ====================
-    print("--- 矩阵创建 ---");
+    Array<double> u = Array<double>.from_list([1.0, -2.0, 2.0]);
+    Array<double> v = Array<double>.from_list([4.0, 5.0, 6.0]);
+    checkClose(LinAlg.dot(u, v), 6.0);
+    checkClose(LinAlg.inner(u, v), 6.0);
+    checkClose(LinAlg.outer(u, v).get([1, 2]), -12.0);
+    checkClose(LinAlg.cross(u, v).get([0]), -22.0);
+    checkClose(LinAlg.vector_norm(u), 3.0);
+    checkClose(LinAlg.vector_norm(u, ord: 1.0), 5.0);
+    checkClose(LinAlg.vector_norm(u, ord: 3.0), 17.0.pow(1.0 / 3.0));
+    checkClose(LinAlg.vector_norm(Array<double>.zeros([0])), 0.0);
+    double big = 10.0.pow(210.0);
+    double tiny = 1.0 / big;
+    checkClose(LinAlg.vector_norm(Array<double>.from_list([3.0 * big, 4.0 * big])) / big, 5.0);
+    checkClose(LinAlg.vector_norm(Array<double>.from_list([3.0 * tiny, 4.0 * tiny])) / tiny, 5.0);
 
-    // 创建随机矩阵
-    Array<float> A = Array<float>.random([3, 3]);
-    print("随机矩阵 A [3x3]:");
-    print(A);
+    // 首个主元为零，求解和求逆必须正确交换两行，并且保留输入。
+    Array<double> M = Array<double>.from_nested([[0.0, 2.0], [1.0, 3.0]]);
+    Array<double> b = Array<double>.from_list([4.0, 7.0]);
+    Array<double> x = LinAlg.solve(M, b);
+    checkClose(x.get([0]), 1.0);
+    checkClose(x.get([1]), 2.0);
+    checkClose(b.get([0]), 4.0);
+    checkClose(LinAlg.det(M), -2.0);
+    checkClose(LinAlg.det(Array<double>.ones([3, 3])), 0.0);
+    bool rejected = false;
+    try { LinAlg.solve(Array<double>.ones([2, 2]), b); }
+    catch (error) { rejected = true; }
+    if (!rejected) { throw MathRangeError("singular system should fail"); }
+    checkMatrix(M.matmul(LinAlg.inv(M)), Array<double>.eye(2));
+    checkMatrix(LinAlg.matrix_power(M, -1), LinAlg.inv(M));
+    checkMatrix(LinAlg.matrix_power(M, 0), Array<double>.eye(2));
+    checkMatrix(LinAlg.matrix_power(M, 5), M.matmul(M).matmul(M).matmul(M).matmul(M));
 
-    // 创建单位矩阵
-    Array<float> I = Array<float>.eye(3);
-    print("\n单位矩阵 I:");
-    print(I);
-
-    // ==================== 矩阵运算（并行 BLAS）====================
-    print("\n--- 矩阵运算 ---");
-
-    Array<float> B = Array<float>.random([3, 3]);
-    print("矩阵 B:");
-    print(B);
-
-    // 矩阵乘法（并行 OpenBLAS）
-    Array<float> C = A.matmul(B);
-    print("\nA @ B:");
-    print(C);
-
-    // 矩阵加法
-    Array<float> D = A.add(B);
-    print("\nA + B:");
-    print(D);
-
-    // 矩阵转置
-    Array<float> A_t = A.transpose();
-    print("\nA^T:");
-    print(A_t);
-
-    // ==================== 向量运算 ====================
-    print("\n--- 向量运算 ---");
-
-    Array<float> v1 = Array<float>.from_list([1.0, 2.0, 3.0]);
-    Array<float> v2 = Array<float>.from_list([4.0, 5.0, 6.0]);
-
-    print("v1: ", v1);
-    print("v2: ", v2);
-
-    // 点积
-    float dot_prod = v1.dot(v2);
-    print("v1 · v2 = ", dot_prod);  // 32
-
-    // 外积
-    Array<float> outer_prod = v1.outer(v2);
-    print("v1 ⊗ v2:");
-    print(outer_prod);
-
-    // 向量范数
-    float norm = LinAlg.vector_norm(v1);
-    print("||v1|| = ", norm);
-
-    // ==================== 矩阵分解 ====================
-    print("\n--- 矩阵分解 ---");
-
-    // 创建对称正定矩阵
-    Array<float> M = Array<float>.from_nested([
-        [4.0, 2.0, 1.0],
-        [2.0, 3.0, 1.0],
-        [1.0, 1.0, 2.0]
-    ]);
-    print("对称正定矩阵 M:");
-    print(M);
-
-    // Cholesky 分解
-    Array<float> L = LinAlg.cholesky(M);
-    print("\nCholesky 分解 L (M = L @ L^T):");
-    print(L);
-
-    // QR 分解
-    (Array<float> Q, Array<float> R) = LinAlg.qr(M);
-    print("\nQR 分解:");
-    print("Q (正交矩阵):");
-    print(Q);
-    print("R (上三角矩阵):");
-    print(R);
-
-    // SVD 分解
-    (Array<float> U, Array<float> Sigma, Array<float> V) = LinAlg.svd(M);
-    print("\nSVD 分解:");
-    print("U:");
-    print(U);
-    print("Sigma (奇异值):");
-    print(Sigma);
-    print("V:");
-    print(V);
-
-    // 特征值分解
-    (Array<float> eigenvalues, Array<float> eigenvectors) = LinAlg.eig(M);
-    print("\n特征值分解:");
-    print("特征值:");
-    print(eigenvalues);
-    print("特征向量:");
-    print(eigenvectors);
-
-    // ==================== 线性方程组求解 ====================
-    print("\n--- 求解线性方程组 Ax = b ---");
-
-    Array<float> A_sys = Array<float>.from_nested([
-        [3.0, 1.0, 1.0],
-        [1.0, 3.0, 1.0],
-        [1.0, 1.0, 3.0]
-    ]);
-    Array<float> b = Array<float>.from_list([5.0, 7.0, 9.0]);
-
-    print("系数矩阵 A:");
-    print(A_sys);
-    print("常数向量 b:");
-    print(b);
-
-    // 求解
-    Array<float> x = LinAlg.solve(A_sys, b);
-    print("\n解 x:");
-    print(x);
-
-    // 验证 Ax
-    Array<float> Ax = A_sys.matmul(x.reshape([3, 1]));
-    print("验证 Ax:");
-    print(Ax);
-
-    // ==================== 矩阵求逆 ====================
-    print("\n--- 矩阵求逆 ---");
-
-    Array<float> A_inv = LinAlg.inv(A_sys);
-    print("A 的逆矩阵:");
-    print(A_inv);
-
-    // 验证 A @ A^-1 = I
-    Array<float> identity = A_sys.matmul(A_inv);
-    print("验证 A @ A^-1:");
-    print(identity);
-
-    // ==================== 矩阵性质 ====================
-    print("\n--- 矩阵性质 ---");
-
-    // 行列式
-    float det = LinAlg.det(A_sys);
-    print("行列式: ", det);
-
-    // 迹
-    float tr = LinAlg.trace(A_sys);
-    print("迹: ", tr);
-
-    // 秩
-    int rank = LinAlg.rank(A_sys);
-    print("秩: ", rank);
-
-    // 条件数
-    float cond = LinAlg.cond(A_sys);
-    print("条件数: ", cond);
-
-    // 范数
-    float norm_fro = LinAlg.norm(A_sys, ord: "fro");
-    float norm_2 = LinAlg.norm(A_sys, ord: "2");
-    print("Frobenius 范数: ", norm_fro);
-    print("2-范数: ", norm_2);
-
-    // ==================== 最小二乘 ====================
-    print("\n--- 最小二乘拟合 ---");
-
-    // 过定方程组（数据点多于未知数）
-    Array<float> A_over = Array<float>.random([10, 3]);
-    Array<float> b_over = Array<float>.random([10]);
-
-    // 最小二乘解
-    Array<float> x_lstsq = LinAlg.lstsq(A_over, b_over);
-    print("最小二乘解:");
-    print(x_lstsq);
-
-    // ==================== 大规模矩阵运算性能测试 ====================
-    print("\n--- 性能测试：1000x1000 矩阵乘法 ---");
-
-    Array<float> large_A = Array<float>.random([1000, 1000]);
-    Array<float> large_B = Array<float>.random([1000, 1000]);
-
-    print("开始并行矩阵乘法...");
-    // 并行 BLAS 加速
-    Array<float> large_C = large_A.matmul(large_B);
-    print("完成！结果矩阵形状: ", large_C.shape);
-
-    print("\n=== 线性代数示例完成 ===");
+    Array<double> rectangular = Array<double>.from_nested([[1.0, 2.0, 0.0], [2.0, 1.0, 0.0]]);
+    checkClose(LinAlg.norm(rectangular, ord: "2"), 3.0);
+    checkClose(LinAlg.cond(rectangular.transpose()), 3.0);
+    if (LinAlg.rank(rectangular) != 2 || LinAlg.rank(Array<double>.ones([3, 2])) != 1) {
+        throw MathRangeError("wrong matrix rank");
+    }
+    Array<double> L = LinAlg.cholesky(gram);
+    checkMatrix(L.matmul(L.transpose()), gram);
+    Array<double> solution = LinAlg.lstsq(At, Array<double>.from_list([5.0, 7.0, 9.0]));
+    checkClose(solution.get([0]), 1.0);
+    checkClose(solution.get([1]), 1.0);
+    Array<double> nilpotent = Array<double>.from_nested([[0.0, 3.0], [0.0, 0.0]]);
+    checkMatrix(LinAlg.matrix_exp(nilpotent), Array<double>.eye(2).add(nilpotent));
+    print("Panum LinAlg OK");
     return 0;
 }

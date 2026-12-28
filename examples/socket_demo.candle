@@ -1,0 +1,53 @@
+/// 自包含的 TCP、UDP 回环示例。只绑定本机，端口由系统分配。
+import net.socket;
+
+int main() {
+    String local = "127.0.0.1";
+    ServerSocket listener = ServerSocket.bind(local, 0, timeoutMs: 2000);
+    Socket client = Socket.connect(local, listener.port(), timeoutMs: 2000);
+    Socket server = listener.accept();
+    try {
+        if (server.peerPort() != client.port() || client.peerPort() != listener.port()) { return 1; }
+        if (client.peerAddress() != local || server.address() != local) { return 2; }
+        client.setNoDelay(true);
+        client.setTimeout(2000);
+        client.write("你好");
+        client.writeBytes([0, 128, 255]);
+        client.shutdownWrite();
+        if (Utf8.decode(server.readExactly(6)) != "你好") { return 3; }
+        List<int> bytes = server.readExactly(3);
+        if (bytes[0] != 0 || bytes[1] != 128 || bytes[2] != 255) { return 4; }
+        if (server.read(64).length != 0) { return 5; }
+        server.write("ok");
+        if (Utf8.decode(client.readExactly(2)) != "ok") { return 6; }
+    } final {
+        client.close();
+        server.close();
+        listener.close();
+    }
+    client.close();
+    if (client.isOpen() || server.isOpen() || listener.isOpen()) { return 7; }
+
+    UdpSocket sender = UdpSocket.bind(local, 0);
+    UdpSocket receiver = UdpSocket.bind(local, 0, timeoutMs: 2000);
+    int caught = 0;
+    try {
+        sender.sendTo(local, receiver.port(), Utf8.encode("烛"));
+        Datagram message = receiver.receive();
+        if (message.address != local || message.port != sender.port() || message.text() != "烛") {
+            return 8;
+        }
+        receiver.sendTo(message.address, message.port, List<int>());
+        if (sender.receive().data.length != 0) { return 9; }
+        receiver.setTimeout(15);
+        try { receiver.receive(); } catch (SocketException e) { if (e.timedOut) { caught++; } }
+    } final {
+        receiver.close();
+        sender.close();
+    }
+    try { client.read(1); } catch (SocketException e) { caught++; }
+    try { Socket.connect(local, 65536); } catch (SocketException e) { caught++; }
+    if (caught != 3) { return 10; }
+    print("socket-ok");
+    return 0;
+}

@@ -9,6 +9,7 @@ rust-version.workspace = true
 candle-source.workspace = true
 candle-diagnostics.workspace = true
 candle-ast.workspace = true
+candle-stdlib.workspace = true
 
 [dev-dependencies]
 candle-lexer.workspace = true

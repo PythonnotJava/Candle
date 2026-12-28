@@ -1,0 +1,58 @@
+/// 每个任务只写自己的时间记录。所有输出都放到 join 后，避免打印改变时序。
+final class Window {
+    int start = 0;
+    int end = 0;
+    int published = 0;
+}
+
+void run(int independentMs) {
+    Window producer = Window();
+    Window a = Window();
+    Window b = Window();
+    Window c = Window();
+    int zero = now();
+    parallel {
+        section {
+            producer.start = now() - zero;
+            sleep(40);
+            signal(ready) {
+                producer.published = now() - zero;
+            }
+            sleep(100);
+            producer.end = now() - zero;
+        }
+        delay(ready) section {
+            a.start = now() - zero;
+            sleep(80);
+            a.end = now() - zero;
+        }
+        delay(ready) section {
+            b.start = now() - zero;
+            sleep(80);
+            b.end = now() - zero;
+        }
+        section {
+            c.start = now() - zero;
+            sleep(independentMs);
+            c.end = now() - zero;
+        }
+    }
+    int joined = now() - zero;
+    print(producer.start);
+    print(producer.published);
+    print(producer.end);
+    print(a.start);
+    print(a.end);
+    print(b.start);
+    print(b.end);
+    print(c.start);
+    print(c.end);
+    print(joined);
+}
+
+int main() {
+    print(Parallel.maxWorkers());
+    run(70);
+    run(240);
+    return 0;
+}

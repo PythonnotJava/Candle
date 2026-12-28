@@ -1,0 +1,109 @@
+class Digits {
+    int n;
+    Digits(this.n);
+
+    @operator int __call__(int a, int b) => this.n + a * b;
+    @operator int __len__() => this.n;
+    @operator bool __contains__(int x) => x >= 1 && x <= this.n;
+    @operator int __int__() => this.n;
+    @operator double __double__() => this.n + 0.5;
+    @operator bool __bool__() => this.n > 0;
+    @operator int __hash__() => this.n * 17;
+    @operator String __str__() => "digits-" + this.n.toString();
+    @operator String __repr__() => "Digits(" + this.n.toString() + ")";
+    @operator String __format__(String spec) => "[" + spec + this.n.toString() + "]";
+    @operator DigitCursor __iter__() => DigitCursor(this.n);
+}
+
+class DigitCursor {
+    int limit;
+    int current = 0;
+    DigitCursor(this.limit);
+    @operator bool __next__() {
+        if (this.current >= this.limit) { return false; }
+        this.current++;
+        return true;
+    }
+}
+
+class NullableCursor {
+    int pos = -1;
+    @operator NullableCursor __iter__() => this;
+    @operator int? __next__() {
+        if (this.pos >= 3) { return null; }
+        this.pos++;
+        return this.pos;
+    }
+}
+
+class FlagCursor {
+    bool done = false;
+    @operator FlagCursor __iter__() => this;
+    @operator bool? __next__() {
+        if (this.done) { return null; }
+        this.done = true;
+        return false;
+    }
+}
+
+class NamedCall {
+    @operator int __call__({int scale = 2, int offset = 3}) => scale * 10 + offset;
+}
+
+class Batch {
+    @operator List<int> __iter__() => [0, 2, 5];
+}
+
+class Holder {
+    Digits field;
+    Holder(this.field);
+}
+
+void verifyMagic(bool ok, String label) {
+    if (!ok) { throw MathRangeError("operator protocol " + label); }
+}
+
+int main() {
+    Digits d = Digits(4);
+    verifyMagic(d(2, 3) == 10 && Digits(1)(2, 3) == 7, "call");
+    NamedCall fn = NamedCall();
+    verifyMagic(fn() == 23 && fn(offset: 4, scale: 8) == 84, "call defaults");
+    verifyMagic(NamedCall()(scale: 9) == 93, "temporary named call");
+    Holder holder = Holder(d);
+    verifyMagic(holder.field(2, 3) == 10, "callable field");
+    verifyMagic(len(d) == 4 && d.length == 4, "len");
+    verifyMagic(3 in d && !(5 in d) && d.contains(3) && contains(d, 2), "contains");
+    verifyMagic(int(d) == 4 && double(d) == 4.5 && bool(d), "conversions");
+    verifyMagic(hash(d) == 68 && d.hashCode == 68, "hash");
+    verifyMagic(str(d) == "digits-4" && d.toString() == "digits-4", "str");
+    verifyMagic(repr(d) == "Digits(4)" && format(d, "v") == "[v4]", "repr format");
+    verifyMagic("value=" + d == "value=digits-4", "concat");
+    verifyMagic(f"item {d}" == "item [4]", "interpolation");
+    verifyMagic(f"{d:hi}" == "[hi4]", "format spec");
+    verifyMagic(f"{d:#.2f}" == "[#.2f4]", "raw spec");
+    verifyMagic(String(d) == "digits-4" && d.toBool(), "explicit conversions");
+    print(d);
+    DigitCursor cursor = iter(d);
+    verifyMagic(next(cursor) && cursor.current == 1, "manual next");
+    int total = 0;
+    for (int i in d) {
+        if (i == 2) { continue; }
+        total += i;
+    }
+    verifyMagic(total == 8, "foreach");
+    int sum = 0;
+    int count = 0;
+    for (int i in NullableCursor()) { sum += i; count++; }
+    verifyMagic(count == 4 && sum == 6, "nullable next");
+    int flags = 0;
+    for (bool flag in FlagCursor()) {
+        verifyMagic(!flag, "nullable false");
+        flags++;
+    }
+    verifyMagic(flags == 1, "nullable false count");
+    int batched = 0;
+    for (int item in Batch()) { batched += item; }
+    verifyMagic(batched == 7, "list iterator");
+    print("operator-protocols-ok");
+    return 0;
+}

@@ -1,0 +1,93 @@
+/// receive() 返回的消息快照。kind 可为 text、binary、ping、pong、close、timeout 或 error。
+/// 文本与关闭原因保存在 text，二进制及控制帧载荷保存在 bytes，关闭码为 code。
+final class WebSocketMessage {
+    String kind;
+    String text;
+    List<int> bytes;
+    int code;
+
+    WebSocketMessage(this.kind, this.text, this.bytes, this.code);
+}
+
+/// 同步 WebSocket。每条连接一次处理一个操作，不同连接可以并行使用。
+/// connect 支持 ws:// 和 wss://，后者校验证书与主机名。
+final class WebSocket {
+    int _id;
+    String lastError;
+
+    WebSocket(int id) {
+        this._id = id;
+        this.lastError = stdWsLastError();
+    }
+
+    static WebSocket connect(String url, {int timeoutMs = 5000, int maxFrameBytes = 1048576}) {
+        return WebSocket(stdWsConnect(url, timeoutMs, maxFrameBytes));
+    }
+
+    bool isOpen() { return stdWsOpen(this._id); }
+
+    bool sendText(String text) {
+        bool ok = stdWsSendText(this._id, text);
+        this.lastError = stdWsLastError();
+        return ok;
+    }
+
+    bool _send(int opcode, List<int> payload) {
+        bool ok = stdWsSendBytes(this._id, opcode, payload);
+        this.lastError = stdWsLastError();
+        return ok;
+    }
+
+    bool sendBinary(List<int> bytes) { return this._send(2, bytes); }
+    bool ping(List<int> bytes) { return this._send(9, bytes); }
+    bool pong(List<int> bytes) { return this._send(10, bytes); }
+
+    /// 收到 ping 时自动回复 pong。timeout 后可继续读取，其他错误见 lastError。
+    WebSocketMessage receive() {
+        String kind = stdWsReceive(this._id);
+        this.lastError = stdWsLastError();
+        return WebSocketMessage(kind, stdWsTakeText(), stdWsTakeBytes(), stdWsCloseCode());
+    }
+
+    bool close({int code = 1000, String reason = ""}) {
+        bool ok = stdWsClose(this._id, code, reason);
+        this.lastError = stdWsLastError();
+        return ok;
+    }
+}
+
+/// 明文 ws:// 服务端。port 传 0 时由系统分配端口，通过 port() 查询。
+final class WebSocketServer {
+    int _id;
+    String lastError;
+
+    WebSocketServer(int id) {
+        this._id = id;
+        this.lastError = stdWsLastError();
+    }
+
+    static WebSocketServer bind(String host, int port, {int timeoutMs = 5000, int maxFrameBytes = 1048576}) {
+        return WebSocketServer(stdWsBind(host, port, timeoutMs, maxFrameBytes));
+    }
+
+    bool isOpen() { return stdWsOpen(this._id); }
+
+    int port() {
+        int value = stdWsPort(this._id);
+        this.lastError = stdWsLastError();
+        return value;
+    }
+
+    /// 超时或握手失败时返回关闭的连接，监听器可再次 accept。
+    WebSocket accept() {
+        WebSocket peer = WebSocket(stdWsAccept(this._id));
+        this.lastError = peer.lastError;
+        return peer;
+    }
+
+    bool close() {
+        bool ok = stdWsClose(this._id, 1000, "");
+        this.lastError = stdWsLastError();
+        return ok;
+    }
+}

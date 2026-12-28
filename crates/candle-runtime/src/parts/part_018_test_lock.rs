@@ -16,7 +16,90 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn managed_object_size_stays_within_64_bytes() {
+        assert!(std::mem::size_of::<CandleObject>() <= 64,
+            "CandleObject {} bytes, payload {}, string {}",
+            std::mem::size_of::<CandleObject>(),
+            std::mem::size_of::<ObjectPayload>(),
+            std::mem::size_of::<ManagedString>());
+    }
+
+    #[test]
+    fn small_slots_preserve_bounds_and_trace_last_reference() {
+        let _guard = test_lock();
+        candle_rt_gc_shutdown();
+        for fields in [1, 3, 4, 5, 64] {
+            let last = fields - 1;
+            let mut instance = candle_rt_object_new(1000, fields, 1 << last);
+            unsafe { candle_rt_gc_add_root(&mut instance) };
+            let child = heap_string("child".into());
+            unsafe {
+                candle_rt_object_set_ref(instance, last, child);
+                candle_rt_object_set_i64(instance, fields, 42);
+                assert_eq!(candle_rt_object_get_i64(instance, fields), 0);
+            }
+            assert_eq!(candle_rt_gc_collect(), 0);
+            assert_eq!(unsafe { candle_rt_object_get_ref(instance, last) }, child);
+            unsafe { candle_rt_gc_remove_root(&mut instance) };
+            assert_eq!(candle_rt_gc_collect(), 2);
+        }
+    }
+
+    #[test]
+    fn exception_message_survives_stress_during_construction() {
+        let _guard = test_lock();
+        candle_rt_gc_shutdown();
+        candle_rt_gc_set_stress(true);
+        set_typed_exception(TYPE_RANGE_ERROR, "invalid range");
+        candle_rt_gc_collect();
+        assert_eq!(candle_rt_gc_live_objects(), 2);
+        let exception = candle_rt_exception_take();
+        let message = unsafe { candle_rt_object_get_ref(exception, 0) };
+        assert_eq!(string_bytes(message), Some(&b"invalid range"[..]));
+        candle_rt_gc_set_stress(false);
+        candle_rt_gc_shutdown();
+    }
+
+    #[test]
+    fn publishing_wakes_all_consumers_before_producer_returns() {
+        use super::parallel_signals::{candle_rt_parallel_signal, run};
+        struct Probe {
+            count: AtomicUsize,
+            early: AtomicBool,
+        }
+        unsafe extern "C" fn producer(env: *mut CandleObject) {
+            let probe = unsafe { &*env.cast::<Probe>() };
+            candle_rt_parallel_signal(0);
+            candle_rt_parallel_signal(0);
+            let deadline = Instant::now() + Duration::from_secs(3);
+            blocking_io(|| {
+                while probe.count.load(Ordering::Acquire) < 2 && Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            });
+            probe.early.store(probe.count.load(Ordering::Acquire) == 2, Ordering::Release);
+        }
+        unsafe extern "C" fn consumer(env: *mut CandleObject) {
+            let probe = unsafe { &*env.cast::<Probe>() };
+            probe.count.fetch_add(1, Ordering::AcqRel);
+        }
+        let _guard = test_lock();
+        let probe = Probe { count: AtomicUsize::new(0), early: AtomicBool::new(false) };
+        let env = std::ptr::from_ref(&probe) as usize;
+        let tasks = [
+            (producer as *const () as usize, env),
+            (consumer as *const () as usize, env),
+            (consumer as *const () as usize, env),
+        ];
+        assert!(run(&tasks, &[1, 2], 3));
+        assert!(probe.early.load(Ordering::Acquire));
+        assert_eq!(probe.count.load(Ordering::Acquire), 2);
+    }
+
+    #[test]
     fn parallel_for_uses_worker_local_integer_reduction() {
+        let _guard = test_lock();
         let total =
             parallel_for_reduce_add_with_workers(reduction_value as *const () as usize, 0, 100, 4);
         assert_eq!(total, Some(5050));
@@ -24,6 +107,65 @@ mod tests {
             parallel_for_reduce_add_with_workers(reduction_value as *const () as usize, 5, 5, 4,),
             Some(0)
         );
+    }
+
+    unsafe extern "C" fn identity(index: i64) -> i64 {
+        index
+    }
+
+    #[test]
+    fn parallel_reductions_handle_range_edges_and_wrapping() {
+        let _guard = test_lock();
+        let task = identity as *const () as usize;
+        let end = i64::MAX;
+        let start = end - 7;
+        assert_eq!(parallel_range_len(i64::MIN, end), usize::MAX);
+        let combine: [fn(i64, i64) -> i64; 4] =
+            [i64::wrapping_add, i64::wrapping_mul, i64::min, i64::max];
+        for (op, neutral) in [0, 1, i64::MAX, i64::MIN].into_iter().enumerate() {
+            for (lo, hi) in [(start, end), (i64::MIN, i64::MIN + 9), (end, i64::MIN)] {
+                let expected = (lo..hi).fold(neutral, combine[op]);
+                for workers in [1, 4] {
+                    assert_eq!(
+                        parallel_for_reduce_with_workers(task, lo, hi, workers, op as i64),
+                        Some(expected)
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn repeated_teams_reuse_threads_and_skip_unnecessary_collection() {
+        let _guard = test_lock();
+        candle_rt_gc_shutdown();
+        let team = || run_parallel_team(2, |_, _| std::thread::current().id()).unwrap();
+        let initial = team();
+        assert_ne!(initial[0], initial[1]);
+        assert_eq!(initial, team());
+        assert_eq!(candle_rt_gc_collection_count(), 0);
+    }
+
+    #[test]
+    fn nested_workers_join_and_keep_outer_roots_alive_under_stress() {
+        let _guard = test_lock();
+        candle_rt_gc_shutdown();
+        candle_rt_gc_set_stress(true);
+        for _ in 0..8 {
+            let values = run_parallel_team(2, |_, _| {
+                let mut live = unsafe { string("outer root") };
+                unsafe { candle_rt_gc_add_root(&mut live) };
+                let tasks = [(allocate_during_parallel_region as *const () as usize, 0); 3];
+                assert!(parallel_run_with_workers(&tasks, 2));
+                let kind = candle_rt_object_type(live);
+                unsafe { candle_rt_gc_remove_root(&mut live) };
+                kind
+            });
+            assert_eq!(values, Some(vec![TYPE_STRING, TYPE_STRING]));
+        }
+        assert_eq!(candle_rt_gc_live_objects(), 0);
+        assert_eq!(candle_rt_gc_root_count(), 0);
+        candle_rt_gc_shutdown();
     }
 
     #[test]
@@ -99,7 +241,7 @@ mod tests {
     static PARALLEL_ACTIVE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     static PARALLEL_PEAK: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-    unsafe extern "C" fn allocate_during_parallel_region() {
+    unsafe extern "C" fn allocate_during_parallel_region(_: *mut CandleObject) {
         for _ in 0..32 {
             let _ = unsafe { string("parallel allocation") };
         }
@@ -110,7 +252,8 @@ mod tests {
         let _guard = test_lock();
         candle_rt_gc_shutdown();
         candle_rt_gc_set_stress(true);
-        let tasks = vec![allocate_during_parallel_region as *const () as usize; 4];
+        // `(code pointer, environment)` — these test tasks ignore the env.
+        let tasks = vec![(allocate_during_parallel_region as *const () as usize, 0usize); 4];
         assert!(parallel_run_with_workers(&tasks, 4));
         assert!(!parallel_region_active());
         assert_eq!(candle_rt_gc_live_objects(), 0);
@@ -118,7 +261,7 @@ mod tests {
         candle_rt_gc_shutdown();
     }
 
-    unsafe extern "C" fn observe_parallel_overlap() {
+    unsafe extern "C" fn observe_parallel_overlap(_: *mut CandleObject) {
         let active = PARALLEL_ACTIVE.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
         PARALLEL_PEAK.fetch_max(active, std::sync::atomic::Ordering::SeqCst);
         std::thread::sleep(Duration::from_millis(20));
@@ -128,7 +271,7 @@ mod tests {
     #[test]
     fn parallel_worker_team_respects_limit_and_overlaps_tasks() {
         let _guard = test_lock();
-        let tasks = vec![observe_parallel_overlap as *const () as usize; 4];
+        let tasks = vec![(observe_parallel_overlap as *const () as usize, 0usize); 4];
         PARALLEL_ACTIVE.store(0, std::sync::atomic::Ordering::SeqCst);
         PARALLEL_PEAK.store(0, std::sync::atomic::Ordering::SeqCst);
         assert!(parallel_run_with_workers(&tasks, 1));
@@ -231,6 +374,33 @@ mod tests {
         candle_rt_gc_shutdown();
     }
 
+    /// Regression: a worker thread that touches the exception API registers its
+    /// `thread_local` slot as a GC root. When the thread ends, the TLS block is
+    /// released — so the root address dangles and the next `collect()` reads
+    /// freed memory (observed as an access violation 0xC0000005 in
+    /// `examples/parallel_gc_stress.candle`, ~50% of runs).
+    ///
+    /// `PendingExceptionSlot::drop` now unregisters it.
+    #[test]
+    fn a_dead_worker_thread_does_not_leave_a_dangling_gc_root() {
+        let _guard = test_lock();
+        candle_rt_gc_shutdown();
+        let before = candle_rt_gc_root_count();
+        let worker = std::thread::spawn(|| {
+            candle_rt_exception_set(std::ptr::null_mut());
+            assert!(candle_rt_gc_root_count() > 0, "worker should register its slot");
+        });
+        worker.join().expect("worker thread");
+        assert_eq!(
+            candle_rt_gc_root_count(),
+            before,
+            "the finished thread's TLS root must be unregistered"
+        );
+        // Collecting now must not read the freed TLS block.
+        let _ = candle_rt_gc_collect();
+        candle_rt_gc_shutdown();
+    }
+
     #[test]
     fn gc_shutdown_clears_timers_exceptions_roots_and_heap() {
         let _guard = test_lock();
@@ -252,6 +422,39 @@ mod tests {
         assert!(scheduler.ready.is_empty());
         assert!(scheduler.timers.is_empty());
         assert_eq!(scheduler.next_timer_sequence, 0);
+    }
+
+    #[test]
+    fn pending_exception_is_rooted_after_runtime_restart() {
+        let _guard = test_lock();
+        candle_rt_gc_shutdown();
+        let error = unsafe { string("restart") };
+        candle_rt_exception_set(error);
+        candle_rt_gc_collect();
+        let caught = candle_rt_exception_take();
+        assert_eq!(candle_rt_object_type(caught), TYPE_STRING);
+        candle_rt_gc_shutdown();
+    }
+
+    unsafe extern "C" fn throw_in_worker(_: *mut CandleObject) {
+        candle_rt_exception_set(unsafe { string("worker failure") });
+    }
+
+    #[test]
+    fn worker_exception_survives_collection_between_throw_and_join() {
+        let _guard = test_lock();
+        candle_rt_gc_shutdown();
+        candle_rt_gc_set_stress(true);
+        for workers in [1, 2, 2] {
+            let tasks = [(throw_in_worker as *const () as usize, 0); 2];
+            assert!(parallel_run_with_workers(&tasks, workers));
+            let caught = candle_rt_exception_take();
+            assert_eq!(candle_rt_object_type(caught), TYPE_STRING);
+            assert_eq!(managed_string_bytes(caught).as_deref(), Some(&b"worker failure"[..]));
+            assert_eq!(candle_rt_gc_collect(), 1);
+            assert_eq!(candle_rt_gc_root_count(), 0);
+        }
+        candle_rt_gc_shutdown();
     }
 
     #[test]
@@ -426,10 +629,7 @@ mod tests {
     }
 
     unsafe extern "C" fn stream_test_resume(stream: *mut CandleObject) {
-        let state = match &unsafe { &*stream }.payload {
-            ObjectPayload::Stream { suspend_state, .. } => *suspend_state,
-            _ => return,
-        };
+        let state = candle_rt_stream_resume_state(stream);
         if state == 0 {
             candle_rt_stream_yield(stream, 42, false, 1);
         } else {
@@ -586,6 +786,22 @@ mod tests {
     }
 
     #[test]
+    fn async_frame_keeps_references_beyond_the_inline_mask() {
+        let _guard = test_lock();
+        candle_rt_gc_shutdown();
+        let mut future = candle_rt_async_future_new(200, complete_async, 66, 0);
+        unsafe { candle_rt_gc_add_root(&mut future) };
+        let child = candle_rt_object_new(201, 0, 0);
+        candle_rt_async_set_slot(future, 64, child as usize as u64);
+        candle_rt_async_set_slot(future, 65, u64::MAX);
+        assert_eq!(candle_rt_gc_collect(), 0);
+        candle_rt_async_set_slot(future, 64, 0);
+        assert_eq!(candle_rt_gc_collect(), 1);
+        unsafe { candle_rt_gc_remove_root(&mut future) };
+        assert_eq!(candle_rt_gc_collect(), 1);
+    }
+
+    #[test]
     fn async_frame_is_scheduled_and_keeps_slots() {
         let _guard = test_lock();
         candle_rt_gc_shutdown();
@@ -644,7 +860,7 @@ mod tests {
         // With stress mode, every allocation in the parallel region requests a
         // safepoint. Workers should cooperatively collect between iterations
         // rather than deferring everything to the post-join collection.
-        let tasks = vec![allocate_during_parallel_region as *const () as usize; 4];
+        let tasks = vec![(allocate_during_parallel_region as *const () as usize, 0usize); 4];
         assert!(parallel_run_with_workers(&tasks, 4));
         // After join, the final collection in ParallelRegionGuard::drop fires.
         // If safepoints worked, mid-region collections also happened.
@@ -696,6 +912,37 @@ mod tests {
     }
 
     #[test]
+    fn worker_stack_roots_survive_gc_and_nested_teams_then_retire() {
+        let _guard = test_lock();
+        candle_rt_gc_shutdown();
+        candle_rt_gc_set_stress(true);
+        let before = candle_rt_gc_root_count();
+        for _ in 0..3 {
+            let completed = run_parallel_team(4, |id, _| {
+                let mut slot = heap_string(format!("worker-{id}"));
+                unsafe { candle_rt_gc_add_root(&mut slot) };
+                // Nested inline jobs cannot unregister the parent's slots.
+                run_parallel_team(1, |_, _| {
+                    let mut inner = heap_string("inner".into());
+                    unsafe { candle_rt_gc_add_root(&mut inner) };
+                    candle_rt_gc_collect();
+                    safepoint_barrier_poll();
+                    assert_eq!(string_bytes(inner).unwrap(), b"inner");
+                    unsafe { candle_rt_gc_remove_root(&mut inner) };
+                }).unwrap();
+                assert_eq!(string_bytes(slot).unwrap(), format!("worker-{id}").as_bytes());
+                unsafe { candle_rt_gc_remove_root(&mut slot) };
+                set_typed_exception(TYPE_RANGE_ERROR, "temporary");
+                assert!(!candle_rt_exception_take().is_null());
+            });
+            assert_eq!(completed.unwrap().len(), 4);
+            assert_eq!(candle_rt_gc_root_count(), before);
+            assert!(heap().lock().unwrap().worker_roots.is_empty());
+        }
+        candle_rt_gc_shutdown();
+    }
+
+    #[test]
     fn atomic_int_concurrent_add() {
         let _guard = test_lock();
         candle_rt_gc_shutdown();
@@ -717,6 +964,47 @@ mod tests {
             }
         });
         assert_eq!(candle_rt_atomic_int_load(atom), 4000);
+        candle_rt_gc_shutdown();
+    }
+
+    #[test]
+    fn string_lists_keep_intermediate_elements_alive_under_gc_stress() {
+        let _guard = test_lock();
+        candle_rt_gc_shutdown();
+        candle_rt_gc_set_stress(true);
+        let items: Vec<_> = (0..128).map(|i| format!("item-{i}")).collect();
+        let list = std_list(items.clone(), 4242);
+        assert_eq!(list_of_strings(list), items);
+        candle_rt_gc_set_stress(false);
+        candle_rt_gc_shutdown();
+    }
+
+    #[test]
+    fn reference_collection_rejects_non_pointer_words_without_dereferencing_them() {
+        let _guard = test_lock();
+        candle_rt_gc_shutdown();
+        let item = heap_string("a".into()) as u64;
+        let words = [2, u64::MAX, item];
+        assert_eq!(collection_position(words.into_iter(), 3, true), None);
+        assert_eq!(collection_position(words.into_iter(), item, true), Some(2));
+        candle_rt_gc_shutdown();
+    }
+
+    #[test]
+    fn string_membership_and_removal_use_value_equality() {
+        let _guard = test_lock();
+        candle_rt_gc_shutdown();
+        let list = std_list(vec!["same".into()], 4242);
+        let set = candle_rt_set_new(4243, true);
+        let first = heap_string("same".into()) as u64;
+        let second = heap_string("same".into()) as u64;
+        assert!(candle_rt_list_contains(list, first));
+        assert!(candle_rt_list_remove(list, second));
+        assert!(candle_rt_set_add(set, first));
+        assert!(!candle_rt_set_add(set, second));
+        assert!(candle_rt_set_contains(set, second));
+        assert!(candle_rt_set_remove(set, second));
+        assert_eq!(candle_rt_set_length(set), 0);
         candle_rt_gc_shutdown();
     }
 }

@@ -1,0 +1,64 @@
+/// String 标准库回归。直接运行或加 --backend interpreter，成功返回 0。
+void expectStringCase(bool ok, String name) {
+    if (!ok) {
+        throw "String check failed: " + name;
+    }
+}
+
+int main() {
+    // 字符位置使用 Unicode 标量下标。组合附标单独占一个位置。
+    String text = "烛🕯abc烛🕯";
+    expectStringCase("é🕯".indexOf("🕯") == 2, "combining mark");
+    expectStringCase(text.indexOf("abc") == 2, "indexOf Unicode");
+    expectStringCase(text.indexOfFrom("烛", 1) == 5 && text.indexOfFrom("烛", 6) == -1, "start position");
+    expectStringCase(text.indexOfFrom("", 7) == 7 && text.indexOfFrom("", 8) == -1, "start at end");
+    expectStringCase(text.lastIndexOf("烛🕯") == 5, "lastIndexOf Unicode");
+    expectStringCase("ababa".lastIndexOf("aba") == 2, "overlapping match");
+    expectStringCase(text.indexOf("") == 0 && text.lastIndexOf("") == 7, "empty needle");
+    expectStringCase(text.indexOf("z") == -1 && text.lastIndexOf("z") == -1, "missing");
+    expectStringCase(text.startsWith("烛🕯") && text.endsWith("c烛🕯"), "prefix and suffix");
+    expectStringCase(text.containsSlow("🕯a") && !text.containsSlow("a🕯"), "contains");
+    expectStringCase(text.charAt(1) == "🕯" && text.charAt(-1) == "" && text.charAt(7) == "", "charAt");
+
+    // 按字面值替换。空模式命中每个字符边界，替换结果不再参与匹配。
+    expectStringCase("烛🕯".replaceAll("", "-") == "-烛-🕯-", "empty pattern");
+    expectStringCase("".replaceAll("", "/") == "/", "empty source");
+    expectStringCase("abc".replaceFirst("", "!") == "!abc", "empty first");
+    expectStringCase("a.a.a".replaceFirst(".", "$1") == "a$1a.a", "literal replacement");
+    expectStringCase("aaa".replaceAll("aa", "x") == "xa", "non-overlapping");
+    expectStringCase("abc".replaceAll("b", "") == "ac", "delete");
+    expectStringCase("aa".replaceAll("a", "aa") == "aaaa", "no recursive matching");
+    expectStringCase("unchanged".replaceFirst("x", "y") == "unchanged", "no match");
+    String many = "烛X".repeat(8192);
+    expectStringCase(many.replaceAll("烛", "").length == 8192, "many replacements");
+
+    List<String> parts = "🕯:a🕯:🕯:b🕯:".splitBy("🕯:");
+    expectStringCase(parts.length == 5 && joinLines(parts, "|") == "|a||b|", "splitBy");
+    List<String> whole = text.splitBy("");
+    expectStringCase(whole.length == 1 && whole[0] == text, "empty separator");
+    expectStringCase("".splitBy("x").length == 1, "empty source split");
+    expectStringCase(joinLines("烛🕯光🕯".split('🕯'), "/") == "烛/光/", "split char");
+    List<String> lines = "a\r\n\r\nb\rc\n".lines();
+    expectStringCase(joinLines(lines, "|") == "a||bc|", "lines and trailing newline");
+    List<String> empty = [];
+    expectStringCase(joinLines(empty, ".") == "", "empty join");
+    List<String> large = many.splitBy("X");
+    expectStringCase(large.length == 8193 && joinLines(large, "X") == many, "large roundtrip");
+
+    expectStringCase("x".repeat(-1) == "" && "x".repeat(0) == "", "nonpositive repeat");
+    expectStringCase("烛a".repeat(3) == "烛a烛a烛a", "repeat");
+    expectStringCase("烛".padLeft(3, '🕯') == "🕯🕯烛", "padLeft");
+    expectStringCase("烛".padRight(3, '🕯') == "烛🕯🕯", "padRight");
+    expectStringCase(text.padRight(3, ' ') == text && text.padLeft(-1, ' ') == text, "no truncation");
+    expectStringCase(" \t烛 光 \r\n".trim() == "烛 光", "trim");
+    expectStringCase("\r\n\t ".trim() == "" && "".trim() == "", "all whitespace");
+    expectStringCase("  x \n".trimLeft() == "x \n" && "  x \n".trimRight() == "  x", "one-sided trim");
+    expectStringCase("ß烛aZ🕯".toUpperCase() == "ß烛AZ🕯", "ASCII upper");
+    expectStringCase("ß烛aZ🕯".toLowerCase() == "ß烛az🕯", "ASCII lower");
+    expectStringCase(text.compareTo(text) == 0 && "烛a".compareTo("烛d") == -3, "lexical comparison");
+    expectStringCase("abc".compareTo("a") == 2 && "a".compareTo("abc") == -2, "prefix comparison");
+    expectStringCase(text.contains("") && "".contains(""), "empty needle");
+    expectStringCase(many.substring(31, 35) == "X烛X烛", "substring across index stride");
+    print("stdlib-strings-ok");
+    return 0;
+}

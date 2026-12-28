@@ -1,60 +1,11 @@
-/// 标准库（可用层）：基础类型转换
-///
-/// 注意：`int` 上目前没有 `toString()` 方法（调用会报 S0057
-/// "method call requires a class instance"），所以这里提供顶层函数。
-///
-/// 用法：`import lib.core.convert;`
+/// 兼容旧的顶层转换 API。新代码也可直接使用 .toString() 和 .toIntOr()。
+String intToString(int value) => formatInt(value);
 
-/// int -> String，支持负数
-String intToString(int value) {
-    if (value == 0) {
-        return "0";
-    }
-    bool negative = value < 0;
-    int rest = negative ? -value : value;
-    String out = "";
-    when (rest > 0) {
-        int digit = rest % 10;
-        rest = rest / 10;
-        out = digitToChar(digit) + out;
-    }
-    if (negative) {
-        return "-" + out;
-    }
-    return out;
-}
-
-/// 0..9 -> '0'..'9'
+/// 0..9 对应字符 0..9。
 char digitToChar(int digit) => chr(48 + digit);
 
-/// String -> int，解析失败返回 0（不做异常）
-int stringToInt(String text) {
-    int value = 0;
-    bool negative = false;
-    Iterator<char> it = text.iterator();
-    when (it.moveNext()) {
-        char c = it.current;
-        if (c == '-') {
-            negative = true;
-            break;
-        }
-        if (c == '+') {
-            break;
-        }
-        break;
-    }
-    Iterator<char> digits = text.iterator();
-    when (digits.moveNext()) {
-        char c = digits.current;
-        if (c >= '0' && c <= '9') {
-            value = value * 10 + (ord(c) - 48);
-        }
-    }
-    if (negative) {
-        return -value;
-    }
-    return value;
-}
+/// 整个字符串必须是一个十进制整数，失败或越界返回 0。
+int stringToInt(String text) => parseIntOr(text, 10, 0);
 
 /// bool -> String
 String boolToString(bool value) => value ? "true" : "false";

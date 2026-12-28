@@ -1,0 +1,191 @@
+/// 标准库：HTTP 客户端与流式（SSE）。
+///
+/// 一次性请求走 `httpGet` / `httpPost`（阻塞，返回 Future）；
+/// 流式用 `HttpStream`（后台线程逐行读，主循环 poll）。
+///
+/// ```candle
+/// int stream = HttpStream.start(url, body, "Authorization: Bearer sk-...");
+/// when (!stream.done()) {
+///     String line = stream.poll();
+///     ...
+/// }
+/// ```
+
+class HttpStream {
+    int handle = 0;
+
+    /// 发起流式 POST（`body` 是完整请求体，`headers` 是 `\n` 分隔的
+    /// `Name: Value` 行）。返回 handle（0 = 失败）。
+    static HttpStream start(String url, String body, String headers) {
+        HttpStream stream = HttpStream();
+        stream.handle = httpStreamStart(url, body, headers);
+        return stream;
+    }
+
+    /// 流式 GET。
+    static HttpStream startGet(String url, String headers) {
+        HttpStream stream = HttpStream();
+        stream.handle = httpStreamStartGet(url, headers);
+        return stream;
+    }
+
+    /// 带取消令牌的流式 POST：`token` 一旦被 `cancel()`，后台读线程会杀掉
+    /// curl 并把流标记为 done（Agent 的「停止生成」按钮用这条）。
+    static HttpStream startWithToken(String url, String body, String headers, int tokenHandle) {
+        HttpStream stream = HttpStream();
+        stream.handle = httpStreamStartToken(url, body, headers, tokenHandle);
+        return stream;
+    }
+
+    /// 带取消令牌的流式 GET。
+    static HttpStream startGetWithToken(String url, String headers, int tokenHandle) {
+        HttpStream stream = HttpStream();
+        stream.handle = httpStreamStartGetToken(url, headers, tokenHandle);
+        return stream;
+    }
+
+    /// 取一行（非阻塞，没有就空串）。
+    String poll() {
+        if (this.handle == 0) {
+            return "";
+        }
+        return httpStreamPoll(this.handle);
+    }
+
+    /// 取一个**原始块**（不是按行切）：socket 来什么就是什么。
+    /// 没有换行的响应（进度条、单行 JSON 流）用这个。
+    String pollChunk() {
+        if (this.handle == 0) {
+            return "";
+        }
+        return httpStreamPollChunk(this.handle);
+    }
+
+    /// 待取的原始块数。
+    int pendingChunks() {
+        if (this.handle == 0) {
+            return 0;
+        }
+        return httpStreamPendingChunks(this.handle);
+    }
+
+    /// 队列里还有多少行没取。
+    int pending() {
+        if (this.handle == 0) {
+            return 0;
+        }
+        return httpStreamPending(this.handle);
+    }
+
+    /// 流结束了吗（EOF / 出错都算）。
+    bool done() {
+        if (this.handle == 0) {
+            return true;
+        }
+        return httpStreamDone(this.handle) != 0;
+    }
+
+    /// 取消并释放（会杀掉 curl）。
+    void stop() {
+        if (this.handle > 0) {
+            httpStreamStop(this.handle);
+            this.handle = 0;
+        }
+    }
+
+    /// curl 的 stderr（诊断用）。
+    String status() {
+        if (this.handle == 0) {
+            return "";
+        }
+        return httpStreamStatus(this.handle);
+    }
+}
+
+/// HTTP 请求辅助：拼头、读 JSON 响应。
+class Http {
+    /// 把若干 `Name: Value` 行接起来（`\n` 分隔）。
+    static String headers(List<String> names, List<String> values) {
+        String out = "";
+        int i = 0;
+        when (i < names.length && i < values.length) {
+            if (i > 0) {
+                out = out + "\n";
+            }
+            out = out + names[i] + ": " + values[i];
+            i = i + 1;
+        }
+        return out;
+    }
+
+    /// Bearer 认证头：`Http.bearer("sk-...")` → `Authorization: Bearer sk-...`
+    static String bearer(String token) {
+        return "Authorization: Bearer " + token;
+    }
+
+    /// 把一个 URL 直接下载成文件（字节不走 String，图片/二进制安全）。
+    /// 返回字节数，失败 -1。默认 60s 超时（`timeoutMs <= 0`）。
+    static int download(String url, String path, String headers, int timeoutMs) {
+        return httpDownload(url, path, headers, timeoutMs);
+    }
+
+    /// 一次性 GET（可带自定义 header，`\n` 分隔）。返回 `HttpResponse`
+    /// （`.statusCode` / `.body` / `.header("content-type")`）。
+    static HttpResponse get(String url, String headers) {
+        return httpGetWithHeaders(url, headers);
+    }
+
+    /// 带重试的 GET：网络错误或 5xx 时重试 `attempts` 次，每次等
+    /// `delayMs * (第几次)`（线性退避）。
+    static HttpResponse getRetry(String url, String headers, int attempts, int delayMs) {
+        HttpResponse last = Http.get(url, headers);
+        int i = 1;
+        when (i < attempts && (last.statusCode == 0 || last.statusCode >= 500)) {
+            sleep(delayMs * i);
+            last = Http.get(url, headers);
+            i = i + 1;
+        }
+        return last;
+    }
+
+    /// 带重试的 POST（同上）。
+    static HttpResponse postRetry(String url, String body, String headers, int attempts, int delayMs) {
+        HttpResponse last = Http.post(url, body, headers);
+        int i = 1;
+        when (i < attempts && (last.statusCode == 0 || last.statusCode >= 500)) {
+            sleep(delayMs * i);
+            last = Http.post(url, body, headers);
+            i = i + 1;
+        }
+        return last;
+    }
+
+    /// 一次性 GET，带超时（毫秒）。超时会返回 statusCode 0 + `error()` 文本。
+    static HttpResponse getTimeout(String url, String headers, int timeoutMs) {
+        return httpGetTimeout(url, headers, timeoutMs);
+    }
+
+    /// 一次性 POST，带超时（毫秒）。
+    static HttpResponse postTimeout(String url, String body, String headers, int timeoutMs) {
+        return httpPostTimeout(url, body, headers, timeoutMs);
+    }
+
+    /// 不带 header 的 GET 快捷方式。
+    static HttpResponse getSimple(String url) {
+        return httpGetWithHeaders(url, "");
+    }
+
+    /// 一次性 POST（`headers` 里记得放 `Content-Type`）。
+    static HttpResponse post(String url, String body, String headers) {
+        return httpPostWithHeaders(url, body, headers);
+    }
+
+    /// JSON POST：自动加 `Content-Type: application/json`，其余头由调用方给。
+    static HttpResponse postJson(String url, String json, String extraHeaders) {
+        String headers = "Content-Type: application/json";
+        if (extraHeaders != "") {
+            headers = headers + "\n" + extraHeaders;
+        }
+        return httpPostWithHeaders(url, json, headers);
+    }
+}

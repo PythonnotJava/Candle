@@ -1,0 +1,40 @@
+// Eight independent jobs with nested array calls, or one large custom fold.
+double transform(Array<double> data, double factor) {
+    return data.parallelMap(lambda (double x) => (factor * x).sin().exp().cos().exp().sin().sqrt()).sum();
+}
+
+int main() {
+    List<String> args = argv();
+    int repeats = args[2].toIntOr(1);
+    bool sections = args[1] == "sections";
+    bool library = args[1] == "library";
+    int size = 1048576;
+    if (sections) { size = 131072; }
+    Array<double> a = Array<double>.ones([size]);
+    Array<double> sums = Array<double>.zeros([8]);
+    double answer = 0.0;
+    int start = now();
+    for (int rep = 0; rep < repeats; rep++) {
+        if (sections) {
+            parallel {
+                section { sums._set_flat(0, transform(a, 1.0)); }
+                section { sums._set_flat(1, transform(a, 2.0)); }
+                section { sums._set_flat(2, transform(a, 3.0)); }
+                section { sums._set_flat(3, transform(a, 4.0)); }
+                section { sums._set_flat(4, transform(a, 5.0)); }
+                section { sums._set_flat(5, transform(a, 6.0)); }
+                section { sums._set_flat(6, transform(a, 7.0)); }
+                section { sums._set_flat(7, transform(a, 8.0)); }
+            }
+            answer = answer + sums.sum();
+        } else if (library) {
+            answer = answer + Parallel.sumDouble(0, size, lambda (int i) =>
+                (1.0 + (i % 8)).sin().exp().cos().exp().sin().sqrt());
+        } else {
+            answer = answer + a.parallelReduce(lambda (double x, double y) => x + y, 7.0);
+        }
+    }
+    print(now() - start);
+    print(answer.toString());
+    return 0;
+}

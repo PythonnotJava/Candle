@@ -7,7 +7,18 @@ pub struct CompilationUnit {
     pub imports: Vec<ImportDeclaration>,
     pub exports: Option<ExportDeclaration>,
     pub declarations: Vec<Declaration>,
+    pub documentation: Vec<DocComment>,
     pub span: Span,
+}
+
+/// Bound by source identity, so same-spelled locals, imports and renamed
+/// specializations never share documentation by accident.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DocComment {
+    /// Name span, or the whole declaration for an unnamed constructor.
+    pub declaration: Span,
+    pub span: Span,
+    pub text: std::sync::Arc<str>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -135,6 +146,8 @@ pub enum FunctionMode {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct FunctionDeclaration {
+    /// Top-level function attributes. Member attributes live on MethodDeclaration.
+    pub annotations: Vec<Annotation>,
     /// Whether this lifted function receives a hidden closure environment.
     /// This remains true for captureless Lambdas so every function value uses
     /// one uniform indirect-call ABI.
@@ -142,6 +155,11 @@ pub struct FunctionDeclaration {
     /// Internal closure environment slots; empty for captureless closures and
     /// ordinary source functions.
     pub closure_capture_types: Vec<TypeRef>,
+    /// True for `ellipsis T f(...);` declarations: the function has no body in
+    /// this module and refers to an `extern "C"` symbol provided by a library
+    /// (the runtime, or a linked system library). The backend emits a `declare`
+    /// instead of a `define`.
+    pub is_external: bool,
     pub mode: FunctionMode,
     pub return_type: TypeRef,
     pub type_parameters: Vec<Name>,
@@ -581,6 +599,8 @@ pub enum BinaryOperator {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AssignmentOperator {
+    Power,
+    FloorDivide,
     Assign,
     Add,
     Subtract,
@@ -595,3 +615,5 @@ pub enum AssignmentOperator {
     UnsignedShiftRight,
     NullCoalesce,
 }
+
+pub mod magic;

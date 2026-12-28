@@ -1,8 +1,47 @@
-/// double 的数学方法（reflect 扩展，已进 prelude）。
+/// 数值方法。通过 prelude 自动加载，无需 import。
 ///
-/// Candle 原本没有任何数学函数：`sqrt` / `pow` / `exp` / `sin` ...
-/// 都由 runtime 的 `math*` 内建提供，这里把它们挂成 `double` 上的方法，
-/// 这样 panum 里 `lambda (double x) => x.sqrt()` 这种写法就能用。
+/// 上下界无效或整数结果超出 int 范围时抛出。
+class MathRangeError {
+    String message;
+    MathRangeError(this.message);
+}
+
+reflect int {
+    /// 最小的 64 位整数没有可表示的正值。
+    int abs() {
+        if (this == -9223372036854775807 - 1) {
+            throw MathRangeError("absolute value exceeds int range");
+        }
+        return this < 0 ? -this : this;
+    }
+
+    int clamp(int lower, int upper) {
+        if (lower > upper) {
+            throw MathRangeError("lower bound exceeds upper bound");
+        }
+        if (this < lower) { return lower; }
+        if (this > upper) { return upper; }
+        return this;
+    }
+
+    /// 非负最大公约数，gcd(0, 0) 为 0。仅在最后取绝对值，
+    /// 使最小的 64 位整数也能参与运算。
+    int gcd(int other) {
+        int a = this;
+        int b = other;
+        when (b != 0) {
+            // 避开最小整数对 -1 取余时的整数溢出。
+            if (b == -1 || b == 1) { return 1; }
+            int remainder = a % b;
+            a = b;
+            b = remainder;
+        }
+        return a.abs();
+    }
+
+    /// 绝对值超过 2 的 53 次方时，部分整数会损失精度。
+    double toDouble() => this * 1.0;
+}
 
 reflect double {
     double sqrt() => mathSqrt(this);
@@ -14,4 +53,46 @@ reflect double {
     double floor() => mathFloor(this);
     double ceil() => mathCeil(this);
     double abs() => mathAbs(this);
+
+    bool isNaN => this != this;
+    /// 有限数与自身相减为零，无穷大和 NaN 与自身相减为 NaN。
+    bool isFinite => this - this == 0.0;
+    bool isInfinite => this == this && this - this != 0.0;
+
+    /// 允许无穷大作为区间端点。NaN 输入保持原值，NaN 端点抛出异常。
+    double clamp(double lower, double upper) {
+        if (!(lower <= upper)) {
+            throw MathRangeError("invalid clamp bounds");
+        }
+        if (this < lower) { return lower; }
+        if (this > upper) { return upper; }
+        return this;
+    }
+
+    /// 与 floor、ceil 一样返回 double。恰好半整数时向远离零的方向取整。
+    /// 非有限值和正负零保持原值。
+    double round() {
+        if (this == 0.0 || !this.isFinite) { return this; }
+        double magnitude = mathAbs(this);
+        double whole = mathFloor(magnitude);
+        if (magnitude - whole >= 0.5) { whole = whole + 1.0; }
+        return this < 0.0 ? -whole : whole;
+    }
+
+    double toRadians() => this * 0.017453292519943295;
+    double toDegrees() => this * 57.29577951308232;
+
+    /// 先按较长的直角边缩放，避免先平方造成的溢出或下溢。
+    double hypot(double other) {
+        double x = mathAbs(this);
+        double y = mathAbs(other);
+        if (x.isInfinite) { return x; }
+        if (y.isInfinite) { return y; }
+        if (x.isNaN || y.isNaN) { return x + y; }
+        double large = x > y ? x : y;
+        if (large == 0.0) { return 0.0; }
+        double small = x > y ? y : x;
+        double ratio = small / large;
+        return large * mathSqrt(1.0 + ratio * ratio);
+    }
 }

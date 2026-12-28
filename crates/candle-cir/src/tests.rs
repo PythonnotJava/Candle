@@ -12,37 +12,227 @@ fn lower_source_result(source: &str) -> Result<Module, LowerError> {
     let lexed = lex(FileId(0), source);
     let parsed = parse(source, &lexed.tokens);
     let unit = parsed.unit.unwrap();
-    assert!(
-        check(&unit).diagnostics.is_empty(),
-        "{:?}",
-        check(&unit).diagnostics
-    );
+    // Mirror candlec: callbacks receive their concrete Function types after
+    // specialization and lambda lifting, before semantic checking.
     let unit = monomorphize(&unit).unwrap();
     let unit = lift_lambdas(&unit).unwrap();
     let unit = monomorphize(&unit).unwrap();
     let unit = bind_calls(&unit).unwrap();
+    let diagnostics = check(&unit).diagnostics;
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
     lower(&unit)
 }
 
 fn lower_source(source: &str) -> Module {
-    let lexed = lex(FileId(0), source);
-    let parsed = parse(source, &lexed.tokens);
-    let unit = parsed.unit.unwrap();
-    assert!(
-        check(&unit).diagnostics.is_empty(),
-        "{:?}",
-        check(&unit).diagnostics
-    );
-    let unit = monomorphize(&unit).unwrap();
-    let unit = lift_lambdas(&unit).unwrap();
-    let unit = monomorphize(&unit).unwrap();
-    let unit = bind_calls(&unit).unwrap();
-    lower(&unit).unwrap()
+    lower_source_result(source).unwrap()
 }
 
 #[test]
-fn rejects_parallel_tasks_that_capture_outer_locals() {
-    let error = lower_source_result(
+fn stdin_read_line_is_a_nullable_string_call_with_exception_propagation() {
+    let module = lower_source(r#"
+int main() {
+    String? first = stdin.readLine();
+    print(first ?? "EOF");
+    print(stdin.readLine() ?? "EOF");
+    return 0;
+}
+"#);
+    let main = module.functions.iter().find(|f| f.name == "main").unwrap();
+    let mut reads = 0;
+    for block in &main.blocks {
+        for (i, op) in block.instructions.iter().enumerate() {
+            if let Instruction::StdCall { result: Some(id), symbol, arguments, .. } = op {
+                if symbol == "candle_rt_stdin_read_line" {
+                    reads += 1;
+                    assert!(arguments.is_empty());
+                    assert_eq!(main.value_types[*id as usize], CirType::String);
+                    assert!(matches!(block.instructions.get(i + 1), Some(Instruction::ExceptionHas { .. })));
+                }
+            }
+        }
+    }
+    assert_eq!(reads, 2);
+}
+
+#[test]
+fn method_exceptions_escape_before_the_next_argument_or_store() {
+    let module = lower_source(r#"
+class Demo {
+    int n = 0;
+    int fail() { throw "boom"; }
+    void bail() { throw "boom"; }
+    int later() { this.n = 1; return 0; }
+    int sum(int a, int b) { return a + b; }
+    int nested() { return this.sum(this.fail(), this.later()); }
+    void stop() { this.bail(); this.n = 1; }
+    void cleanup() {
+        try { this.bail(); }
+        final { this.later(); this.n = 2; }
+    }
+}
+int main() { return 0; }
+"#);
+    for name in ["Demo__nested", "Demo__stop", "Demo__cleanup"] {
+        let f = module.functions.iter().find(|f| f.name == name).unwrap();
+        let entry = &f.blocks[0];
+        assert!(matches!(entry.instructions.last_chunk::<2>(), Some([
+            Instruction::VirtualCall { .. }, Instruction::ExceptionHas { .. }
+        ])), "{name}");
+        let Terminator::Branch { then_block, .. } = entry.terminator else { panic!("{name}") };
+        let failure = &f.blocks[then_block as usize];
+        if name == "Demo__cleanup" {
+            assert!(matches!(failure.instructions.first(), Some(Instruction::ExceptionTake { .. })));
+        } else {
+            assert!(matches!(failure.terminator, Terminator::ExceptionReturn));
+        }
+    }
+    let nested = module.functions.iter().find(|f| f.name == "Demo__nested").unwrap();
+    assert!(nested.blocks.iter().any(|b| matches!(b.instructions.last_chunk::<2>(), Some([
+        Instruction::VirtualCall { .. }, Instruction::ConstBool { value: false, .. }
+    ]))));
+}
+
+#[test]
+fn parallel_primitives_keep_callbacks_and_check_each_call_before_using_its_result() {
+    let module = lower_source(
+        r#"
+final class Array<T> {
+    @builtin T _get_flat(int index) { unimplemented(); }
+}
+int plus(int a, int b) { return a + b; }
+double compute(Array<double> a, double scale) {
+    int end = stdParallelMaxWorkers();
+    stdParallelForRange(0, end, 1, lambda (int i) { print(i); });
+    stdParallelForChunks(0, end, 2, lambda (int start, int stop) { print(stop - start); });
+    int total = stdParallelReduceInt(0, end, 1, lambda (int i) => i, plus, 0);
+    return stdParallelReduceDouble(0, end, 1,
+        lambda (int i) => i * scale + a._get_flat(i),
+        lambda (double x, double y) => x + y, 0.0);
+}
+int main() { return 0; }
+"#,
+    );
+    let compute = module.functions.iter().find(|f| f.name == "compute").unwrap();
+    let mut calls = Vec::new();
+    for block in &compute.blocks {
+        for (i, op) in block.instructions.iter().enumerate() {
+            let Instruction::StdCall { symbol, arguments, .. } = op else { continue };
+            assert!(matches!(block.instructions.get(i + 1), Some(Instruction::ExceptionHas { .. })));
+            let types = arguments.iter().map(|id| compute.value_types[*id as usize]).collect::<Vec<_>>();
+            calls.push((symbol.as_str(), types));
+        }
+    }
+    use CirType::{Double, Function, Int};
+    assert_eq!(calls, [
+        ("candle_rt_parallel_max_workers", vec![]),
+        ("candle_rt_parallel_for_range", vec![Int, Int, Int, Function]),
+        ("candle_rt_parallel_for_chunks", vec![Int, Int, Int, Function]),
+        ("candle_rt_parallel_reduce_int", vec![Int, Int, Int, Function, Function, Int]),
+        ("candle_rt_parallel_reduce_double", vec![Int, Int, Int, Function, Function, Double]),
+    ]);
+}
+
+#[test]
+fn primitive_type_assertions_never_pass_scalars_to_unbox_helpers() {
+    let module = lower_source(
+        r#"
+double identity(double x) { return x assert double; }
+double checked(int x) { return x assert double; }
+int main() { return 0; }
+"#,
+    );
+    let identity = module.functions.iter().find(|f| f.name == "identity").unwrap();
+    assert!(!identity.blocks.iter().flat_map(|b| &b.instructions).any(|op|
+        matches!(op, Instruction::TypeAssert { .. } | Instruction::BoxValue { .. })
+    ));
+    let checked = module.functions.iter().find(|f| f.name == "checked").unwrap();
+    assert!(checked.blocks.iter().any(|b| matches!(b.instructions.last_chunk::<3>(), Some([
+        Instruction::BoxValue { result, source_type: CirType::Int, .. },
+        Instruction::TypeAssert { operand, target_type: CirType::Double, .. },
+        Instruction::ExceptionHas { .. },
+    ]) if result == operand)));
+}
+
+#[test]
+fn panum_array_calls_evaluate_receivers_once_and_check_exceptions() {
+    let module = lower_source(
+        r#"
+final class Array<T> {
+    @builtin Array<T> _raw_copy() { unimplemented(); }
+    @builtin Array<T> _raw_fill(double value) { unimplemented(); }
+    @builtin Array<T> _raw_iota(double start, double step) { unimplemented(); }
+    @builtin Array<T> _raw_transpose() { unimplemented(); }
+    @builtin T _raw_dot(Array<T> other) { unimplemented(); }
+    @builtin T _raw_variance(double mean) { unimplemented(); }
+    @builtin T _parallel_reduce(T Function(T, T) callback, T initial) { unimplemented(); }
+    @builtin Array<T> _parallel_map(T Function(T) callback) { unimplemented(); }
+    @builtin T _get_flat(int index) { unimplemented(); }
+    @builtin void _set_flat(int index, T value) { unimplemented(); }
+    Array<T> copy() { return this._raw_copy(); }
+}
+double compute(Array<double> a, double bias) {
+    Array<double> b = a._raw_fill(2.0).copy()._raw_iota(1.0, 2.0)._raw_transpose();
+    b._set_flat(0, a._get_flat(0));
+    double avg = b._raw_dot(a);
+    double initial = b._raw_variance(avg);
+    return b._parallel_map(lambda (double x) {
+        double mapped = x + bias;
+        return mapped;
+    })._parallel_reduce(lambda (double x, double y) {
+        double combined = x + y;
+        return combined;
+    }, initial);
+}
+double reader(Array<double> a) {
+    return stdParallelReduceDouble(0, 1, 1, lambda (int i) => a._get_flat(i),
+        lambda (double x, double y) => x + y, 0.0);
+}
+int main() { return 0; }
+"#,
+    );
+    let compute = module.functions.iter().find(|f| f.name == "compute").unwrap();
+    let mut calls = Vec::new();
+    for block in &compute.blocks {
+        for (i, instruction) in block.instructions.iter().enumerate() {
+            let op = match instruction {
+                Instruction::ArrayFill { .. } => "fill",
+                Instruction::VirtualCall { .. } => "copy",
+                Instruction::ArrayIota { .. } => "iota",
+                Instruction::ArrayTranspose { .. } => "transpose",
+                Instruction::ArrayGetFlat { .. } => "get",
+                Instruction::ArraySetFlat { .. } => "set",
+                Instruction::ArrayDot { .. } => "dot",
+                Instruction::ArraySquaredDeviations { .. } => "deviations",
+                Instruction::ArrayParallelMap { .. } => "map",
+                Instruction::ArrayParallelReduce { closure, initial, .. } => {
+                    assert_eq!(compute.value_types[*closure as usize], CirType::Function);
+                    assert_eq!(compute.value_types[*initial as usize], CirType::Double);
+                    "reduce"
+                }
+                _ => continue,
+            };
+            calls.push(op);
+            assert!(matches!(block.instructions.get(i + 1), Some(Instruction::ExceptionHas { .. })),
+                "missing exception check after {op}");
+        }
+    }
+    assert_eq!(calls, [
+        "fill", "copy", "iota", "transpose", "get", "set", "dot", "deviations", "map", "reduce",
+    ]);
+    assert!(module.functions.iter().flat_map(|f| &f.blocks).any(|b|
+        matches!(b.instructions.last_chunk::<2>(), Some([
+            Instruction::ArrayCopy { .. }, Instruction::ExceptionHas { .. },
+        ]))
+    ));
+}
+
+#[test]
+fn sections_may_read_outer_locals_through_a_closure_environment() {
+    // `parallel { section }` bodies used to be capture-free: reading an outer
+    // local failed with "native parallel task cannot capture outer local".
+    // Each section is now a closure (hidden `__closure` parameter + captures),
+    // so reading — but not writing — an enclosing local is allowed.
+    let module = lower_source(
         r#"
 int main() {
     int outer = 42;
@@ -50,11 +240,65 @@ int main() {
     return 0;
 }
 "#,
+    );
+    let main = module
+        .functions
+        .iter()
+        .find(|function| function.name == "main")
+        .unwrap();
+    let instructions: Vec<&Instruction> = main
+        .blocks
+        .iter()
+        .flat_map(|block| &block.instructions)
+        .collect();
+    let closure = instructions
+        .iter()
+        .find(|instruction| matches!(instruction, Instruction::ClosureNew { .. }))
+        .expect("the section task needs a closure environment for `outer`");
+    let Instruction::ClosureNew { function, captures, .. } = closure else {
+        unreachable!()
+    };
+    assert_eq!(captures.len(), 1, "only `outer` is captured");
+    assert!(function.starts_with("__parallel_task_"));
+    let task = module
+        .functions
+        .iter()
+        .find(|candidate| candidate.name == *function)
+        .expect("the lifted task function is emitted");
+    assert_eq!(
+        task.parameters.first().map(|parameter| parameter.name.as_str()),
+        Some("__closure"),
+        "a closure task takes the environment as its first parameter"
+    );
+    let run = instructions
+        .iter()
+        .find_map(|instruction| match instruction {
+            Instruction::ParallelRun { tasks, .. } => Some(tasks),
+            _ => None,
+        })
+        .expect("parallel run instruction");
+    assert_eq!(run.len(), 1);
+    assert!(run[0].closure.is_some());
+}
+
+#[test]
+fn sections_may_not_write_outer_locals() {
+    // Writing an outer local from a section would be a data race (sections run
+    // concurrently), so it is rejected with a message that names the fix.
+    let error = lower_source_result(
+        r#"
+int main() {
+    int total = 0;
+    parallel { section { total = total + 1; } }
+    return 0;
+}
+"#,
     )
     .unwrap_err();
-    assert_eq!(
-        error.message,
-        "native parallel task cannot capture outer local `outer`"
+    assert!(
+        error.message.contains("cannot write outer local `total`"),
+        "unexpected message: {}",
+        error.message
     );
 }
 
@@ -76,7 +320,7 @@ int main() {
         .find(|function| function.name == "main")
         .unwrap();
     assert!(main.blocks.iter().flat_map(|block| &block.instructions).any(
-            |instruction| matches!(instruction, Instruction::ParallelRun { functions, .. } if functions.len() == 2)
+            |instruction| matches!(instruction, Instruction::ParallelRun { tasks, .. } if tasks.len() == 2)
         ));
     assert!(
         main.blocks
@@ -376,6 +620,30 @@ int main() {
 }
 
 #[test]
+fn inherited_and_own_callback_fields_are_traced() {
+    let module = lower_source(r#"
+class Control {
+    int id;
+    void Function()? click;
+}
+class Editor inherit Control {
+    void Function(String)? change;
+    double width;
+}
+int main() {
+    Editor editor = Editor();
+    editor.change = lambda(String s) { print(s); };
+    return 0;
+}
+"#);
+    assert!(module.functions.iter().flat_map(|f| &f.blocks)
+        .flat_map(|b| &b.instructions)
+        .any(|op| matches!(op, Instruction::ObjectNew {
+            field_count: 4, reference_mask: 0b0110, ..
+        })));
+}
+
+#[test]
 fn generator_frame_marks_function_locals_as_gc_references() {
     let locals = vec![Local {
         id: 3,
@@ -645,6 +913,79 @@ Future<int> main() async {
 }
 
 #[test]
+fn async_and_generator_parameters_use_dense_constructor_ids_and_distinct_frame_slots() {
+    let module = lower_source(r#"
+Future<int> later(String prefix, int n) async {
+    Future<int> timer = Future.delayed(Duration(milliseconds: 1));
+    await timer;
+    return n;
+}
+Stream<int> events(String prefix, int n) async* { yield n; }
+Iterable<int> items(String prefix, int n) sync* { yield n; }
+int main() { return 0; }
+"#);
+    for (name, expected) in [("later", [1, 2]), ("events", [1, 2]), ("items", [0, 1])] {
+        let f = module.functions.iter().find(|f| f.name == name).unwrap();
+        assert_eq!(f.parameters.len(), 2);
+        for (index, param) in f.parameters.iter().enumerate() {
+            assert_eq!(param.local as usize, index);
+            assert_eq!(f.locals[index].id, param.local);
+            assert_eq!(f.locals[index].ty, param.ty);
+        }
+        let mut slots = Vec::new();
+        for instruction in &f.blocks[0].instructions {
+            match instruction {
+                Instruction::AsyncSetSlot { index, .. }
+                | Instruction::StreamSetSlot { index, .. }
+                | Instruction::GeneratorSetSlot { index, .. } => slots.push(*index),
+                _ => {}
+            }
+        }
+        assert_eq!(slots, expected, "incorrect parameter slots for {name}");
+    }
+}
+
+#[test]
+fn spills_expression_operands_across_await_in_functions_and_streams() {
+    let module = lower_source(r#"
+Future<int> next() async { return 22; }
+int add(int lhs, int rhs) { return lhs + rhs; }
+Stream<int> values() async* { yield add(20, await next()); }
+Future<int> main() async { int n = 20; n += await next(); return n; }
+"#);
+    let mut checked = 0;
+    for f in module.functions.iter().filter(|f| f.async_resume && !f.generator_close) {
+        let Some(suspend) = f.blocks.iter().find(|b| matches!(b.terminator,
+            Terminator::AsyncSuspend { .. } | Terminator::StreamSuspend { .. }
+        )) else { continue };
+        let spills: Vec<_> = f.locals.iter()
+            .filter(|local| local.name.starts_with("__await_v")).collect();
+        assert_eq!(spills.len(), 1, "unexpected spills in {}", f.name);
+        let slot = spills[0].id;
+        // The exception check on next() branches before the suspension.
+        // Save the left operand in its defining block, then consume a fresh
+        // SSA value after the scheduler re-enters the function.
+        assert!(f.blocks[0].instructions.iter().any(|inst|
+            matches!(inst, Instruction::Store { local, .. } if *local == slot)));
+        let (block, reloaded) = f.blocks.iter().find_map(|block| {
+            block.instructions.iter().find_map(|inst| match inst {
+                Instruction::Load { local, result } if *local == slot => Some((block, *result)),
+                _ => None,
+            })
+        }).unwrap();
+        assert_ne!(block.id, suspend.id);
+        assert!(block.instructions.iter().any(|inst| match inst {
+            Instruction::Binary { left, .. } => *left == reloaded,
+            Instruction::Call { function, arguments, .. } =>
+                function == "add" && arguments.first() == Some(&reloaded),
+            _ => false,
+        }));
+        checked += 1;
+    }
+    assert_eq!(checked, 2);
+}
+
+#[test]
 fn lowers_async_await_to_future_state_machine() {
     let module = lower_source(
         r#"
@@ -679,4 +1020,257 @@ Future<int> main() async { int value = await answer(); return value; }
             .iter()
             .any(|b| matches!(b.terminator, Terminator::AsyncComplete { .. }))
     );
+}
+
+#[test]
+fn failed_signal_never_publishes_and_the_join_checks_exceptions() {
+    let module = lower_source(r#"
+int main() {
+    parallel {
+        section { signal(ready) { throw "failed"; } }
+        delay(ready) section { print("unreachable"); }
+    }
+    return 0;
+}
+"#);
+    let main = module.functions.iter().find(|f| f.name == "main").unwrap();
+    let mut runs = 0;
+    for block in &main.blocks {
+        for (i, instruction) in block.instructions.iter().enumerate() {
+            if matches!(instruction, Instruction::ParallelRun { .. }) {
+                runs += 1;
+                assert!(matches!(block.instructions.get(i + 1), Some(Instruction::ExceptionHas { .. })));
+            }
+        }
+    }
+    assert_eq!(runs, 1);
+    assert!(!module.functions.iter().flat_map(|f| &f.blocks)
+        .flat_map(|b| &b.instructions)
+        .any(|i| matches!(i, Instruction::ParallelSignal { .. })));
+}
+
+#[test]
+fn signal_edges_share_one_team_and_publish_before_the_producer_tail() {
+    let module = lower_source(r#"
+int main() {
+    parallel {
+        section { signal(a) { print(1); } print(2); signal(b) {} }
+        delay(a) section { print(3); }
+        delay(a,b) section { print(4); }
+        section {}
+    }
+    return 0;
+}
+"#);
+    let main = module.functions.iter().find(|f| f.name == "main").unwrap();
+    let runs: Vec<_> = main.blocks.iter().flat_map(|b| &b.instructions)
+        .filter_map(|i| match i {
+            Instruction::ParallelRun { tasks, dependencies, .. } => Some((tasks, dependencies)),
+            _ => None,
+        }).collect();
+    assert_eq!(runs.len(), 1);
+    let (tasks, edges) = runs[0];
+    assert_eq!(tasks.len(), 4);
+    assert_eq!(edges.as_slice(), &[(0,1), (0,2), (1,2)]);
+    let producer = module.functions.iter().find(|f| f.name == tasks[0].function).unwrap();
+    let events: Vec<_> = producer.blocks.iter().flat_map(|b| &b.instructions)
+        .filter_map(|i| match i {
+            Instruction::ParallelSignal {signal} => Some(10 + i64::from(*signal)),
+            Instruction::ConstInt {value, ..} => Some(*value),
+            _ => None,
+        }).collect();
+    assert_eq!(events, vec![1, 10, 2, 11]);
+}
+
+#[test]
+fn min_max_must_assign_the_compared_value() {
+    let wrong = "int main() { int best = 0; parallel for (int i = 0; i < 8; i++) {
+        if (i > best) { best = i * 2; }
+    } return best; }";
+    assert!(lower_source_result(wrong).is_err());
+    let right = wrong.replace("i > best", "(i * 2) > best");
+    let module = lower_source(&right);
+    assert!(module.functions.iter().flat_map(|f| &f.blocks).flat_map(|b| &b.instructions)
+        .any(|inst| matches!(inst, Instruction::ParallelForRun { reduction: Some(ParallelReductionOp::Max), .. })));
+}
+
+#[test]
+fn indexed_operators_read_and_write_once_with_exception_checks() {
+    let module = lower_source(r#"
+class Number {
+    int n;
+    Number(this.n);
+    @operator Number __add__(int v) => Number(this.n + v);
+    @operator Number __iadd__(int v) {
+        if (v < 0) { throw "negative operand"; }
+        return Number(this.n + v + 1);
+    }
+    @operator Number __inc__() {
+        if (this.n < 0) { throw "negative number"; }
+        return Number(this.n + 1);
+    }
+}
+class Box {
+    Number item = Number(3);
+    @operator Number __get__(int index) {
+        if (index < 0) { throw "negative key"; }
+        return this.item;
+    }
+    @operator void __set__(int index, Number value) {
+        if (index < 0) { throw "negative key"; }
+        this.item = value;
+    }
+}
+Box receiver() => Box();
+int key() => 2;
+int rhs() => 1;
+int main() {
+    receiver()[key()] += rhs();
+    Number old = receiver()[key()]++;
+    return old.n;
+}
+"#);
+    let main = module.functions.iter().find(|f| f.name == "main").unwrap();
+    let mut calls = Vec::new();
+    let mut old = None;
+    let mut reads = Vec::new();
+    for block in &main.blocks {
+        for (i, inst) in block.instructions.iter().enumerate() {
+            if let Instruction::Call { result, function, arguments } = inst {
+                calls.push(function.as_str());
+                if function.contains("____") {
+                    assert!(matches!(block.instructions.get(i + 1), Some(Instruction::ExceptionHas { .. })));
+                }
+                if function == "Box____get__" {
+                    reads.push(arguments.clone());
+                    old = *result;
+                }
+                if function == "Box____set__" {
+                    assert_eq!(&arguments[..2], reads.last().unwrap());
+                }
+            }
+        }
+    }
+    assert_eq!(calls, [
+        "receiver", "key", "Box____get__", "rhs", "Number____iadd__", "Box____set__",
+        "receiver", "key", "Box____get__", "Number____inc__", "Box____set__",
+    ]);
+    assert!(main.blocks.iter().flat_map(|b| &b.instructions)
+        .any(|i| matches!(i, Instruction::Store { value, .. } if Some(*value) == old)));
+}
+
+#[test]
+fn reflected_operators_preserve_operand_order_and_symbolic_results() {
+    let module = lower_source(r#"
+class Expr {
+    @operator int __rsub__(double x) => 2;
+    @operator Expr __ge__(Object x) => this;
+    @operator bool __eq__(Expr other) => true;
+}
+class Plain { bool __eq__(Plain other) => true; }
+int first() => 1;
+Expr second() => Expr();
+int main() {
+    int result = first() - second();
+    Expr e = 2 <= second();
+    if (e != second()) { return 1; }
+    if (Plain() == Plain() || e == null) { return 2; }
+    return result;
+}
+"#);
+    let main = module.functions.iter().find(|f| f.name == "main").unwrap();
+    let mut calls = Vec::new();
+    let mut inverted = false;
+    for inst in main.blocks.iter().flat_map(|b| &b.instructions) {
+        if let Instruction::Call { result, function, arguments } = inst {
+            calls.push(function.as_str());
+            if function == "Expr____rsub__" {
+                assert_eq!(main.value_types[arguments[1] as usize], CirType::Double);
+            }
+            if function == "Expr____ge__" {
+                assert_eq!(main.value_types[arguments[1] as usize], CirType::Object(3));
+                assert_eq!(main.value_types[result.unwrap() as usize], main.value_types[arguments[0] as usize]);
+            }
+        }
+        inverted |= matches!(inst, Instruction::Unary { operator: UnaryOperator::Not, .. });
+    }
+    assert_eq!(&calls[..3], ["first", "second", "Expr____rsub__"]);
+    assert!(calls.contains(&"Expr____ge__"));
+    assert_eq!(calls.iter().filter(|&&c| c == "Expr____eq__").count(), 1);
+    assert!(!calls.contains(&"Plain____eq__"));
+    assert!(inverted);
+}
+
+#[test]
+fn nullable_iterator_uses_managed_boxes_and_unboxes_only_after_null_assertion() {
+    let module = lower_source(r#"
+class Cursor {
+    bool done = false;
+    @operator bool? __next__() {
+        if (this.done) { return null; }
+        this.done = true;
+        return false;
+    }
+}
+int main() {
+    bool? b = Cursor().__next__();
+    if (b == null || b!) { return 1; }
+    return 0;
+}
+"#);
+    let next = module.functions.iter().find(|f| f.name == "Cursor____next__").unwrap();
+    assert_eq!(next.return_type, CirType::Nullable(ScalarType::Bool));
+    assert!(next.blocks.iter().flat_map(|b| &b.instructions).any(|i|
+        matches!(i, Instruction::BoxValue { source_type: CirType::Bool, .. })));
+    let main = module.functions.iter().find(|f| f.name == "main").unwrap();
+    let mut asserted = None;
+    let mut unboxed = false;
+    for i in main.blocks.iter().flat_map(|b| &b.instructions) {
+        match i {
+            Instruction::NullAssert { result, .. } => asserted = Some(*result),
+            Instruction::TypeAssert { operand, target_type: CirType::Bool, .. } => {
+                assert_eq!(Some(*operand), asserted);
+                unboxed = true;
+            }
+            _ => {}
+        }
+    }
+    assert!(unboxed);
+}
+
+#[test]
+fn nullable_equality_boxes_identity_results_and_limits_virtual_candidates() {
+    let module = lower_source(r#"
+class Base {
+    @operator bool? __eq__(Base x) => false;
+}
+class First inherit Base {}
+class Second inherit Base {
+    @operator @override bool? __eq__(Base x) => true;
+}
+class Third inherit Second {}
+class Unrelated {
+    @operator bool? __eq__(Base x) => false;
+}
+bool? compare(Base a, Base b) { return a == b; }
+int main() { return 0; }
+"#);
+    let compare = module.functions.iter().find(|f| f.name == "compare").unwrap();
+    let mut targets = Vec::new();
+    let mut boxed = false;
+    for i in compare.blocks.iter().flat_map(|b| &b.instructions) {
+        match i {
+            Instruction::VirtualCall { candidates, .. } => {
+                targets.extend(candidates.iter().map(|(_, name)| name.as_str()));
+            }
+            Instruction::BoxValue { result, source_type: CirType::Bool, .. } => {
+                assert_eq!(compare.value_types[*result as usize], CirType::Nullable(ScalarType::Bool));
+                boxed = true;
+            }
+            _ => {}
+        }
+    }
+    // First inherits the base fallback. Second and Third both override it.
+    assert_eq!(targets, ["Base____eq__", "Second____eq__", "Second____eq__"]);
+    assert!(boxed);
 }

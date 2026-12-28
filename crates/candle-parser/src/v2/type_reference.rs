@@ -22,14 +22,24 @@ pub(super) fn parse(parser: &mut Parser<'_>) -> Option<TypeRef> {
                 "expected `)` after function parameter types",
             )?
             .span;
+        // `Function(...)` 之后可以跟 `?`：`void Function()?` 就是可空函数值
+        // （GUI 的 `onClick` 字段要能存 null）。之前这里直接 return，
+        // `?` 没被消费，后面的字段名解析就报 P0093 expected member name。
+        let mut span = join(token.span, end);
+        let nullable = if parser.consume(TokenKind::Question) {
+            span = join(span, parser.previous().span);
+            true
+        } else {
+            false
+        };
         return Some(TypeRef {
             name: Name {
                 text: "Function".into(),
                 span: token.span,
             },
             arguments,
-            nullable: false,
-            span: join(token.span, end),
+            nullable,
+            span,
         });
     }
 
@@ -54,14 +64,21 @@ pub(super) fn parse(parser: &mut Parser<'_>) -> Option<TypeRef> {
                 "expected `)` after function parameter types",
             )?
             .span;
+        let mut span = join(name.span, end);
+        let nullable = if parser.consume(TokenKind::Question) {
+            span = join(span, parser.previous().span);
+            true
+        } else {
+            false
+        };
         return Some(TypeRef {
             name: Name {
                 text: "Function".into(),
                 span: name.span,
             },
             arguments,
-            nullable: false,
-            span: join(name.span, end),
+            nullable,
+            span,
         });
     }
 

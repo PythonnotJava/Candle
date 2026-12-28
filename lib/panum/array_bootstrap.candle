@@ -1,17 +1,4 @@
-/// Panum 多维数组核心类（自举实现版）
-///
-/// # 设计原则
-/// - **最小原语集**：只有 15 个 @builtin 方法（内存、SIMD、BLAS）
-/// - **Candle 实现**：90% 的功能用纯 Candle 实现
-/// - **真正自举**：展示 Candle 的表达能力
-///
-/// # 示例
-/// ```candle
-/// Array<T> a = Array<T>.arange(0.0, 10.0, 1.0);
-/// double avg = a.mean();  // 纯 Candle 实现！
-/// double stdev = a.std();  // 纯 Candle 实现！
-/// ```
-
+/// Panum 多维数组。当前运行时使用 double 连续存储。
 /// 数据类型枚举
 /// dtype 常量。Candle 没有 enum 关键字（已冻结不引入）：
 /// 用 final class + static final 常量表达，写法参考 spec/FROZEN_DECISIONS.md。
@@ -36,7 +23,7 @@ class Slice {
     }
 }
 
-/// 多维数组类（90% 用 Candle 实现）
+/// 多维数组类
 final class Array<T> inherit Object {
     // ==================== 属性 ====================
 
@@ -45,7 +32,7 @@ final class Array<T> inherit Object {
     int size;
     int dtype;
 
-    // ==================== 底层原语（@builtin - 仅 15 个）====================
+    // ==================== 底层原语（@builtin）====================
     // 这些方法由编译器识别，生成 CIR 指令，调用 Rust runtime
 
     /// [原语 1] 分配新数组内存
@@ -114,7 +101,7 @@ final class Array<T> inherit Object {
         unimplemented();
     }
 
-    /// [原语 12] 矩阵乘法（调用 OpenBLAS）
+    /// [原语 12] 矩阵乘法（运行时分块计算）
     @builtin
     Array<T> _blas_matmul(Array<T> other) {
         unimplemented();
@@ -132,311 +119,182 @@ final class Array<T> inherit Object {
         unimplemented();
     }
 
-    /// [原语 15] 创建零拷贝视图
+    /// [原语 15] 重塑或取带步长的视图
     @builtin
     Array<T> _view(List<int> new_shape, List<int> strides, int offset) {
         unimplemented();
     }
 
-    // ==================== 创建数组（纯 Candle 实现）====================
+    /// 卷积模式为 0 全长，1 同形，2 有效区间。输入只读。
+    @builtin
+    Array<T> _raw_convolve(Array<T> kernel, int mode) { unimplemented(); }
 
-    /// 创建全零数组
+    @builtin
+    T _raw_dot(Array<T> other) { unimplemented(); }
+
+    @builtin
+    T _raw_variance(T mean) { unimplemented(); }
+
+    @builtin
+    Array<T> _raw_transpose() { unimplemented(); }
+
+    @builtin
+    Array<T> _raw_fill(T value) { unimplemented(); }
+
+    @builtin
+    Array<T> _raw_iota(double start, double step) { unimplemented(); }
+
+    @builtin
+    Array<T> _raw_copy() { unimplemented(); }
+
     static Array<T> zeros(List<int> shape) {
-        Array<T> arr = Array<T>._allocate(shape, DType.Float);
-        int total = 1;
-        for (int i = 0; i < shape.length; i = i + 1) {
-            total = total * shape[i];
-        }
-        for (int i = 0; i < total; i = i + 1) {
-            arr._set_flat(i, 0.0);
-        }
-        return arr;
+        return Array<T>._allocate(shape, DType.Double);
     }
 
-    /// 创建全一数组
+    static Array<T> full(List<int> shape, T value) {
+        Array<T> result = Array<T>.zeros(shape);
+        return result._raw_fill(value);
+    }
+
     static Array<T> ones(List<int> shape) {
-        Array<T> arr = Array<T>._allocate(shape, DType.Float);
-        int total = 1;
-        for (int i = 0; i < shape.length; i = i + 1) {
-            total = total * shape[i];
-        }
-        for (int i = 0; i < total; i = i + 1) {
-            arr._set_flat(i, 1.0);
-        }
-        return arr;
+        return Array<T>.full(shape, 1.0);
     }
 
-    /// 从列表创建数组
     static Array<T> from_list(List<T> data) {
-        List<int> shape = List<int>();
-        shape.add(data.length);
-        return Array<T>._from_buffer(data, shape);
+        return Array<T>._from_buffer(data, [data.length]);
     }
 
-    /// 从嵌套列表创建数组
     static Array<T> from_nested(List<List<T>> data) {
-        List<int> shape = List<int>();
-        shape.add(data.length);
-        if (data.length > 0) {
-            shape.add(data[0].length);
-        }
-
+        int cols = 0;
+        if (data.length > 0) { cols = data[0].length; }
         List<T> flat = List<T>();
-        for (int i = 0; i < data.length; i = i + 1) {
+        for (int i = 0; i < data.length; i++) {
             List<T> row = data[i];
-            for (int j = 0; j < row.length; j = j + 1) {
-                flat.add(row[j]);
-            }
+            if (row.length != cols) { throw MathRangeError("ragged array"); }
+            for (int j = 0; j < cols; j++) { flat.add(row[j]); }
         }
-
-        return Array<T>._from_buffer(flat, shape);
+        return Array<T>._from_buffer(flat, [data.length, cols]);
     }
 
-    /// 创建等差数列
+    /// 半开区间。二分确定长度，避免逐元素计数和浮点累加误差。
     static Array<T> arange(double start, double stop, double step) {
-        double span = (stop - start) / step;
-        int n = 0;
-        when ((n + 1) * step < stop - start) {
-            n = n + 1;
+        if (step == 0.0 || !step.isFinite || !start.isFinite || !stop.isFinite) {
+            throw MathRangeError("arange requires finite bounds and a nonzero finite step");
         }
-        n = n + 1;
-        List<int> shape = List<int>();
-        shape.add(n);
-
-        Array<T> arr = Array<T>._allocate(shape, DType.Float);
-        for (int i = 0; i < n; i = i + 1) {
-            arr._set_flat(i, start + i * step);
+        if ((step > 0.0 && start >= stop) || (step < 0.0 && start <= stop)) {
+            return Array<T>.zeros([0]);
         }
-        return arr;
+        double span = (stop - start).abs();
+        double stride = step.abs();
+        int lo = 0;
+        int hi = 1;
+        when (hi * stride < span) {
+            if (hi >= 576460752303423488) { throw MathRangeError("arange too large"); }
+            lo = hi;
+            hi = hi * 2;
+        }
+        when (hi - lo > 1) {
+            int mid = lo + ((hi - lo) >> 1);
+            if (mid * stride < span) { lo = mid; } else { hi = mid; }
+        }
+        Array<T> result = Array<T>.zeros([hi]);
+        return result._raw_iota(start, step);
     }
 
-    /// 创建等间隔数列
     static Array<T> linspace(double start, double stop, int num) {
-        List<int> shape = List<int>();
-        shape.add(num);
-
-        Array<T> arr = Array<T>._allocate(shape, DType.Float);
-        double step = (stop - start) / (num - 1);
-        for (int i = 0; i < num; i = i + 1) {
-            arr._set_flat(i, start + i * step);
-        }
-        return arr;
+        Array<T> result = Array<T>.zeros([num]);
+        if (num == 0) { return result; }
+        if (num == 1) { return result._raw_fill(start); }
+        result._raw_iota(start, (stop - start) / (num - 1));
+        result._set_flat(num - 1, stop);
+        return result;
     }
 
-    /// 创建单位矩阵
     static Array<T> eye(int n) {
-        List<int> shape = List<int>();
-        shape.add(n);
-        shape.add(n);
-
-        Array<T> arr = Array<T>.zeros(shape);
-        for (int i = 0; i < n; i = i + 1) {
-            arr._set_flat(i * n + i, 1.0);
-        }
-        return arr;
+        Array<T> result = Array<T>.zeros([n, n]);
+        for (int i = 0; i < n; i++) { result._set_flat(i * n + i, 1.0); }
+        return result;
     }
 
-    // ==================== 数学运算（纯 Candle 实现）====================
-
-    /// 加法
-        Array<T> add(Array<T> other) {
-        return this._raw_add(other);
+    /// 回调应当是纯函数。可把多步逐元素运算合成一次遍历。
+    Array<T> parallelMap(T Function(T) func) {
+        return this._parallel_map(func);
     }
 
-    /// 减法
-        Array<T> sub(Array<T> other) {
-        return this._raw_sub(other);
+    /// func 必须满足结合律。空数组返回 initial，非空数组只合并一次 initial。
+    T parallelReduce(T Function(T, T) func, T initial) {
+        return this._parallel_reduce(func, initial);
     }
 
-    /// 乘法
-        Array<T> mul(Array<T> other) {
-        return this._raw_mul(other);
-    }
+    Array<T> add(Array<T> other) { return this._raw_add(other); }
+    Array<T> sub(Array<T> other) { return this._raw_sub(other); }
+    Array<T> mul(Array<T> other) { return this._raw_mul(other); }
+    Array<T> div(Array<T> other) { return this._raw_div(other); }
 
-    /// 除法
-        Array<T> div(Array<T> other) {
-        return this._raw_div(other);
-    }
-
-    /// 幂运算（纯 Candle！）
-        Array<T> pow(T exponent) {
+    Array<T> pow(T exponent) {
         return this._parallel_map(lambda (T x) => x.pow(exponent));
     }
+    Array<T> sqrt() { return this._parallel_map(lambda (T x) => x.sqrt()); }
+    Array<T> exp() { return this._parallel_map(lambda (T x) => x.exp()); }
+    Array<T> log() { return this._parallel_map(lambda (T x) => x.log()); }
+    Array<T> sin() { return this._parallel_map(lambda (T x) => x.sin()); }
+    Array<T> cos() { return this._parallel_map(lambda (T x) => x.cos()); }
 
-    /// 平方根（纯 Candle！）
-        Array<T> sqrt() {
-        return this._parallel_map(lambda (T x) => x.sqrt());
-    }
-
-    /// 指数函数（纯 Candle！）
-        Array<T> exp() {
-        return this._parallel_map(lambda (T x) => x.exp());
-    }
-
-    /// 对数函数（纯 Candle！）
-        Array<T> log() {
-        return this._parallel_map(lambda (T x) => x.log());
-    }
-
-    /// 正弦函数（纯 Candle！）
-        Array<T> sin() {
-        return this._parallel_map(lambda (T x) => x.sin());
-    }
-
-    /// 余弦函数（纯 Candle！）
-        Array<T> cos() {
-        return this._parallel_map(lambda (T x) => x.cos());
-    }
-
-    // ==================== 统计函数（纯 Candle 实现！）====================
-
-    /// 求和
-        T sum() {
-        return this._raw_sum();
-    }
-
-    /// 均值（纯 Candle！）
-        T mean() {
+    T sum() { return this._raw_sum(); }
+    T mean() {
+        if (this.size == 0) { throw MathRangeError("mean of empty array"); }
         return this.sum() / this.size;
     }
-
-    /// 方差（纯 Candle！）
-        T var({int ddof = 0}) {
+    T var({int ddof = 0}) {
+        if (ddof < 0 || ddof >= this.size) { throw MathRangeError("invalid degrees of freedom"); }
         T avg = this.mean();
-        Array<T> centered = this._parallel_map(lambda (T x) => x - avg);
-        Array<T> squared = centered.mul(centered);
-        return squared.sum() / (this.size - ddof);
+        return this._raw_variance(avg) / (this.size - ddof);
     }
+    T std({int ddof = 0}) { return this.var(ddof: ddof).sqrt(); }
+    T max() { return this._raw_max(); }
+    T min() { return this._raw_min(); }
 
-    /// 标准差（纯 Candle！）
-        T std({int ddof = 0}) {
-        return this.var(ddof: ddof).sqrt();
-    }
-
-    /// 最大值
-        T max() {
-        return this._raw_max();
-    }
-
-    /// 最小值
-        T min() {
-        return this._raw_min();
-    }
-
-    /// 最大值索引（纯 Candle！）
     int argmax() {
-        T max_val = this.max();
-        for (int i = 0; i < this.size; i = i + 1) {
-            if (this._get_flat(i) == max_val) {
-                return i;
-            }
+        if (this.size == 0) { throw MathRangeError("argmax of empty array"); }
+        T value = this.max();
+        for (int i = 0; i < this.size; i++) {
+            if (this._get_flat(i) == value) { return i; }
         }
         return 0;
     }
-
-    /// 最小值索引（纯 Candle！）
     int argmin() {
-        T min_val = this.min();
-        for (int i = 0; i < this.size; i = i + 1) {
-            if (this._get_flat(i) == min_val) {
-                return i;
-            }
+        if (this.size == 0) { throw MathRangeError("argmin of empty array"); }
+        T value = this.min();
+        for (int i = 0; i < this.size; i++) {
+            if (this._get_flat(i) == value) { return i; }
         }
         return 0;
     }
 
-    // ==================== 线性代数（混合实现）====================
+    Array<T> matmul(Array<T> other) { return this._blas_matmul(other); }
+    T dot(Array<T> other) { return this._raw_dot(other); }
+    Array<T> transpose() { return this._raw_transpose(); }
+    Array<T> copy() { return this._raw_copy(); }
 
-    /// 矩阵乘法（调用 BLAS 原语）
-        Array<T> matmul(Array<T> other) {
-        return this._blas_matmul(other);
-    }
-
-    /// 点积（纯 Candle！）
-        T dot(Array<T> other) {
-        return this.mul(other).sum();
-    }
-
-    /// 转置（纯 Candle！）
-    Array<T> transpose() {
-        List<int> new_shape = List<int>();
-        new_shape.add(this.shape[1]);
-        new_shape.add(this.shape[0]);
-
-        Array<T> result = Array<T>._allocate(new_shape, this.dtype);
-        int rows = this.shape[0];
-        int cols = this.shape[1];
-
-        for (int i = 0; i < rows; i = i + 1) {
-            for (int j = 0; j < cols; j = j + 1) {
-                T val = this._get_flat(i * cols + j);
-                result._set_flat(j * rows + i, val);
-            }
-        }
-
-        return result;
-    }
-
-    // ==================== 形状操作（纯 Candle 实现）====================
-
-    /// 重塑数组（纯 Candle！）
     Array<T> reshape(List<int> new_shape) {
-        int new_size = 1;
-        for (int i = 0; i < new_shape.length; i = i + 1) {
-            new_size = new_size * new_shape[i];
-        }
-
         List<int> strides = List<int>();
-        int stride = 1;
-        for (int i = new_shape.length - 1; i >= 0; i = i - 1) {
-            strides.add(stride);
-            stride = stride * new_shape[i];
-        }
-
         return this._view(new_shape, strides, 0);
     }
+    Array<T> flatten() { return this.reshape([this.size]); }
 
-    /// 展平为一维数组（纯 Candle！）
-    Array<T> flatten() {
-        List<int> flat_shape = List<int>();
-        flat_shape.add(this.size);
-        return this.reshape(flat_shape);
-    }
-
-    // ==================== 索引操作（纯 Candle 实现）====================
-
-    /// 获取元素（多维索引）- 纯 Candle！
-    T get(List<int> indices) {
-        int flat_idx = 0;
-        int stride = 1;
-
-        for (int i = this.ndim - 1; i >= 0; i = i - 1) {
-            flat_idx = flat_idx + indices[i] * stride;
-            stride = stride * this.shape[i];
+    int _flat_index(List<int> indices) {
+        List<int> dims = this.shape;
+        if (indices.length != dims.length) { throw MathRangeError("wrong number of indices"); }
+        int index = 0;
+        for (int i = 0; i < dims.length; i++) {
+            if (indices[i] < 0 || indices[i] >= dims[i]) {
+                throw MathRangeError("array index out of range");
+            }
+            index = index * dims[i] + indices[i];
         }
-
-        return this._get_flat(flat_idx);
+        return index;
     }
 
-    /// 设置元素（多维索引）- 纯 Candle！
-    void set(List<int> indices, T value) {
-        int flat_idx = 0;
-        int stride = 1;
-
-        for (int i = this.ndim - 1; i >= 0; i = i - 1) {
-            flat_idx = flat_idx + indices[i] * stride;
-            stride = stride * this.shape[i];
-        }
-
-        this._set_flat(flat_idx, value);
-    }
-
-    /// 复制数组（纯 Candle！）
-    Array<T> copy() {
-        Array<T> result = Array<T>._allocate(this.shape, this.dtype);
-        for (int i = 0; i < this.size; i = i + 1) {
-            result._set_flat(i, this._get_flat(i));
-        }
-        return result;
-    }
+    T get(List<int> indices) { return this._get_flat(this._flat_index(indices)); }
+    void set(List<int> indices, T value) { this._set_flat(this._flat_index(indices), value); }
 }

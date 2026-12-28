@@ -268,7 +268,8 @@ impl Checker {fn collect_functions(&mut self, unit: &CompilationUnit) {
                     ));
                 }
                 let source = self.check_expression(&statement.iterable);
-                let element = self.iterable_element_type(&source, statement.is_async);
+                let element = self.iterable_element_type(&source, statement.is_async)
+                    .or_else(|| self.protocol_loop(statement, &source));
                 if element.is_none() && source != Type::Error {
                     let expected = if statement.is_async {
                         "Stream<T> or AsyncIterable<T>"

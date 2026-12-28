@@ -1,6 +1,9 @@
 include!("lower/part_001_constructor_body_method.rs");
 include!("lower/part_002_new.rs");
+mod suspension;
 include!("lower/part_003_lower_statement.rs");
+include!("lower/array.rs");
+include!("lower/operators.rs");
 include!("lower/part_004_lower_discarded.rs");
 include!("lower/part_005_lower_expression.rs");
 include!("lower/part_0051_lower_expression_group_1.rs");

@@ -24,12 +24,33 @@ pub unsafe extern "C" fn candle_rt_exception_report_unhandled() {
 // same time must not lose one another's error. So the pending exception lives
 // in a thread-local slot instead of a process-wide mutex.
 //
-// The slot address is registered as a GC root the first time a thread touches
-// the exception API, so a pending exception can never be swept while it is
-// still in flight.
+// Register the TLS slot on set, remove it on take. The common check for
+// a pending exception never has to acquire the heap lock.
 struct PendingExceptionSlot {
     value: std::cell::Cell<*mut CandleObject>,
     registered: std::cell::Cell<bool>,
+}
+
+/// 线程退出时把自己注册的 GC 根注销掉。
+///
+/// `pending_exception()` 把本线程 TLS 槽的地址推进 `heap.roots`。
+/// 如果线程带着未消费的异常退出，仍要在释放 TLS 之前注销根。
+/// 线程一退出，TLS 块就被系统释放 —— 那个地址成了悬空指针。等
+/// `ParallelRegionGuard::drop`（或下一次分配）做收集时，
+/// `collect()` 会 `std::ptr::read(root_address)` 去读它 → 访问冲突
+/// （实测：`examples/parallel_gc_stress.candle` 约 50% 崩在 0xC0000005）。
+impl Drop for PendingExceptionSlot {
+    fn drop(&mut self) {
+        if self.registered.get() {
+            // 不 panic：线程退出路径上再抛异常会直接终止进程。
+            if let Ok(mut heap) = heap().lock() {
+                let address = self.value.as_ptr() as usize;
+                if let Some(index) = heap.roots.iter().rposition(|root| *root == address) {
+                    heap.roots.swap_remove(index);
+                }
+            }
+        }
+    }
 }
 
 thread_local! {
@@ -70,7 +91,7 @@ fn heap_string(text: String) -> *mut CandleObject {
     heap()
         .lock()
         .expect("Candle heap lock poisoned")
-        .allocate(ObjectPayload::String(text.into_bytes()), TYPE_STRING)
+        .allocate(ObjectPayload::String(text.into_bytes().into()), TYPE_STRING)
 }
 
 fn string_bytes<'a>(value: *mut CandleObject) -> Option<&'a [u8]> {
@@ -146,42 +167,14 @@ pub extern "C" fn candle_rt_list_dir(path: *mut CandleObject, type_id: u32) -> *
         }
     }
     names.sort();
-    let mut elements = Vec::with_capacity(names.len());
-    for name in names {
-        let object = heap_string(name);
-        elements.push(object as u64);
-    }
-    heap()
-        .lock()
-        .expect("Candle heap lock poisoned")
-        .allocate(
-            ObjectPayload::List {
-                elements,
-                elements_are_references: true,
-            },
-            type_id,
-        )
+    std_list(names, type_id)
 }
 
 /// Command-line arguments (the program path first, like C's `argv[0]`).
 #[unsafe(no_mangle)]
 pub extern "C" fn candle_rt_argv(type_id: u32) -> *mut CandleObject {
-    let arguments: Vec<String> = std::env::args().collect();
-    let mut elements = Vec::with_capacity(arguments.len());
-    for argument in arguments {
-        let object = heap_string(argument);
-        elements.push(object as u64);
-    }
-    heap()
-        .lock()
-        .expect("Candle heap lock poisoned")
-        .allocate(
-            ObjectPayload::List {
-                elements,
-                elements_are_references: true,
-            },
-            type_id,
-        )
+    let arguments = std::env::args_os().map(|v| v.to_string_lossy().into_owned()).collect();
+    std_list(arguments, type_id)
 }
 
 #[unsafe(no_mangle)]
@@ -340,8 +333,7 @@ pub extern "C" fn candle_rt_double_floordiv(left: f64, right: f64) -> f64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn candle_rt_exception_has() -> bool {
-    // SAFETY: `pending_exception` returns this thread's live TLS slot.
-    unsafe { !(*pending_exception()).is_null() }
+    PENDING_EXCEPTION.with(|slot| !slot.value.get().is_null())
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn candle_rt_exception_matches(
@@ -372,13 +364,13 @@ pub extern "C" fn candle_rt_exception_matches(
 
 #[unsafe(no_mangle)]
 pub extern "C" fn candle_rt_exception_take() -> *mut CandleObject {
-    // SAFETY: `pending_exception` returns this thread's live TLS slot.
-    unsafe {
-        let slot = pending_exception();
-        let value = *slot;
-        *slot = std::ptr::null_mut();
+    PENDING_EXCEPTION.with(|slot| {
+        let value = slot.value.replace(ptr::null_mut());
+        if slot.registered.replace(false) {
+            unsafe { candle_rt_gc_remove_root(slot.value.as_ptr()) };
+        }
         value
-    }
+    })
 }
 
 fn heap() -> &'static Mutex<Heap> {
@@ -395,15 +387,35 @@ pub unsafe extern "C" fn candle_rt_string_from_utf8(
         return ptr::null_mut();
     }
     let bytes = if length == 0 {
-        Vec::new()
+        ManagedString::from(&[][..])
     } else {
         // SAFETY: generated code supplies a valid constant/allocated byte range.
-        unsafe { slice::from_raw_parts(data, length) }.to_vec()
+        ManagedString::from(unsafe { slice::from_raw_parts(data, length) })
     };
     heap()
         .lock()
         .expect("Candle heap lock poisoned")
         .allocate(ObjectPayload::String(bytes), TYPE_STRING)
+}
+
+/// `f"{n}"` 之类插值要用：非 String 的值先转成 String。和解释器的
+/// `Value::to_string_value` 保持同一套格式化规则（int 十进制、bool true/false、
+/// double 同 print 的打印、char 是那个字符）。
+#[unsafe(no_mangle)]
+pub extern "C" fn candle_rt_int_to_string(value: i64) -> *mut CandleObject {
+    heap_string(value.to_string())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn candle_rt_double_to_string(value: f64) -> *mut CandleObject {
+    let text = format!("{value}");
+    unsafe { candle_rt_string_from_utf8(text.as_ptr(), text.len()) }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn candle_rt_bool_to_string(value: bool) -> *mut CandleObject {
+    let text = if value { "true" } else { "false" };
+    unsafe { candle_rt_string_from_utf8(text.as_ptr(), text.len()) }
 }
 
 #[unsafe(no_mangle)]
@@ -436,20 +448,6 @@ fn utf8_sequence_width(lead: u8) -> usize {
     }
 }
 
-/// Byte offset of the scalar at `scalar_index`, or `None` when out of range.
-fn scalar_byte_offset(bytes: &[u8], scalar_index: usize) -> Option<usize> {
-    let mut byte_pos = 0usize;
-    let mut seen = 0usize;
-    while byte_pos < bytes.len() {
-        if seen == scalar_index {
-            return Some(byte_pos);
-        }
-        byte_pos += utf8_sequence_width(bytes[byte_pos]);
-        seen += 1;
-    }
-    None
-}
-
 /// Decode the UTF-8 scalar starting at `byte_pos`, yielding U+FFFD when the
 /// sequence is truncated.
 fn decode_utf8_scalar(bytes: &[u8], byte_pos: usize) -> u32 {
@@ -478,15 +476,35 @@ pub extern "C" fn candle_rt_string_length(value: *mut CandleObject) -> i64 {
         return 0;
     }
     match &unsafe { &*value }.payload {
-        ObjectPayload::String(bytes) => {
-            // `String.length` is defined as a count of Unicode scalar values, so
-            // every UTF-8 lead byte must be counted. Continuation bytes have the
-            // form 0b10xxxxxx and are skipped.
-            bytes
-                .iter()
-                .filter(|byte| (**byte & 0xC0) != 0x80)
-                .count() as i64
-        }
+        ObjectPayload::String(bytes) => bytes.scalar_len() as i64,
+        _ => 0,
+    }
+}
+
+/// Pointer to a Candle `String`'s UTF-8 bytes (no terminator).
+///
+/// Paired with `candle_rt_string_byte_length`, this lets FFI consumers
+/// (the GUI toolkit) read a string without knowing the object layout.
+/// Note `candle_rt_string_length` counts *scalar values*, not bytes.
+#[unsafe(no_mangle)]
+pub extern "C" fn candle_rt_string_bytes(value: *mut CandleObject) -> *const u8 {
+    if value.is_null() {
+        return std::ptr::null();
+    }
+    match &unsafe { &*value }.payload {
+        ObjectPayload::String(bytes) => bytes.as_ptr(),
+        _ => std::ptr::null(),
+    }
+}
+
+/// Byte length of a Candle `String` (UTF-8), not the character count.
+#[unsafe(no_mangle)]
+pub extern "C" fn candle_rt_string_byte_length(value: *mut CandleObject) -> i64 {
+    if value.is_null() {
+        return 0;
+    }
+    match &unsafe { &*value }.payload {
+        ObjectPayload::String(bytes) => bytes.len() as i64,
         _ => 0,
     }
 }
@@ -499,11 +517,7 @@ pub extern "C" fn candle_rt_string_code_point_at(value: *mut CandleObject, index
     }
     match &unsafe { &*value }.payload {
         ObjectPayload::String(bytes) => {
-            // `index` counts Unicode scalar values, so the byte offset of the
-            // requested scalar has to be resolved by walking UTF-8 lead bytes.
-            // Byte index and scalar index only coincide for pure-ASCII input,
-            // which cannot be detected from a single byte.
-            match scalar_byte_offset(bytes, index as usize) {
+            match bytes.offset(index as usize).filter(|&offset| offset < bytes.len()) {
                 Some(byte_pos) => decode_utf8_scalar(bytes, byte_pos),
                 None => {
                     set_typed_exception(TYPE_RANGE_ERROR, "String index out of range");
@@ -529,25 +543,18 @@ pub extern "C" fn candle_rt_string_substring(
         return ptr::null_mut();
     }
     let text = match &unsafe { &*value }.payload {
-        ObjectPayload::String(bytes) => String::from_utf8_lossy(bytes),
+        ObjectPayload::String(bytes) => bytes,
         _ => {
             set_string_exception("value is not a String");
             return ptr::null_mut();
         }
     };
-    if end as usize > text.chars().count() {
+    let range = text.offset(start as usize).zip(text.offset(end as usize));
+    let Some((from, to)) = range else {
         set_typed_exception(TYPE_RANGE_ERROR, "String range out of range");
         return ptr::null_mut();
-    }
-    let result: String = text
-        .chars()
-        .skip(start as usize)
-        .take((end - start) as usize)
-        .collect();
-    heap()
-        .lock()
-        .expect("Candle heap lock poisoned")
-        .allocate(ObjectPayload::String(result.into_bytes()), TYPE_STRING)
+    };
+    heap_string(String::from_utf8_lossy(&text[from..to]).into_owned())
 }
 
 #[unsafe(no_mangle)]
@@ -566,9 +573,7 @@ pub extern "C" fn candle_rt_string_contains(
         ObjectPayload::String(bytes) => bytes,
         _ => return false,
     };
-    haystack
-        .windows(needle.len())
-        .any(|window| window == needle.as_slice())
+    needle.is_empty() || haystack.windows(needle.len()).any(|window| window == &needle[..])
 }
 
 #[unsafe(no_mangle)]
@@ -580,7 +585,7 @@ pub unsafe extern "C" fn candle_rt_string_concat(
         return ptr::null_mut();
     }
     let mut heap = heap().lock().expect("Candle heap lock poisoned");
-    if !heap.objects.contains(&(left as usize)) || !heap.objects.contains(&(right as usize)) {
+    if !heap.object_set.contains(&(left as usize)) || !heap.object_set.contains(&(right as usize)) {
         return ptr::null_mut();
     }
     // SAFETY: both pointers belong to the locked managed heap.
@@ -590,21 +595,23 @@ pub unsafe extern "C" fn candle_rt_string_concat(
     let ObjectPayload::String(right) = &unsafe { &*right }.payload else {
         return ptr::null_mut();
     };
-    let mut bytes = Vec::with_capacity(left.len() + right.len());
-    bytes.extend_from_slice(left);
-    bytes.extend_from_slice(right);
+    let bytes = ManagedString::concat(left, right);
     heap.allocate(ObjectPayload::String(bytes), TYPE_STRING)
 }
 
 fn set_typed_exception(type_id: u32, message: &str) {
     let mut heap = heap().lock().expect("heap poisoned");
     let message = heap.allocate(
-        ObjectPayload::String(message.as_bytes().to_vec()),
+        ObjectPayload::String(message.as_bytes().into()),
         TYPE_STRING,
     );
-    let object = heap.allocate(
+    // The message has no root until we publish its owner. Finish the pair
+    // under the same lock, without an intervening stress collection.
+    let mut fields = Slots::zeroed(1);
+    fields[0] = message as usize as u64;
+    let object = heap.allocate_in_batch(
         ObjectPayload::Instance {
-            fields: vec![message as usize as u64],
+            fields,
             reference_mask: 1,
         },
         type_id,
@@ -664,7 +671,32 @@ pub extern "C" fn candle_rt_assert_ref(
     value: *mut CandleObject,
     expected_type: u32,
 ) -> *mut CandleObject {
-    if value.is_null() || candle_rt_object_type(value) != expected_type {
+    // `value assert T` accepts any subtype of `T` — walk the superclass chain
+    // in the type registry, the same way `catch` matching does
+    // (`candle_rt_exception_matches`). Comparing the exact type id made even
+    // the up-cast `Widget w = button assert Widget;` fail with
+    // TypeAssertionError, which made `Object`-typed containers (KeepStore)
+    // unusable for classes that participate in an inheritance hierarchy.
+    let matches = if value.is_null() {
+        false
+    } else {
+        let mut actual = candle_rt_object_type(value);
+        let registry = type_registry();
+        let guard = registry.lock().expect("Candle type registry lock poisoned");
+        loop {
+            if actual == expected_type {
+                break true;
+            }
+            let Some((parent, _)) = guard.get(&actual) else {
+                break false;
+            };
+            if *parent == 0 || *parent == actual {
+                break false;
+            }
+            actual = *parent;
+        }
+    };
+    if !matches {
         set_typed_exception(TYPE_TYPE_ASSERTION_ERROR, "type assertion failed");
         return ptr::null_mut();
     }
@@ -710,7 +742,7 @@ pub extern "C" fn candle_rt_char_to_string(value: u32) -> *mut CandleObject {
     heap()
         .lock()
         .expect("Candle heap lock poisoned")
-        .allocate(ObjectPayload::String(s.as_bytes().to_vec()), TYPE_STRING)
+        .allocate(ObjectPayload::String(s.as_bytes().into()), TYPE_STRING)
 }
 
 #[unsafe(no_mangle)]
@@ -788,8 +820,8 @@ pub extern "C" fn candle_rt_list_remove(value: *mut CandleObject, element: u64) 
         return false;
     }
     match &mut unsafe { &mut *value }.payload {
-        ObjectPayload::List { elements, .. } => {
-            if let Some(index) = elements.iter().position(|value| *value == element) {
+        ObjectPayload::List { elements, elements_are_references } => {
+            if let Some(index) = collection_position(elements.iter().copied(), element, *elements_are_references) {
                 elements.remove(index);
                 true
             } else {
@@ -806,7 +838,8 @@ pub extern "C" fn candle_rt_list_contains(value: *mut CandleObject, element: u64
         return false;
     }
     match &unsafe { &*value }.payload {
-        ObjectPayload::List { elements, .. } => elements.contains(&element),
+        ObjectPayload::List { elements, elements_are_references } =>
+            collection_position(elements.iter().copied(), element, *elements_are_references).is_some(),
         _ => false,
     }
 }
@@ -836,22 +869,36 @@ pub extern "C" fn candle_rt_map_length(map: *mut CandleObject) -> i64 {
         _ => 0,
     }
 }
-fn map_keys_equal(left: u64, right: u64, references: bool) -> bool {
-    if left == right {
-        return true;
+// Check membership once per lookup before interpreting a word as a pointer.
+// Native callers and older modules can supply unboxed words in a reference list.
+fn collection_position(
+    mut words: impl Iterator<Item = u64>,
+    needle: u64,
+    references: bool,
+) -> Option<usize> {
+    if !references || needle == 0 {
+        return words.position(|word| word == needle);
     }
-    if !references || left == 0 || right == 0 {
-        return false;
+    let heap = heap().lock().expect("Candle heap lock poisoned");
+    if !heap.object_set.contains(&(needle as usize)) {
+        return words.position(|word| word == needle);
     }
-    let left = unsafe { &*(left as *const CandleObject) };
-    let right = unsafe { &*(right as *const CandleObject) };
-    match (&left.payload, &right.payload) {
-        (ObjectPayload::String(left), ObjectPayload::String(right)) => left == right,
-        (ObjectPayload::Boxed { bits: left }, ObjectPayload::Boxed { bits: right }) => {
-            left == right
+    // SAFETY: the heap lock keeps both checked objects alive during comparison.
+    let target = unsafe { &(*(needle as *const CandleObject)).payload };
+    words.position(|word| {
+        if word == needle {
+            return true;
         }
-        _ => false,
-    }
+        if !heap.object_set.contains(&(word as usize)) {
+            return false;
+        }
+        let other = unsafe { &(*(word as *const CandleObject)).payload };
+        match (target, other) {
+            (ObjectPayload::String(a), ObjectPayload::String(b)) => a == b,
+            (ObjectPayload::Boxed { bits: a }, ObjectPayload::Boxed { bits: b }) => a == b,
+            _ => false,
+        }
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -865,11 +912,9 @@ pub extern "C" fn candle_rt_map_set(map: *mut CandleObject, key: u64, value: u64
         ..
     } = &mut unsafe { &mut *map }.payload
     {
-        if let Some(entry) = entries
-            .iter_mut()
-            .find(|entry| map_keys_equal(entry.0, key, *keys_are_references))
+        if let Some(index) = collection_position(entries.iter().map(|entry| entry.0), key, *keys_are_references)
         {
-            entry.1 = value;
+            entries[index].1 = value;
         } else {
             entries.push((key, value));
         }
@@ -886,11 +931,9 @@ pub extern "C" fn candle_rt_map_get(map: *mut CandleObject, key: u64) -> u64 {
             entries,
             keys_are_references,
             ..
-        } => match entries
-            .iter()
-            .find(|entry| map_keys_equal(entry.0, key, *keys_are_references))
+        } => match collection_position(entries.iter().map(|entry| entry.0), key, *keys_are_references)
         {
-            Some(entry) => entry.1,
+            Some(index) => entries[index].1,
             None => {
                 set_typed_exception(TYPE_KEY_ERROR, "Map key not found");
                 0
@@ -912,9 +955,7 @@ pub extern "C" fn candle_rt_map_contains_key(map: *mut CandleObject, key: u64) -
             entries,
             keys_are_references,
             ..
-        } => entries
-            .iter()
-            .any(|entry| map_keys_equal(entry.0, key, *keys_are_references)),
+        } => collection_position(entries.iter().map(|entry| entry.0), key, *keys_are_references).is_some(),
         _ => false,
     }
 }
@@ -929,9 +970,7 @@ pub extern "C" fn candle_rt_map_remove(map: *mut CandleObject, key: u64) -> bool
             keys_are_references,
             ..
         } => {
-            if let Some(index) = entries
-                .iter()
-                .position(|entry| map_keys_equal(entry.0, key, *keys_are_references))
+            if let Some(index) = collection_position(entries.iter().map(|entry| entry.0), key, *keys_are_references)
             {
                 entries.remove(index);
                 true
@@ -972,8 +1011,8 @@ pub extern "C" fn candle_rt_set_add(value: *mut CandleObject, element: u64) -> b
         return false;
     }
     match &mut unsafe { &mut *value }.payload {
-        ObjectPayload::Set { elements, .. } => {
-            if elements.contains(&element) {
+        ObjectPayload::Set { elements, elements_are_references } => {
+            if collection_position(elements.iter().copied(), element, *elements_are_references).is_some() {
                 false
             } else {
                 elements.push(element);
@@ -989,7 +1028,8 @@ pub extern "C" fn candle_rt_set_contains(value: *mut CandleObject, element: u64)
         return false;
     }
     match &unsafe { &*value }.payload {
-        ObjectPayload::Set { elements, .. } => elements.contains(&element),
+        ObjectPayload::Set { elements, elements_are_references } =>
+            collection_position(elements.iter().copied(), element, *elements_are_references).is_some(),
         _ => false,
     }
 }
@@ -999,8 +1039,8 @@ pub extern "C" fn candle_rt_set_remove(value: *mut CandleObject, element: u64) -
         return false;
     }
     match &mut unsafe { &mut *value }.payload {
-        ObjectPayload::Set { elements, .. } => {
-            if let Some(index) = elements.iter().position(|value| *value == element) {
+        ObjectPayload::Set { elements, elements_are_references } => {
+            if let Some(index) = collection_position(elements.iter().copied(), element, *elements_are_references) {
                 elements.remove(index);
                 true
             } else {
@@ -1085,6 +1125,7 @@ pub extern "C" fn candle_rt_string_starts_with(
     value: *mut CandleObject,
     prefix: *mut CandleObject,
 ) -> bool {
+    if value.is_null() || prefix.is_null() { return false; }
     match (&unsafe { &*value }.payload, &unsafe { &*prefix }.payload) {
         (ObjectPayload::String(value), ObjectPayload::String(prefix)) => value.starts_with(prefix),
         _ => false,
@@ -1095,6 +1136,7 @@ pub extern "C" fn candle_rt_string_ends_with(
     value: *mut CandleObject,
     suffix: *mut CandleObject,
 ) -> bool {
+    if value.is_null() || suffix.is_null() { return false; }
     match (&unsafe { &*value }.payload, &unsafe { &*suffix }.payload) {
         (ObjectPayload::String(value), ObjectPayload::String(suffix)) => value.ends_with(suffix),
         _ => false,
@@ -1223,7 +1265,7 @@ pub extern "C" fn candle_rt_list_iterator_current(iterator: *mut CandleObject) -
 #[unsafe(no_mangle)]
 pub extern "C" fn candle_rt_future_new(type_id: u32) -> *mut CandleObject {
     heap().lock().expect("heap poisoned").allocate(
-        ObjectPayload::Future {
+        ObjectPayload::Future(Box::new(FutureData {
             state: FutureState::Pending,
             value: 0,
             value_is_reference: false,
@@ -1234,7 +1276,7 @@ pub extern "C" fn candle_rt_future_new(type_id: u32) -> *mut CandleObject {
             slots: Vec::new(),
             reference_mask: 0,
             awaiting: ptr::null_mut(),
-        },
+        })),
         type_id,
     )
 }
@@ -1247,7 +1289,7 @@ pub extern "C" fn candle_rt_async_future_new(
     reference_mask: u64,
 ) -> *mut CandleObject {
     heap().lock().expect("heap poisoned").allocate(
-        ObjectPayload::Future {
+        ObjectPayload::Future(Box::new(FutureData {
             state: FutureState::Pending,
             value: 0,
             value_is_reference: false,
@@ -1258,19 +1300,19 @@ pub extern "C" fn candle_rt_async_future_new(
             slots: vec![0; slot_count.max(0) as usize],
             reference_mask,
             awaiting: ptr::null_mut(),
-        },
+        })),
         type_id,
     )
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn candle_rt_async_schedule(future: *mut CandleObject) -> bool {
-    let resume = match &unsafe { &*future }.payload {
-        ObjectPayload::Future {
+    let resume = match unsafe { &*future }.payload.as_future() {
+        Some(FutureData {
             resume: Some(resume),
             state: FutureState::Pending,
             ..
-        } => *resume,
+        }) => *resume,
         _ => return false,
     };
     scheduler()
@@ -1290,14 +1332,14 @@ pub extern "C" fn candle_rt_async_suspend(
     awaited: *mut CandleObject,
     state: i64,
 ) -> bool {
-    let resume = match &mut unsafe { &mut *owner }.payload {
-        ObjectPayload::Future {
+    let resume = match unsafe { &mut *owner }.payload.as_future_mut() {
+        Some(FutureData {
             resume: Some(resume),
             suspend_state,
             awaiting,
             state: FutureState::Pending,
             ..
-        } => {
+        }) => {
             *suspend_state = state;
             *awaiting = awaited;
             *resume
@@ -1309,31 +1351,31 @@ pub extern "C" fn candle_rt_async_suspend(
 
 #[unsafe(no_mangle)]
 pub extern "C" fn candle_rt_async_state(future: *mut CandleObject) -> i64 {
-    match &unsafe { &*future }.payload {
-        ObjectPayload::Future { suspend_state, .. } => *suspend_state,
+    match unsafe { &*future }.payload.as_future() {
+        Some(FutureData { suspend_state, .. }) => *suspend_state,
         _ => -1,
     }
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn candle_rt_async_awaited(future: *mut CandleObject) -> *mut CandleObject {
-    match &unsafe { &*future }.payload {
-        ObjectPayload::Future { awaiting, .. } => *awaiting,
+    match unsafe { &*future }.payload.as_future() {
+        Some(FutureData { awaiting, .. }) => *awaiting,
         _ => ptr::null_mut(),
     }
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn candle_rt_async_get_slot(future: *mut CandleObject, index: i64) -> u64 {
-    match &unsafe { &*future }.payload {
-        ObjectPayload::Future { slots, .. } => slots.get(index as usize).copied().unwrap_or(0),
+    match unsafe { &*future }.payload.as_future() {
+        Some(FutureData { slots, .. }) => slots.get(index as usize).copied().unwrap_or(0),
         _ => 0,
     }
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn candle_rt_async_set_slot(future: *mut CandleObject, index: i64, value: u64) {
-    if let ObjectPayload::Future { slots, .. } = &mut unsafe { &mut *future }.payload {
+    if let Some(FutureData { slots, .. }) = unsafe { &mut *future }.payload.as_future_mut() {
         if let Some(slot) = slots.get_mut(index as usize) {
             *slot = value;
         }
@@ -1345,8 +1387,8 @@ pub extern "C" fn candle_rt_future_state(future: *mut CandleObject) -> i64 {
     if future.is_null() {
         return -1;
     }
-    match &unsafe { &*future }.payload {
-        ObjectPayload::Future { state, .. } => *state as i64,
+    match unsafe { &*future }.payload.as_future() {
+        Some(FutureData { state, .. }) => *state as i64,
         _ => -1,
     }
 }
@@ -1360,8 +1402,8 @@ pub extern "C" fn candle_rt_future_complete(
     if future.is_null() {
         return false;
     }
-    let continuations = match &mut unsafe { &mut *future }.payload {
-        ObjectPayload::Future {
+    let continuations = match unsafe { &mut *future }.payload.as_future_mut() {
+        Some(FutureData {
             state,
             value: slot,
             value_is_reference: slot_is_reference,
@@ -1371,7 +1413,7 @@ pub extern "C" fn candle_rt_future_complete(
             reference_mask,
             awaiting,
             ..
-        } if *state == FutureState::Pending => {
+        }) if *state == FutureState::Pending => {
             *state = FutureState::Completed;
             *slot = value;
             *slot_is_reference = value_is_reference;
@@ -1399,8 +1441,8 @@ pub extern "C" fn candle_rt_future_fail(
     if future.is_null() {
         return false;
     }
-    let continuations = match &mut unsafe { &mut *future }.payload {
-        ObjectPayload::Future {
+    let continuations = match unsafe { &mut *future }.payload.as_future_mut() {
+        Some(FutureData {
             state,
             error: slot,
             continuations,
@@ -1409,7 +1451,7 @@ pub extern "C" fn candle_rt_future_fail(
             reference_mask,
             awaiting,
             ..
-        } if *state == FutureState::Pending => {
+        }) if *state == FutureState::Pending => {
             *state = FutureState::Failed;
             *slot = error;
             *resume = None;

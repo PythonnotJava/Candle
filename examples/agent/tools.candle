@@ -1,0 +1,259 @@
+import llm;
+
+/// 工具注册表：JSON 参数 → 执行 → JSON 结果。
+///
+/// 每个工具是一个 `AgentTool` 子类。`run(JsonDoc)` 收一个已解析的参数文档，
+/// 返回结果文本（由调用方包成 tool 消息回填给模型）。
+///
+/// 错误一律**返回**而不是抛 —— 模型看到 "error: ..." 会自己改参数重试，
+/// 抛异常会把整个 turn 打断。
+
+class AgentTool {
+    String name = "";
+    String description = "";
+    /// 参数 JSON Schema 文本。
+    String schema = "{}";
+
+    /// 执行。参数文档 doc 的 root 是对象；用 `doc.get("path").asString()` 取。
+    String run(JsonDoc doc) {
+        return "error: tool not implemented";
+    }
+
+    /// 把参数文档和结果拼成给人看的一行摘要（卡片 / 日志用）。
+    String summary(JsonDoc doc) {
+        return this.name + "(" + AgentTools.compact(this.describeArgs(doc)) + ")";
+    }
+
+    String describeArgs(JsonDoc doc) {
+        String path = doc.get("path").asString();
+        if (path != "") {
+            return path;
+        }
+        String command = doc.get("command").asString();
+        if (command != "") {
+            return command;
+        }
+        return "";
+    }
+}
+
+/// 读文件。
+class ReadFileTool inherit AgentTool {
+    ReadFileTool() {
+        this.name = "read_file";
+        this.description = "Read a UTF-8 text file from disk.";
+        this.schema = "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"File path\"}},\"required\":[\"path\"]}";
+    }
+
+    @override
+    String run(JsonDoc doc) {
+        String path = doc.get("path").asString();
+        if (path == "") {
+            return "error: missing 'path'";
+        }
+        if (!Fs.exists(path)) {
+            return "error: file not found: " + path;
+        }
+        String text = Fs.readText(path);
+        if (text == "") {
+            return "error: empty or unreadable: " + path;
+        }
+        return text;
+    }
+}
+
+/// 写文件（返回 diff 摘要）。
+class WriteFileTool inherit AgentTool {
+    WriteFileTool() {
+        this.name = "write_file";
+        this.description = "Create or overwrite a UTF-8 text file.";
+        this.schema = "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"content\":{\"type\":\"string\"}},\"required\":[\"path\",\"content\"]}";
+    }
+
+    @override
+    String run(JsonDoc doc) {
+        String path = doc.get("path").asString();
+        String content = doc.get("content").asString();
+        if (path == "") {
+            return "error: missing 'path'";
+        }
+        String before = "";
+        if (Fs.exists(path)) {
+            before = Fs.readText(path);
+        }
+        bool ok = Fs.writeText(path, content);
+        if (!ok) {
+            return "error: cannot write " + path;
+        }
+        if (before == "") {
+            return "wrote " + path + " (" + content.length.toString() + " chars)";
+        }
+        return "wrote " + path + " (+" + Diff.changedLines(before, content).toString() + " changed lines)\n" + Diff.unified(before, content);
+    }
+}
+
+/// 列目录 / glob / 搜内容。
+class ListTool inherit AgentTool {
+    ListTool() {
+        this.name = "list_dir";
+        this.description = "List files under a directory. Optional glob pattern (e.g. **/*.candle).";
+        this.schema = "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"pattern\":{\"type\":\"string\"}},\"required\":[\"path\"]}";
+    }
+
+    @override
+    String run(JsonDoc doc) {
+        String root = doc.get("path").asString();
+        if (root == "") {
+            root = ".";
+        }
+        String pattern = doc.get("pattern").asString();
+        List<String> entries = [];
+        if (pattern != "") {
+            entries = Fs.glob(root, pattern);
+        } else {
+            entries = Fs.walk(root, false, -1);
+        }
+        if (entries.length == 0) {
+            return "error: no files under " + root;
+        }
+        String out = "";
+        int i = 0;
+        when (i < entries.length && i < 200) {
+            if (i > 0) {
+                out = out + "\n";
+            }
+            out = out + entries[i];
+            i = i + 1;
+        }
+        if (entries.length > 200) {
+            out = out + "\n... (" + (entries.length - 200).toString() + " more)";
+        }
+        return out;
+    }
+}
+
+/// 在目录里按内容搜索。
+class SearchTool inherit AgentTool {
+    SearchTool() {
+        this.name = "search_text";
+        this.description = "Search file contents under a directory; returns path:line: text.";
+        this.schema = "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"query\":{\"type\":\"string\"}},\"required\":[\"path\",\"query\"]}";
+    }
+
+    @override
+    String run(JsonDoc doc) {
+        String root = doc.get("path").asString();
+        String query = doc.get("query").asString();
+        if (query == "") {
+            return "error: missing 'query'";
+        }
+        if (root == "") {
+            root = ".";
+        }
+        List<String> hits = Fs.grep(root, query);
+        if (hits.length == 0) {
+            return "no matches for " + query;
+        }
+        String out = "";
+        int i = 0;
+        when (i < hits.length && i < 100) {
+            if (i > 0) {
+                out = out + "\n";
+            }
+            out = out + hits[i];
+            i = i + 1;
+        }
+        return out;
+    }
+}
+
+/// 跑命令（带超时）。
+class RunCommandTool inherit AgentTool {
+    RunCommandTool() {
+        this.name = "run_command";
+        this.description = "Run a command and capture stdout/stderr. args is a list of arguments.";
+        this.schema = "{\"type\":\"object\",\"properties\":{\"command\":{\"type\":\"string\"},\"args\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"cwd\":{\"type\":\"string\"},\"timeoutMs\":{\"type\":\"number\"}},\"required\":[\"command\"]}";
+    }
+
+    @override
+    String run(JsonDoc doc) {
+        String command = doc.get("command").asString();
+        if (command == "") {
+            return "error: missing 'command'";
+        }
+        List<String> args = [];
+        JsonValue argList = doc.get("args");
+        int i = 0;
+        when (i < argList.len()) {
+            args.add(argList.at(i).asString());
+            i = i + 1;
+        }
+        String cwd = doc.get("cwd").asString();
+        int timeout = doc.get("timeoutMs").asInt();
+        if (timeout <= 0) {
+            timeout = 30000;
+        }
+        ExecResult result = Process.execTimeout(command, args, cwd, timeout);
+        String out = "exit=" + result.status.toString() + "\n";
+        if (result.stdout != "") {
+            out = out + "stdout:\n" + result.stdout + "\n";
+        }
+        if (result.stderr != "") {
+            out = out + "stderr:\n" + result.stderr + "\n";
+        }
+        if (result.timedOut) {
+            out = out + "(timed out after " + timeout.toString() + " ms)";
+        }
+        return out;
+    }
+}
+
+class AgentTools {
+    List<AgentTool> all = [];
+
+    void register(AgentTool tool) {
+        this.all.add(tool);
+    }
+
+    /// 注册内置工具集（读/写/列目录/搜/跑命令）。
+    void registerDefaults() {
+        this.register(ReadFileTool());
+        this.register(WriteFileTool());
+        this.register(ListTool());
+        this.register(SearchTool());
+        this.register(RunCommandTool());
+    }
+
+    /// 按名字找工具（没有返回 null）。
+    AgentTool find(String name) {
+        int i = 0;
+        when (i < this.all.length) {
+            if (this.all[i].name == name) {
+                return this.all[i];
+            }
+            i = i + 1;
+        }
+        return null;
+    }
+
+    /// 转成 LLM 的 tool 声明列表。
+    List<LlmToolSpec> specs() {
+        List<LlmToolSpec> out = [];
+        int i = 0;
+        when (i < this.all.length) {
+            AgentTool tool = this.all[i];
+            out.add(LlmToolSpec(tool.name, tool.description, tool.schema));
+            i = i + 1;
+        }
+        return out;
+    }
+
+    /// 把一段文本压成一行（日志/摘要用）。
+    static String compact(String text) {
+        String out = text;
+        if (out.length > 60) {
+            out = out.substring(0, 60) + "…";
+        }
+        return out;
+    }
+}

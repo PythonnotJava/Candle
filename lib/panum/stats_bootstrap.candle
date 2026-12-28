@@ -1,330 +1,307 @@
-/// Panum 统计分析模块（100% Candle 实现！）
-///
-/// 所有统计函数都用纯 Candle 实现，展示语言的表达能力。
-/// 没有任何 @builtin 方法，全部基于 Array<double> 的基础原语构建。
-
-/// 统计分析工具类（纯 Candle 实现）
+/// Panum 描述统计、回归、时间序列与归一化。
+/// 统计量按全部元素计算。成对运算要求形状相同，映射保持输入形状。
 final class Stats inherit Object {
-    // ==================== 中心趋势（纯 Candle）====================
+    static double mean(Array<double> a) { return a.mean(); }
 
-    /// 算术平均值
-    static double mean(Array<double> a) {
-        return a.sum() / a.size;
-    }
-
-    /// 几何平均值（纯 Candle！）
     static double gmean(Array<double> a) {
-        Array<double> log_a = a.log();
-        double sum_log = log_a.sum();
-        return (sum_log / a.size).exp();
+        if (a.size == 0 || a.min() < 0.0) {
+            throw MathRangeError("geometric mean requires nonnegative data");
+        }
+        return a.log().mean().exp();
     }
 
-    /// 调和平均值（纯 Candle！）
     static double hmean(Array<double> a) {
-        Array<double> reciprocal = a._parallel_map(lambda (double x) => 1.0 / x);
-        double sum_recip = reciprocal.sum();
-        return a.size / sum_recip;
+        if (a.size == 0) { throw MathRangeError("harmonic mean of empty array"); }
+        double smallest = a.min();
+        if (smallest < 0.0) { throw MathRangeError("harmonic mean requires nonnegative data"); }
+        if (smallest == 0.0 || smallest.isInfinite) { return smallest; }
+        return smallest / a.parallelMap(lambda (double x) => smallest / x).mean();
     }
 
-    /// 中位数（纯 Candle！）
+    /// 三路划分，只处理包含中位数的一侧。相等的元素一次归位。
     static double median(Array<double> a) {
-        // 简化版：返回中间元素
-        // TODO: 实现完整排序
-        int mid = a.size / 2;
-        return a._get_flat(mid);
+        if (a.size == 0) { throw MathRangeError("median of empty array"); }
+        Array<double> values = a.copy();
+        int mid = a.size >> 1;
+        int left = 0;
+        int right = a.size;
+        when (left < right) {
+            double pivot = values._get_flat(left + ((right - left) >> 1));
+            int lo = left;
+            int hi = right;
+            int i = left;
+            when (i < hi) {
+                double v = values._get_flat(i);
+                if (v.isNaN) { return v; }
+                if (v < pivot) {
+                    values._set_flat(i, values._get_flat(lo));
+                    values._set_flat(lo, v);
+                    lo++;
+                    i++;
+                } else if (v > pivot) {
+                    hi--;
+                    values._set_flat(i, values._get_flat(hi));
+                    values._set_flat(hi, v);
+                } else {
+                    i++;
+                }
+            }
+            if (mid < lo) {
+                right = lo;
+            } else if (mid >= hi) {
+                left = hi;
+            } else {
+                if (a.size % 2 == 1 || mid > lo) { return pivot; }
+                double lower = values._get_flat(0);
+                for (int j = 1; j < mid; j++) {
+                    double candidate = values._get_flat(j);
+                    if (candidate > lower) { lower = candidate; }
+                }
+                return 0.5 * lower + 0.5 * pivot;
+            }
+        }
+        throw MathRangeError("invalid median partition");
     }
 
-    /// 加权平均（纯 Candle！）
     static double weighted_mean(Array<double> a, Array<double> weights) {
-        Array<double> weighted = a.mul(weights);
-        return weighted.sum() / weights.sum();
+        double numerator = a.dot(weights);
+        double total = weights.sum();
+        if (total == 0.0) { throw MathRangeError("weights sum to zero"); }
+        return numerator / total;
     }
 
-    // ==================== 离散程度（纯 Candle）====================
+    static double std(Array<double> a, {int ddof = 0}) { return a.std(ddof: ddof); }
+    static double var(Array<double> a, {int ddof = 0}) { return a.var(ddof: ddof); }
 
-    /// 标准差
-    static double std(Array<double> a, {int ddof = 0}) {
-        return a.std(ddof: ddof);
-    }
-
-    /// 方差
-    static double var(Array<double> a, {int ddof = 0}) {
-        return a.var(ddof: ddof);
-    }
-
-    /// 变异系数（纯 Candle！）
     static double cv(Array<double> a) {
-        double mean_val = Stats.mean(a);
-        double std_val = Stats.std(a);
-        return std_val / mean_val;
+        double avg = a.mean();
+        if (avg == 0.0) { throw MathRangeError("coefficient of variation needs a nonzero mean"); }
+        return (a._raw_variance(avg) / a.size).sqrt() / avg;
     }
 
-    /// 极差（纯 Candle！）
     static double range(Array<double> a) {
+        if (a.size == 0) { throw MathRangeError("range of empty array"); }
         return a.max() - a.min();
     }
 
-    /// 平均绝对偏差（纯 Candle！）
+    /// 相对算术平均值的平均绝对偏差。
     static double mad(Array<double> a) {
-        double mean_val = Stats.mean(a);
-        Array<double> deviations = a.add(-mean_val);  // 减去均值
-        Array<double> abs_dev = deviations._parallel_map(lambda (double x) => x < 0.0 ? -x : x);
-        return abs_dev.sum() / a.size;
+        double avg = a.mean();
+        return a.parallelMap(lambda (double x) => (x - avg).abs()).mean();
     }
 
-    // ==================== 分布形状（纯 Candle）====================
+    static double _scale(Array<double> a, double avg) {
+        double variance = a._raw_variance(avg) / a.size;
+        if (variance == 0.0) { throw MathRangeError("standard deviation is zero"); }
+        return variance.sqrt();
+    }
 
-    /// 偏度（纯 Candle！）
     static double skew(Array<double> a) {
-        double mean_val = Stats.mean(a);
-        double std_val = Stats.std(a);
-
-        Array<double> centered = a.add(-mean_val);
-        Array<double> standardized = centered._parallel_map(lambda (double x) => x / std_val);
-        Array<double> cubed = standardized._parallel_map(lambda (double x) => x * x * x);
-
-        return cubed.sum() / a.size;
+        double avg = a.mean();
+        double scale = Stats._scale(a, avg);
+        return a.parallelMap(lambda (double x) {
+            double z = (x - avg) / scale;
+            return z * z * z;
+        }).mean();
     }
 
-    /// 峰度（纯 Candle！）
+    /// 总体超额峰度。
     static double kurtosis(Array<double> a) {
-        double mean_val = Stats.mean(a);
-        double std_val = Stats.std(a);
-
-        Array<double> centered = a.add(-mean_val);
-        Array<double> standardized = centered._parallel_map(lambda (double x) => x / std_val);
-        Array<double> fourth = standardized._parallel_map(lambda (double x) => x * x * x * x);
-
-        return fourth.sum() / a.size - 3.0;  // 超额峰度
+        double avg = a.mean();
+        double scale = Stats._scale(a, avg);
+        return a.parallelMap(lambda (double x) {
+            double z = (x - avg) / scale;
+            double z2 = z * z;
+            return z2 * z2;
+        }).mean() - 3.0;
     }
 
-    // ==================== 相关性（纯 Candle）====================
+    static Array<double> _center(Array<double> a) {
+        double avg = a.mean();
+        return a.parallelMap(lambda (double x) => x - avg);
+    }
 
-    /// Pearson 相关系数（纯 Candle！）
     static double pearson(Array<double> x, Array<double> y) {
-        double mean_x = Stats.mean(x);
-        double mean_y = Stats.mean(y);
-
-        Array<double> dx = x.add(-mean_x);
-        Array<double> dy = y.add(-mean_y);
-
-        double cov = dx.mul(dy).sum();
-        double std_x = dx.mul(dx).sum().sqrt();
-        double std_y = dy.mul(dy).sum().sqrt();
-
-        return cov / (std_x * std_y);
+        Array<double> dx = Stats._center(x);
+        Array<double> dy = Stats._center(y);
+        double product = dx.dot(dy);
+        double xx = dx.dot(dx);
+        double yy = dy.dot(dy);
+        if (xx == 0.0 || yy == 0.0) { throw MathRangeError("correlation requires varying samples"); }
+        return product / xx.sqrt() / yy.sqrt();
     }
 
-    /// 协方差（纯 Candle！）
+    /// 样本协方差，分母为 n - 1。
     static double cov(Array<double> x, Array<double> y) {
-        double mean_x = Stats.mean(x);
-        double mean_y = Stats.mean(y);
-
-        Array<double> dx = x.add(-mean_x);
-        Array<double> dy = y.add(-mean_y);
-
-        return dx.mul(dy).sum() / (x.size - 1);
+        if (x.size < 2) { throw MathRangeError("covariance needs at least two samples"); }
+        return Stats._center(x).dot(Stats._center(y)) / (x.size - 1);
     }
 
-    // ==================== 回归分析（纯 Candle）====================
-
-    /// 简单线性回归（纯 Candle！）
-    ///
-    /// 返回：(slope, intercept, r_value, p_value, std_err)
-    static double linregress(
-        Array<double> x,
-        Array<double> y
-    ) {
-        double n = x.size;
-        double sum_x = x.sum();
-        double sum_y = y.sum();
-        double sum_xy = x.mul(y).sum();
-        double sum_x2 = x.mul(x).sum();
-
-        // 斜率
-        double slope = (n * sum_xy - sum_x * sum_y) /
-                     (n * sum_x2 - sum_x * sum_x);
-
-        // 截距
-        double intercept = (sum_y - slope * sum_x) / n;
-
-        // 相关系数
-        double r_value = Stats.pearson(x, y);
-
-        // p 值（简化版，假设为 0.01）
-        double p_value = 0.01;
-
-        // 标准误差
-        Array<double> y_pred = x._parallel_map(lambda (double xi) => slope * xi + intercept);
-        Array<double> residuals = y.sub(y_pred);
-        Array<double> residuals_sq = residuals.mul(residuals);
-        double sse = residuals_sq.sum();
-        double std_err = (sse / (n - 2)).sqrt();
-
-        return slope;
+    /// 带截距的一元最小二乘回归，返回斜率。中心化避免大偏移量消减精度。
+    static double linregress(Array<double> x, Array<double> y) {
+        Array<double> dx = Stats._center(x);
+        double xy = dx.dot(Stats._center(y));
+        double xx = dx.dot(dx);
+        if (xx == 0.0) { throw MathRangeError("regression requires distinct x values"); }
+        return xy / xx;
     }
 
-    /// 多项式拟合（纯 Candle！）
+    /// 返回按幂次递增排列的系数，首项为截距。
     static Array<double> polyfit(Array<double> x, Array<double> y, int degree) {
-        // 简化版：只支持线性拟合
+        if (degree < 0 || degree >= x.size) { throw MathRangeError("invalid polynomial degree"); }
+        if (degree == 0) {
+            return Array<double>.from_list([Array<double>.ones(x.shape).dot(y) / x.size]);
+        }
         if (degree == 1) {
-            double slope =
-            Stats.linregress(x, y);
-
-            List<double> coeffs_list = List<double>();
-            coeffs_list.add(intercept);
-            coeffs_list.add(slope);
-
-            return Array<double>.from_list(coeffs_list);
+            double slope = Stats.linregress(x, y);
+            return Array<double>.from_list([y.mean() - slope * x.mean(), slope]);
         }
 
-        // TODO: 实现更高阶多项式
-        List<double> empty = List<double>();
-        return Array<double>.from_list(empty);
-    }
-
-    /// 多项式求值（纯 Candle！）
-    static Array<double> polyval(Array<double> coeffs, Array<double> x) {
-        int degree = coeffs.size - 1;
-
-        // result = coeffs[0] + coeffs[1]*x + coeffs[2]*x^2 + ...
-        Array<double> result = Array<double>.zeros([x.size]);
-
-        for (int i = 0; i <= degree; i = i + 1) {
-            double coeff = coeffs._get_flat(i);
-            if (i == 0) {
-                result = result.add(coeff);
-            } else {
-                Array<double> x_power = x.pow(i);
-                result = result.add(x_power.mul(coeff));
+        // 在缩放后的自变量上递推正交多项式，同时在原坐标累积系数。
+        // 只保留前两阶基函数，避免分配 n × (degree + 1) 设计矩阵。
+        double center = x.mean();
+        double scale = Stats.range(x);
+        if (scale == 0.0) { throw MathRangeError("singular polynomial fit"); }
+        Array<double> z = x.parallelMap(lambda (double v) => (v - center) / scale);
+        Array<double> prev = Array<double>.zeros(x.shape);
+        Array<double> curr = Array<double>.ones(x.shape);
+        Array<double> pprev = Array<double>.zeros([degree + 1]);
+        Array<double> p = Array<double>.zeros([degree + 1]);
+        p._set_flat(0, 1.0);
+        Array<double> coeffs = Array<double>.zeros([degree + 1]);
+        double prevNorm = 1.0;
+        double tolerance = 0.00000000000001;
+        for (int k = 0; k <= degree; k++) {
+            double norm = curr.dot(curr);
+            if (norm <= tolerance * tolerance * prevNorm) { throw MathRangeError("singular polynomial fit"); }
+            double weight = curr.dot(y) / norm;
+            for (int j = 0; j <= k; j++) {
+                coeffs._set_flat(j, coeffs._get_flat(j) + weight * p._get_flat(j));
             }
+            if (k == degree) { break; }
+            double alpha = z.mul(curr).dot(curr) / norm;
+            double beta = norm / prevNorm;
+            Array<double> next = z.parallelMap(lambda (double t) => t - alpha).mul(curr)
+                .sub(prev.parallelMap(lambda (double v) => beta * v));
+            Array<double> q = Array<double>.zeros([degree + 1]);
+            for (int j = 0; j <= k + 1; j++) {
+                double c = -(center / scale + alpha) * p._get_flat(j) - beta * pprev._get_flat(j);
+                if (j > 0) { c = c + p._get_flat(j - 1) / scale; }
+                q._set_flat(j, c);
+            }
+            pprev = p;
+            p = q;
+            prev = curr;
+            curr = next;
+            prevNorm = norm;
         }
-
-        return result;
+        return coeffs;
     }
 
-    // ==================== 假设检验（纯 Candle，简化版）====================
+    /// 霍纳法，每个输入元素只访问一次。
+    static Array<double> polyval(Array<double> coeffs, Array<double> x) {
+        if (coeffs.size == 0) { throw MathRangeError("empty polynomial"); }
+        return x.parallelMap(lambda (double value) {
+            double result = coeffs._get_flat(coeffs.size - 1);
+            for (int i = coeffs.size - 2; i >= 0; i--) {
+                result = result * value + coeffs._get_flat(i);
+            }
+            return result;
+        });
+    }
 
-    /// t 检验（独立两样本）- 纯 Candle！
-    ///
-    /// 返回：(t_statistic, p_value)
-    static double ttest_ind(
-        Array<double> a,
-        Array<double> b,
-        {bool equal_var = true}
-    ) {
-        double mean_a = Stats.mean(a);
-        double mean_b = Stats.mean(b);
-        double var_a = Stats.var(a, ddof: 1);
-        double var_b = Stats.var(b, ddof: 1);
-
-        double n_a = a.size;
-        double n_b = b.size;
-
-        // 合并方差
-        double pooled_var = ((n_a - 1) * var_a + (n_b - 1) * var_b) /
-                          (n_a + n_b - 2);
-
-        // t 统计量
-        double t_stat = (mean_a - mean_b) /
-                      (pooled_var * (1.0 / n_a + 1.0 / n_b)).sqrt();
-
-        // p 值（简化版）
-        double p_value = 0.05;
-
-        return t_stat;
+    /// 两独立样本的 t 统计量。equal_var 为 false 时采用 Welch 公式。
+    static double ttest_ind(Array<double> a, Array<double> b, {bool equal_var = true}) {
+        if (a.size < 2 || b.size < 2) { throw MathRangeError("t test needs two samples per group"); }
+        double ma = a.mean();
+        double mb = b.mean();
+        double sa = a._raw_variance(ma);
+        double sb = b._raw_variance(mb);
+        double error2 = 0.0;
+        if (equal_var) {
+            double pooled = (sa + sb) / (a.size + b.size - 2);
+            error2 = pooled * (1.0 / a.size + 1.0 / b.size);
+        } else {
+            error2 = sa / (a.size - 1) / a.size + sb / (b.size - 1) / b.size;
+        }
+        if (error2 == 0.0) { throw MathRangeError("t test has zero standard error"); }
+        return (ma - mb) / error2.sqrt();
     }
 }
 
-/// 时间序列分析（纯 Candle 实现）
 final class TimeSeries inherit Object {
-    /// 移动平均（纯 Candle！）
+    /// 滚动更新总和，计算所有完整窗口。
     static Array<double> moving_average(Array<double> data, int window) {
+        if (window <= 0 || window > data.size) { throw MathRangeError("invalid rolling window"); }
+        if (window == 1) { return data.flatten(); }
+        if (window == data.size) { return Array<double>.from_list([data.mean()]); }
         int n = data.size - window + 1;
-        List<int> shape = List<int>();
-        shape.add(n);
-
-        Array<double> result = Array<double>._allocate(shape, DType.Float);
-
-        for (int i = 0; i < n; i = i + 1) {
-            double sum = 0.0;
-            for (int j = 0; j < window; j = j + 1) {
-                sum = sum + data._get_flat(i + j);
-            }
+        Array<double> result = Array<double>.zeros([n]);
+        double sum = 0.0;
+        for (int i = 0; i < window; i++) { sum = sum + data._get_flat(i); }
+        result._set_flat(0, sum / window);
+        for (int i = 1; i < n; i++) {
+            sum = sum - data._get_flat(i - 1) + data._get_flat(i + window - 1);
             result._set_flat(i, sum / window);
         }
-
         return result;
     }
 
-    /// 指数移动平均（纯 Candle！）
     static Array<double> exp_moving_average(Array<double> data, double alpha) {
-        List<int> shape = List<int>();
-        shape.add(data.size);
-
-        Array<double> result = Array<double>._allocate(shape, DType.Float);
-        result._set_flat(0, data._get_flat(0));
-
-        for (int i = 1; i < data.size; i = i + 1) {
-            double prev = result._get_flat(i - 1);
-            double curr = data._get_flat(i);
-            double ema = alpha * curr + (1.0 - alpha) * prev;
-            result._set_flat(i, ema);
+        if (!alpha.isFinite || alpha <= 0.0 || alpha > 1.0) {
+            throw MathRangeError("alpha must be in (0, 1]");
         }
-
+        if (data.size == 0 || alpha == 1.0) { return data.flatten(); }
+        Array<double> result = Array<double>.zeros([data.size]);
+        double avg = data._get_flat(0);
+        result._set_flat(0, avg);
+        for (int i = 1; i < data.size; i++) {
+            avg = alpha * data._get_flat(i) + (1.0 - alpha) * avg;
+            result._set_flat(i, avg);
+        }
         return result;
     }
 
-    /// 差分（纯 Candle！）
     static Array<double> diff(Array<double> data, {int periods = 1}) {
+        if (periods < 0 || periods > data.size) { throw MathRangeError("invalid difference lag"); }
         int n = data.size - periods;
-        List<int> shape = List<int>();
-        shape.add(n);
-
-        Array<double> result = Array<double>._allocate(shape, DType.Float);
-
-        for (int i = 0; i < n; i = i + 1) {
-            double curr = data._get_flat(i + periods);
-            double prev = data._get_flat(i);
-            result._set_flat(i, curr - prev);
-        }
-
-        return result;
+        return data._view([n], [1], periods).sub(data._view([n], [1], 0));
     }
 }
 
-/// 数据标准化（纯 Candle 实现）
 final class Normalize inherit Object {
-    /// Z-score 标准化（纯 Candle！）
     static Array<double> z_score(Array<double> data) {
-        double mean = Stats.mean(data);
-        double std = Stats.std(data);
-
-        return data.add(-mean)._parallel_map(lambda (double x) => x / std);
+        double avg = data.mean();
+        double scale = Stats._scale(data, avg);
+        return data.parallelMap(lambda (double x) => (x - avg) / scale);
     }
 
-    /// Min-Max 归一化到 [0, 1]（纯 Candle！）
     static Array<double> min_max(Array<double> data) {
-        double min_val = data.min();
-        double max_val = data.max();
-        double range = max_val - min_val;
-
-        return data.add(-min_val)._parallel_map(lambda (double x) => x / range);
+        return Normalize.min_max_range(data, 0.0, 1.0);
     }
 
-    /// Min-Max 归一化到指定范围（纯 Candle！）
     static Array<double> min_max_range(Array<double> data, double min_val, double max_val) {
-        Array<double> normalized = Normalize.min_max(data);
-        double range = max_val - min_val;
-
-        return normalized._parallel_map(lambda (double x) => x * range + min_val);
+        if (data.size == 0 || min_val > max_val || !min_val.isFinite || !max_val.isFinite) {
+            throw MathRangeError("invalid normalization range");
+        }
+        double lo = data.min();
+        double span = data.max() - lo;
+        if (span == 0.0) { throw MathRangeError("constant normalization input"); }
+        return data.parallelMap(lambda (double x) => (x - lo) / span * (max_val - min_val) + min_val);
     }
 
-    /// L2 归一化（纯 Candle！）
     static Array<double> l2_normalize(Array<double> data) {
-        Array<double> squared = data.mul(data);
-        double norm = squared.sum().sqrt();
-
-        return data._parallel_map(lambda (double x) => x / norm);
+        double norm = data.dot(data).sqrt();
+        if (norm > 0.0 && norm.isFinite) {
+            return data.parallelMap(lambda (double x) => x / norm);
+        }
+        // 平方和上溢或下溢时先缩放，使最大绝对值为 1。
+        double low = data.min().abs();
+        double high = data.max().abs();
+        double scale = low > high ? low : high;
+        if (scale == 0.0 || !scale.isFinite) { throw MathRangeError("invalid vector norm"); }
+        Array<double> scaled = data.parallelMap(lambda (double x) => x / scale);
+        double length = scaled.dot(scaled).sqrt();
+        return scaled.parallelMap(lambda (double x) => x / length);
     }
 }

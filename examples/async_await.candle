@@ -1,0 +1,61 @@
+/// 两种后端共用。运行 candlec run examples/async_await.candle --release。
+final class Counts {
+    static int starts = 0;
+    static int cleaned = 0;
+}
+
+Future<String> greet(String prefix, String name) async {
+    Counts.starts++;
+    String text = prefix + name;
+    await Future.delayed(Duration(milliseconds: 2));
+    await Future.delayed(Duration());
+    return text + "！";
+}
+
+Future<int> increment(int n) async {
+    await Future.delayed(Duration(microseconds: -1));
+    return n + 1;
+}
+
+Future<int> nested(int n) async {
+    int value = n;
+    for (int i = 0; i < 4; i++) {
+        value = await increment(value);
+    }
+    return value;
+}
+
+Future<int> failLate() async {
+    try {
+        await Future.delayed(Duration(milliseconds: 1));
+        throw "late failure";
+    } final {
+        Counts.cleaned++;
+    }
+}
+
+Future<int> main() async {
+    Future<String> greeting = greet("你好，", "Candle");
+    String message = await greeting;
+    String repeated = await greeting;
+    if (message != "你好，Candle！" || message != repeated || Counts.starts != 1) { return 1; }
+    print(message);
+
+    int answer = await nested(38);
+    if (answer != 42) { return 2; }
+    print(answer);
+
+    Future<int> failure = failLate();
+    int caught = 0;
+    for (int i = 0; i < 2; i++) {
+        try {
+            int unexpected = await failure;
+            return 3;
+        } catch (error) {
+            caught++;
+        }
+    }
+    if (caught != 2 || Counts.cleaned != 1) { return 4; }
+    print("async-await-ok");
+    return 0;
+}

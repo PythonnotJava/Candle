@@ -1,0 +1,120 @@
+/// 标准库：日期与时间。
+///
+/// `now()` 给的是 Unix 毫秒；这里把它变成年月日时分秒，也能反向解析
+/// ISO-8601。所有计算按 UTC + 显式偏移（`utcOffsetMinutes`，东八区 = 480）。
+
+class DateTime {
+    /// Unix 毫秒（UTC）。
+    int epochMillis = 0;
+    /// 时区偏移（分钟，东八区 = 480）。
+    int offsetMinutes = 0;
+
+    /// 某一字段：year / month / day / hour / minute / second / millisecond /
+    /// weekday（1=周一…7=周日） / dayOfYear。
+    int field(String name) {
+        return dateTimeField(this.epochMillis, this.offsetMinutes, name);
+    }
+
+    int year() { return this.field("year"); }
+    int month() { return this.field("month"); }
+    int day() { return this.field("day"); }
+    int hour() { return this.field("hour"); }
+    int minute() { return this.field("minute"); }
+    int second() { return this.field("second"); }
+    int millisecond() { return this.field("millisecond"); }
+    int weekday() { return this.field("weekday"); }
+
+    /// `yyyy-MM-dd HH:mm:ss` 模板；支持 yyyy MM dd HH mm ss SSS E。
+    String format(String pattern) {
+        return dateTimeFormat(this.epochMillis, this.offsetMinutes, pattern);
+    }
+
+    /// ISO-8601 风格：`2024-03-05T07:08:09Z`（按本对象偏移输出）。
+    String iso() {
+        return this.format("yyyy-MM-ddTHH:mm:ss") + DateTime.offsetSuffix(this.offsetMinutes);
+    }
+
+    /// 相对本对象的毫秒数（未来为正）。
+    int diffMillis(int otherEpochMillis) {
+        return otherEpochMillis - this.epochMillis;
+    }
+
+    static String offsetSuffix(int offsetMinutes) {
+        if (offsetMinutes == 0) {
+            return "Z";
+        }
+        String sign = "+";
+        int value = offsetMinutes;
+        if (value < 0) {
+            sign = "-";
+            value = -value;
+        }
+        int hours = value / 60;
+        int minutes = value % 60;
+        String hourText = hours.toString();
+        if (hours < 10) {
+            hourText = "0" + hourText;
+        }
+        String minuteText = minutes.toString();
+        if (minutes < 10) {
+            minuteText = "0" + minuteText;
+        }
+        return sign + hourText + ":" + minuteText;
+    }
+}
+
+class Time {
+    /// 当前时刻（Unix 毫秒）。
+    static int nowMillis() {
+        return now();
+    }
+
+    /// 当前时刻的 DateTime（本地时区由 `offsetMinutes` 指定）。
+    static DateTime nowLocal(int offsetMinutes) {
+        DateTime dt = DateTime();
+        dt.epochMillis = now();
+        dt.offsetMinutes = offsetMinutes;
+        return dt;
+    }
+
+    static DateTime nowUtc() {
+        return Time.nowLocal(0);
+    }
+
+    /// 从 Unix 毫秒构造。
+    static DateTime fromMillis(int millis, int offsetMinutes) {
+        DateTime dt = DateTime();
+        dt.epochMillis = millis;
+        dt.offsetMinutes = offsetMinutes;
+        return dt;
+    }
+
+    /// 解析 ISO-8601；失败返回 -1。
+    static int parse(String text) {
+        return dateTimeParse(text);
+    }
+
+    static DateTime fromIso(String text) {
+        DateTime dt = DateTime();
+        dt.epochMillis = dateTimeParse(text);
+        dt.offsetMinutes = 0;
+        return dt;
+    }
+
+    /// 毫秒数 → `HH:MM:SS` 这种时长文本（负数以 `-` 开头）。
+    static String durationText(int millis) {
+        bool negative = millis < 0;
+        int rest = millis;
+        if (negative) {
+            rest = -millis;
+        }
+        int hours = rest / 3600000;
+        int minutes = (rest / 60000) % 60;
+        int seconds = (rest / 1000) % 60;
+        String text = hours.toString() + ":" + minutes.toString() + ":" + seconds.toString();
+        if (negative) {
+            return "-" + text;
+        }
+        return text;
+    }
+}

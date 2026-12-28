@@ -3,12 +3,12 @@ pub extern "C" fn candle_rt_future_value(future: *mut CandleObject) -> u64 {
     if future.is_null() {
         return 0;
     }
-    match &unsafe { &*future }.payload {
-        ObjectPayload::Future {
+    match unsafe { &*future }.payload.as_future() {
+        Some(FutureData {
             state: FutureState::Completed,
             value,
             ..
-        } => *value,
+        }) => *value,
         _ => 0,
     }
 }
@@ -18,12 +18,12 @@ pub extern "C" fn candle_rt_future_error(future: *mut CandleObject) -> *mut Cand
     if future.is_null() {
         return ptr::null_mut();
     }
-    match &unsafe { &*future }.payload {
-        ObjectPayload::Future {
+    match unsafe { &*future }.payload.as_future() {
+        Some(FutureData {
             state: FutureState::Failed,
             error,
             ..
-        } => *error,
+        }) => *error,
         _ => ptr::null_mut(),
     }
 }
@@ -38,13 +38,13 @@ pub extern "C" fn candle_rt_future_then(
         return false;
     }
     let continuation = Continuation { resume, context };
-    match &mut unsafe { &mut *future }.payload {
-        ObjectPayload::Future {
+    match unsafe { &mut *future }.payload.as_future_mut() {
+        Some(FutureData {
             state: FutureState::Pending,
             continuations,
             ..
-        } => continuations.push(continuation),
-        ObjectPayload::Future { .. } => scheduler()
+        }) => continuations.push(continuation),
+        Some(FutureData { .. }) => scheduler()
             .lock()
             .expect("scheduler lock poisoned")
             .ready
@@ -155,7 +155,7 @@ pub extern "C" fn candle_rt_stream_new(
     reference_mask: u64,
 ) -> *mut CandleObject {
     heap().lock().expect("heap poisoned").allocate(
-        ObjectPayload::Stream {
+        ObjectPayload::Stream(Box::new(StreamData {
             state: StreamState::Idle,
             resume,
             close,
@@ -167,38 +167,38 @@ pub extern "C" fn candle_rt_stream_new(
             awaiting: ptr::null_mut(),
             slots: vec![0; slot_count.max(0) as usize],
             reference_mask,
-        },
+        })),
         type_id,
     )
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn candle_rt_stream_state(stream: *mut CandleObject) -> i64 {
-    match &unsafe { &*stream }.payload {
-        ObjectPayload::Stream { state, .. } => *state as i64,
+    match unsafe { &*stream }.payload.as_stream() {
+        Some(StreamData { state, .. }) => *state as i64,
         _ => -1,
     }
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn candle_rt_stream_resume_state(stream: *mut CandleObject) -> i64 {
-    match &unsafe { &*stream }.payload {
-        ObjectPayload::Stream { suspend_state, .. } => *suspend_state,
+    match unsafe { &*stream }.payload.as_stream() {
+        Some(StreamData { suspend_state, .. }) => *suspend_state,
         _ => -1,
     }
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn candle_rt_stream_get_slot(stream: *mut CandleObject, index: i64) -> u64 {
-    match &unsafe { &*stream }.payload {
-        ObjectPayload::Stream { slots, .. } => slots.get(index as usize).copied().unwrap_or(0),
+    match unsafe { &*stream }.payload.as_stream() {
+        Some(StreamData { slots, .. }) => slots.get(index as usize).copied().unwrap_or(0),
         _ => 0,
     }
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn candle_rt_stream_set_slot(stream: *mut CandleObject, index: i64, value: u64) {
-    if let ObjectPayload::Stream { slots, .. } = &mut unsafe { &mut *stream }.payload {
+    if let Some(StreamData { slots, .. }) = unsafe { &mut *stream }.payload.as_stream_mut() {
         if let Some(slot) = slots.get_mut(index as usize) {
             *slot = value;
         }
@@ -207,8 +207,8 @@ pub extern "C" fn candle_rt_stream_set_slot(stream: *mut CandleObject, index: i6
 
 #[unsafe(no_mangle)]
 pub extern "C" fn candle_rt_stream_awaited(stream: *mut CandleObject) -> *mut CandleObject {
-    match &unsafe { &*stream }.payload {
-        ObjectPayload::Stream { awaiting, .. } => *awaiting,
+    match unsafe { &*stream }.payload.as_stream() {
+        Some(StreamData { awaiting, .. }) => *awaiting,
         _ => ptr::null_mut(),
     }
 }
@@ -219,14 +219,14 @@ pub extern "C" fn candle_rt_stream_suspend(
     awaited: *mut CandleObject,
     next_state: i64,
 ) -> bool {
-    let resume = match &mut unsafe { &mut *stream }.payload {
-        ObjectPayload::Stream {
+    let resume = match unsafe { &mut *stream }.payload.as_stream_mut() {
+        Some(StreamData {
             state: StreamState::Running,
             resume,
             suspend_state,
             awaiting,
             ..
-        } => {
+        }) => {
             *suspend_state = next_state;
             *awaiting = awaited;
             *resume
@@ -245,32 +245,32 @@ pub extern "C" fn candle_rt_stream_request_next(
         return ptr::null_mut();
     }
     let request = candle_rt_async_future_new(future_type_id, stream_request_noop, 0, 0);
-    let resume = match &mut unsafe { &mut *stream }.payload {
-        ObjectPayload::Stream {
+    let resume = match unsafe { &mut *stream }.payload.as_stream_mut() {
+        Some(StreamData {
             state: StreamState::Idle,
             resume,
             next_request,
             ..
-        } => {
+        }) => {
             *next_request = request;
             *resume
         }
-        ObjectPayload::Stream {
+        Some(StreamData {
             state: StreamState::Completed | StreamState::Cancelled,
             ..
-        } => {
+        }) => {
             candle_rt_future_complete(request, 0, false);
             return request;
         }
-        ObjectPayload::Stream {
+        Some(StreamData {
             state: StreamState::Failed,
             error,
             ..
-        } => {
+        }) => {
             candle_rt_future_fail(request, *error);
             return request;
         }
-        ObjectPayload::Stream { .. } => {
+        Some(StreamData { .. }) => {
             set_typed_exception(
                 TYPE_STATE_ERROR,
                 "stream already has a pending next request",
@@ -279,7 +279,7 @@ pub extern "C" fn candle_rt_stream_request_next(
         }
         _ => return ptr::null_mut(),
     };
-    if let ObjectPayload::Stream { state, .. } = &mut unsafe { &mut *stream }.payload {
+    if let Some(StreamData { state, .. }) = unsafe { &mut *stream }.payload.as_stream_mut() {
         *state = StreamState::Running;
     }
     scheduler()
@@ -302,15 +302,15 @@ pub extern "C" fn candle_rt_stream_yield(
     value_is_reference: bool,
     next_state: i64,
 ) -> bool {
-    let request = match &mut unsafe { &mut *stream }.payload {
-        ObjectPayload::Stream {
+    let request = match unsafe { &mut *stream }.payload.as_stream_mut() {
+        Some(StreamData {
             state,
             current,
             current_is_reference,
             suspend_state,
             next_request,
             ..
-        } if *state == StreamState::Running => {
+        }) if *state == StreamState::Running => {
             *current = value;
             *current_is_reference = value_is_reference;
             *suspend_state = next_state;
@@ -324,19 +324,19 @@ pub extern "C" fn candle_rt_stream_yield(
 
 #[unsafe(no_mangle)]
 pub extern "C" fn candle_rt_stream_current(stream: *mut CandleObject) -> u64 {
-    match &mut unsafe { &mut *stream }.payload {
-        ObjectPayload::Stream {
+    match unsafe { &mut *stream }.payload.as_stream_mut() {
+        Some(StreamData {
             state: StreamState::ValueReady,
             current,
             ..
-        } => {
+        }) => {
             let value = *current;
-            if let ObjectPayload::Stream {
+            if let Some(StreamData {
                 state,
                 current,
                 current_is_reference,
                 ..
-            } = &mut unsafe { &mut *stream }.payload
+            }) = unsafe { &mut *stream }.payload.as_stream_mut()
             {
                 *state = StreamState::Idle;
                 *current = 0;
@@ -350,8 +350,8 @@ pub extern "C" fn candle_rt_stream_current(stream: *mut CandleObject) -> u64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn candle_rt_stream_complete(stream: *mut CandleObject) -> bool {
-    let request = match &mut unsafe { &mut *stream }.payload {
-        ObjectPayload::Stream {
+    let request = match unsafe { &mut *stream }.payload.as_stream_mut() {
+        Some(StreamData {
             state,
             current,
             current_is_reference,
@@ -361,7 +361,7 @@ pub extern "C" fn candle_rt_stream_complete(stream: *mut CandleObject) -> bool {
             slots,
             reference_mask,
             ..
-        } if !matches!(
+        }) if !matches!(
             *state,
             StreamState::Completed | StreamState::Failed | StreamState::Cancelled
         ) =>
@@ -388,8 +388,8 @@ pub extern "C" fn candle_rt_stream_fail(
     stream: *mut CandleObject,
     failure: *mut CandleObject,
 ) -> bool {
-    let request = match &mut unsafe { &mut *stream }.payload {
-        ObjectPayload::Stream {
+    let request = match unsafe { &mut *stream }.payload.as_stream_mut() {
+        Some(StreamData {
             state,
             current,
             current_is_reference,
@@ -399,7 +399,7 @@ pub extern "C" fn candle_rt_stream_fail(
             slots,
             reference_mask,
             ..
-        } if !matches!(
+        }) if !matches!(
             *state,
             StreamState::Completed | StreamState::Failed | StreamState::Cancelled
         ) =>
@@ -423,8 +423,8 @@ pub extern "C" fn candle_rt_stream_fail(
 
 #[unsafe(no_mangle)]
 pub extern "C" fn candle_rt_stream_cancel(stream: *mut CandleObject) -> bool {
-    let (close, request) = match &mut unsafe { &mut *stream }.payload {
-        ObjectPayload::Stream {
+    let (close, request) = match unsafe { &mut *stream }.payload.as_stream_mut() {
+        Some(StreamData {
             state,
             close,
             current,
@@ -435,7 +435,7 @@ pub extern "C" fn candle_rt_stream_cancel(stream: *mut CandleObject) -> bool {
             slots,
             reference_mask,
             ..
-        } if !matches!(
+        }) if !matches!(
             *state,
             StreamState::Completed | StreamState::Failed | StreamState::Cancelled
         ) =>
@@ -467,7 +467,7 @@ pub extern "C" fn candle_rt_generator_new(
     reference_mask: u64,
 ) -> *mut CandleObject {
     heap().lock().expect("heap poisoned").allocate(
-        ObjectPayload::Generator {
+        ObjectPayload::Generator(Box::new(GeneratorData {
             resume,
             close,
             state: 0,
@@ -475,7 +475,7 @@ pub extern "C" fn candle_rt_generator_new(
             current_is_reference: false,
             slots: vec![0; slot_count.max(0) as usize],
             reference_mask,
-        },
+        })),
         type_id,
     )
 }
@@ -485,8 +485,8 @@ pub extern "C" fn candle_rt_generator_move_next(generator: *mut CandleObject) ->
     if generator.is_null() {
         return false;
     }
-    let resume = match &unsafe { &*generator }.payload {
-        ObjectPayload::Generator { resume, .. } => *resume,
+    let resume = match unsafe { &*generator }.payload.as_generator() {
+        Some(GeneratorData { resume, .. }) => *resume,
         _ => return false,
     };
     unsafe { resume(generator) }
@@ -497,8 +497,8 @@ pub extern "C" fn candle_rt_generator_close(generator: *mut CandleObject) -> boo
     if generator.is_null() {
         return false;
     }
-    let (close, state) = match &unsafe { &*generator }.payload {
-        ObjectPayload::Generator { close, state, .. } => (*close, *state),
+    let (close, state) = match unsafe { &*generator }.payload.as_generator() {
+        Some(GeneratorData { close, state, .. }) => (*close, *state),
         _ => return false,
     };
     if state < 0 {
@@ -511,23 +511,23 @@ pub extern "C" fn candle_rt_generator_close(generator: *mut CandleObject) -> boo
 
 #[unsafe(no_mangle)]
 pub extern "C" fn candle_rt_generator_state(generator: *mut CandleObject) -> i64 {
-    match &unsafe { &*generator }.payload {
-        ObjectPayload::Generator { state, .. } => *state,
+    match unsafe { &*generator }.payload.as_generator() {
+        Some(GeneratorData { state, .. }) => *state,
         _ => -1,
     }
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn candle_rt_generator_set_state(generator: *mut CandleObject, state: i64) {
-    if let ObjectPayload::Generator { state: slot, .. } = &mut unsafe { &mut *generator }.payload {
+    if let Some(GeneratorData { state: slot, .. }) = unsafe { &mut *generator }.payload.as_generator_mut() {
         *slot = state;
     }
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn candle_rt_generator_get_slot(generator: *mut CandleObject, index: i64) -> u64 {
-    match &unsafe { &*generator }.payload {
-        ObjectPayload::Generator { slots, .. } => slots.get(index as usize).copied().unwrap_or(0),
+    match unsafe { &*generator }.payload.as_generator() {
+        Some(GeneratorData { slots, .. }) => slots.get(index as usize).copied().unwrap_or(0),
         _ => 0,
     }
 }
@@ -538,7 +538,7 @@ pub extern "C" fn candle_rt_generator_set_slot(
     index: i64,
     value: u64,
 ) {
-    if let ObjectPayload::Generator { slots, .. } = &mut unsafe { &mut *generator }.payload {
+    if let Some(GeneratorData { slots, .. }) = unsafe { &mut *generator }.payload.as_generator_mut() {
         if let Some(slot) = slots.get_mut(index as usize) {
             *slot = value;
         }
@@ -547,8 +547,8 @@ pub extern "C" fn candle_rt_generator_set_slot(
 
 #[unsafe(no_mangle)]
 pub extern "C" fn candle_rt_generator_current(generator: *mut CandleObject) -> u64 {
-    match &unsafe { &*generator }.payload {
-        ObjectPayload::Generator { current, .. } => *current,
+    match unsafe { &*generator }.payload.as_generator() {
+        Some(GeneratorData { current, .. }) => *current,
         _ => 0,
     }
 }
@@ -560,12 +560,12 @@ pub extern "C" fn candle_rt_generator_yield(
     value_is_reference: bool,
     next_state: i64,
 ) -> bool {
-    if let ObjectPayload::Generator {
+    if let Some(GeneratorData {
         current,
         current_is_reference,
         state,
         ..
-    } = &mut unsafe { &mut *generator }.payload
+    }) = unsafe { &mut *generator }.payload.as_generator_mut()
     {
         *current = value;
         *current_is_reference = value_is_reference;
@@ -578,14 +578,14 @@ pub extern "C" fn candle_rt_generator_yield(
 
 #[unsafe(no_mangle)]
 pub extern "C" fn candle_rt_generator_complete(generator: *mut CandleObject) -> bool {
-    if let ObjectPayload::Generator {
+    if let Some(GeneratorData {
         state,
         current,
         current_is_reference,
         slots,
         reference_mask,
         ..
-    } = &mut unsafe { &mut *generator }.payload
+    }) = unsafe { &mut *generator }.payload.as_generator_mut()
     {
         *state = -1;
         *current = 0;
@@ -635,11 +635,19 @@ pub extern "C" fn candle_rt_closure_new(
     heap().lock().expect("heap poisoned").allocate(
         ObjectPayload::Closure {
             function,
-            captures: vec![0; capture_count],
+            captures: Slots::zeroed(capture_count),
             reference_mask,
         },
         3,
     )
+}
+
+/// 调用了一个值为 null 的函数值（`void Function()?` 未赋值就调用）。
+/// 这里必须让进程失败，而不是继续执行：调用 null 是指针跳跃，本来就不可恢复。
+#[unsafe(no_mangle)]
+pub extern "C" fn candle_rt_null_function_call() -> ! {
+    eprintln!("candle runtime error: cannot call a null function value");
+    std::process::abort()
 }
 
 #[unsafe(no_mangle)]
@@ -680,6 +688,19 @@ pub unsafe extern "C" fn candle_rt_closure_set(
     }
 }
 
+/// Raw function pointer of a closure object. The GUI toolkit only needs to
+/// call back into Candle; it never inspects captures, so one word is enough.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn candle_rt_closure_code(closure: *mut CandleObject) -> *const c_void {
+    if closure.is_null() {
+        return ptr::null();
+    }
+    match &unsafe { &*closure }.payload {
+        ObjectPayload::Closure { function, .. } => *function,
+        _ => ptr::null(),
+    }
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn candle_rt_object_new(
     type_id: u32,
@@ -688,7 +709,7 @@ pub extern "C" fn candle_rt_object_new(
 ) -> *mut CandleObject {
     heap().lock().expect("Candle heap lock poisoned").allocate(
         ObjectPayload::Instance {
-            fields: vec![0; field_count],
+            fields: Slots::zeroed(field_count),
             reference_mask,
         },
         type_id,
@@ -745,7 +766,7 @@ fn instance_field(object: *mut CandleObject, index: usize) -> Option<u64> {
         return None;
     }
     let heap = heap().lock().expect("Candle heap lock poisoned");
-    if !heap.objects.contains(&(object as usize)) {
+    if !heap.object_set.contains(&(object as usize)) {
         return None;
     }
     match &unsafe { &*object }.payload {
@@ -756,9 +777,9 @@ fn instance_field(object: *mut CandleObject, index: usize) -> Option<u64> {
         | ObjectPayload::List { .. }
         | ObjectPayload::ListIterator { .. }
         | ObjectPayload::StringIterator { .. }
-        | ObjectPayload::Generator { .. }
-        | ObjectPayload::Stream { .. }
-        | ObjectPayload::Future { .. }
+        | ObjectPayload::Generator(_)
+        | ObjectPayload::Stream(_)
+        | ObjectPayload::Future(_)
         | ObjectPayload::Set { .. }
         | ObjectPayload::Map { .. }
         | ObjectPayload::Closure { .. }
@@ -766,7 +787,7 @@ fn instance_field(object: *mut CandleObject, index: usize) -> Option<u64> {
         | ObjectPayload::HttpResponse { .. }
         | ObjectPayload::FileHandle { .. }
         | ObjectPayload::AtomicInt { .. }
-        | ObjectPayload::Array { .. } => None,
+        | ObjectPayload::Array(_) => None,
     }
 }
 
@@ -775,7 +796,7 @@ fn set_instance_field(object: *mut CandleObject, index: usize, value: u64) {
         return;
     }
     let heap = heap().lock().expect("Candle heap lock poisoned");
-    if !heap.objects.contains(&(object as usize)) {
+    if !heap.object_set.contains(&(object as usize)) {
         return;
     }
     match &mut unsafe { &mut *object }.payload {
@@ -790,9 +811,9 @@ fn set_instance_field(object: *mut CandleObject, index: usize, value: u64) {
         | ObjectPayload::List { .. }
         | ObjectPayload::ListIterator { .. }
         | ObjectPayload::StringIterator { .. }
-        | ObjectPayload::Generator { .. }
-        | ObjectPayload::Stream { .. }
-        | ObjectPayload::Future { .. }
+        | ObjectPayload::Generator(_)
+        | ObjectPayload::Stream(_)
+        | ObjectPayload::Future(_)
         | ObjectPayload::Set { .. }
         | ObjectPayload::Map { .. }
         | ObjectPayload::Closure { .. }
@@ -800,7 +821,7 @@ fn set_instance_field(object: *mut CandleObject, index: usize, value: u64) {
         | ObjectPayload::HttpResponse { .. }
         | ObjectPayload::FileHandle { .. }
         | ObjectPayload::AtomicInt { .. }
-        | ObjectPayload::Array { .. } => {}
+        | ObjectPayload::Array(_) => {}
     }
 }
 
@@ -923,7 +944,7 @@ pub unsafe extern "C" fn candle_rt_type_name(value: *mut CandleObject) -> *mut C
     heap()
         .lock()
         .expect("Candle heap lock poisoned")
-        .allocate(ObjectPayload::String(bytes), TYPE_STRING)
+        .allocate(ObjectPayload::String(bytes.into()), TYPE_STRING)
 }
 
 #[unsafe(no_mangle)]
@@ -983,6 +1004,21 @@ pub unsafe extern "C" fn candle_rt_gc_add_root(slot: *mut *mut CandleObject) {
         return;
     }
     let address = slot as usize;
+    if IN_WORKER.get() {
+        WORKER_ROOTS.with(|local| {
+            let mut local = local.borrow_mut();
+            let stack = local.get_or_insert_with(|| {
+                let stack = Arc::new(Mutex::new(Vec::new()));
+                heap().lock().unwrap().worker_roots.push(Arc::clone(&stack));
+                stack
+            });
+            let mut slots = stack.lock().unwrap();
+            if !slots.contains(&address) {
+                slots.push(address);
+            }
+        });
+        return;
+    }
     let mut heap = heap().lock().expect("Candle heap lock poisoned");
     if !heap.roots.contains(&address) {
         heap.roots.push(address);
@@ -992,6 +1028,20 @@ pub unsafe extern "C" fn candle_rt_gc_add_root(slot: *mut *mut CandleObject) {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn candle_rt_gc_remove_root(slot: *mut *mut CandleObject) {
     let address = slot as usize;
+    if IN_WORKER.get() && WORKER_ROOTS.with(|local| {
+            if let Some(stack) = local.borrow().as_ref() {
+                let mut slots = stack.lock().unwrap();
+                if let Some(index) = slots.iter().rposition(|&root| root == address) {
+                    slots.swap_remove(index);
+                    return true;
+                }
+            }
+            false
+        }) {
+        return;
+    }
+    // Exception slots are registered directly in the global list, including
+    // those owned by workers. They can outlive a particular worker job.
     let mut heap = heap().lock().expect("Candle heap lock poisoned");
     if let Some(index) = heap.roots.iter().rposition(|root| *root == address) {
         heap.roots.swap_remove(index);
@@ -1003,10 +1053,29 @@ pub extern "C" fn candle_rt_gc_set_stress(enabled: bool) {
     heap().lock().expect("Candle heap lock poisoned").stress = enabled;
 }
 
+/// Number of registered GC roots.
+///
+/// A root is a stack slot the generated code published with
+/// `candle_rt_gc_add_root`. If this number keeps growing while a program runs,
+/// roots are being registered but not removed — and every one of them pins the
+/// objects it points at, which is the difference between "the collector runs"
+/// and "the collector frees something".
+#[unsafe(no_mangle)]
+pub extern "C" fn candle_rt_gc_root_count() -> usize {
+    let heap = heap().lock().expect("Candle heap lock poisoned");
+    heap.roots.len() + heap.worker_roots.iter().map(|s| s.lock().unwrap().len()).sum::<usize>()
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn candle_rt_gc_collect() -> usize {
+    let mut heap = heap().lock().expect("Candle heap lock poisoned");
+    if parallel_region_active() {
+        // A worker may have a managed pointer between allocation and root publication.
+        GC_SAFEPOINT_REQUESTED.store(true, Ordering::Release);
+        return 0;
+    }
     // SAFETY: root lifetime is maintained by generated add/remove calls.
-    unsafe { heap().lock().expect("Candle heap lock poisoned").collect() }
+    unsafe { heap.collect() }
 }
 
 #[unsafe(no_mangle)]
@@ -1039,7 +1108,7 @@ fn managed_string_bytes(value: *mut CandleObject) -> Option<Vec<u8>> {
         return None;
     }
     match &unsafe { &*value }.payload {
-        ObjectPayload::String(bytes) => Some(bytes.clone()),
+        ObjectPayload::String(bytes) => Some(bytes.to_vec()),
         _ => None,
     }
 }

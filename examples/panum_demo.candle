@@ -1,9 +1,4 @@
-/// panum：Array<double> 已可用（prelude 里的 numeric array）。
-///
-/// 本轮打通：Array<T> 进 prelude（语义层可见）→ 15 个 @builtin 原语在 CIR 里
-/// lowering 到 candle_array_* → 解释器补上 Array 值和方法分派。
-/// 两后端的数值输出一致（除浮点最后一位的舍入差异）。
-
+/// Array<double> 随标准库加载。此例同时在解释器和原生后端运行。
 int main() {
     // ---- 创建 ----
     Array<double> zeros = Array<double>.zeros([3]);
@@ -19,7 +14,7 @@ int main() {
     print(a._get_flat(0));
     print(a._get_flat(3));
 
-    // ---- 归约（runtime 里用 rayon 并行） ----
+    // ---- 归约（大数组使用分块并行） ----
     print(a.sum());      // 10
     print(a.mean());     // 2.5
     print(a.max());      // 4
@@ -31,8 +26,8 @@ int main() {
     print(squared.sum());          // 30
     print(a.dot(a));               // 30
 
-    // ---- _parallel_map：把 lambda 应用到每个元素 ----
-    Array<double> doubled = a._parallel_map(lambda (double x) => x * 2.0);
+    // ---- parallelMap：把 lambda 应用到每个元素 ----
+    Array<double> doubled = a.parallelMap(lambda (double x) => x * 2.0);
     print(doubled._get_flat(0));   // 2
     print(doubled._get_flat(3));   // 8
 

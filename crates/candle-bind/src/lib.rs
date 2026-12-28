@@ -9,46 +9,179 @@ use std::collections::HashMap;
 
 use candle_ast::*;
 
+mod documentation;
+pub use documentation::{DocScope, resolve_documentation};
+pub use documentation::{Part as DocPart, section as doc_section};
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BindError {
     pub message: String,
+    pub span: Option<candle_source::Span>,
 }
 
 impl BindError {
     fn new(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
+            span: None,
         }
     }
 }
 
 pub fn bind_calls(unit: &CompilationUnit) -> Result<CompilationUnit, BindError> {
     let mut unit = unit.clone();
-    let signatures = collect_signatures(&unit);
+    let mut signatures = collect_signatures(&unit, None);
     for declaration in &mut unit.declarations {
-        rewrite_declaration(declaration, &signatures)?;
+        rewrite_declaration(declaration, &mut signatures)?;
     }
     Ok(unit)
 }
 
-fn collect_signatures(unit: &CompilationUnit) -> HashMap<String, Vec<Parameter>> {
+// Share the immutable signatures across classes. Keep lexical shadowing
+// separate from owner lookup, so fn-typed parameters do not accidentally
+// receive the default/named arguments of a same-named global function.
+struct Signatures {
+    table: HashMap<String, Vec<Parameter>>,
+    methods: HashMap<String, Vec<String>>,
+    owner: Option<String>,
+    locals: Vec<(Name, Option<String>)>,
+    docs: Option<Box<documentation::DocIndex>>,
+    returns: HashMap<String, String>,
+    field_types: HashMap<String, String>,
+    callables: HashMap<String, String>,
+}
+
+impl Signatures {
+    fn method(&self, name: &str) -> Option<&Vec<Parameter>> {
+        self.table.get(&format!("{}::{name}", self.owner.as_ref()?))
+    }
+
+    fn direct(&self, name: &str) -> Option<&Vec<Parameter>> {
+        if self.locals.iter().rev().any(|(local, _)| local.text == name) {
+            return None;
+        }
+        self.method(name).or_else(|| self.table.get(name))
+    }
+
+    fn shadow(&mut self, name: &Name, ty: Option<&TypeRef>) {
+        self.locals
+            .push((name.clone(), ty.map(|ty| ty.name.text.clone())));
+    }
+
+    fn bind_local(&mut self, var: &VariableDeclaration) {
+        // Constructors and typed calls identify the receiver of subsequent
+        // named/default arguments even in a unit with no __call__ methods.
+        let ty = match &var.ty {
+            Some(ty) => Some(ty.name.text.clone()),
+            None => var.initializer.as_ref().and_then(|e| self.receiver(e)),
+        };
+        self.locals.push((var.name.clone(), ty));
+    }
+
+    fn callable(&self, value: &Expression) -> Option<&Vec<Parameter>> {
+        if self.callables.is_empty() {
+            return None;
+        }
+        // A class name by itself is a constructor, never a callable instance.
+        match value {
+            Expression::Name(n)
+                if n.text != "this" && !self.locals.iter().any(|(name, _)| name.text == n.text) =>
+            {
+                return None;
+            }
+            Expression::Group { expression, .. } => return self.callable(expression),
+            _ => {}
+        }
+        self.table.get(self.callables.get(&self.receiver(value)?)?)
+    }
+
+    // Resolve explicit local/parameter types and the return type of a known
+    // call before considering unrelated methods with the same spelling.
+    fn receiver(&self, value: &Expression) -> Option<String> {
+        match value {
+            Expression::Name(name) if name.text == "this" => self.owner.clone(),
+            Expression::Name(name) => {
+                if let Some((_, ty)) = self.locals.iter().rev().find(|(n, _)| n.text == name.text) {
+                    return ty.clone();
+                }
+                Some(name.text.clone())
+            }
+            Expression::Group { expression, .. } => self.receiver(expression),
+            Expression::Member { object, member, .. } => self
+                .field_types
+                .get(&format!("{}::{}", self.receiver(object)?, member.text))
+                .cloned(),
+            Expression::CellGet { value_type, .. } => Some(value_type.name.text.clone()),
+            Expression::Call { callee, .. } => {
+                let callee = match callee.as_ref() {
+                    Expression::TypeApply { callee, .. } => callee.as_ref(),
+                    other => other,
+                };
+                let key = match callee {
+                    Expression::Name(name) => name.text.clone(),
+                    Expression::Member { object, member, .. } => {
+                        format!("{}::{}", self.receiver(object)?, member.text)
+                    }
+                    _ => return None,
+                };
+                self.returns.get(&key).cloned()
+            }
+            _ => None,
+        }
+    }
+}
+
+fn collect_signatures(
+    unit: &CompilationUnit,
+    docs: Option<Box<documentation::DocIndex>>,
+) -> Signatures {
     let mut result = HashMap::new();
+    let mut returns = HashMap::new();
+    let mut field_types = HashMap::new();
+    let mut callables = HashMap::new();
+    let mut parents = HashMap::new();
     for declaration in &unit.declarations {
         match declaration {
             Declaration::Function(function) => {
-                result.insert(function.name.text.clone(), function.parameters.clone());
+                returns.insert(
+                    function.name.text.clone(),
+                    function.return_type.name.text.clone(),
+                );
+                if docs.is_none() {
+                    result.insert(function.name.text.clone(), function.parameters.clone());
+                }
             }
             Declaration::Class(class) => {
-                for method in &class.methods {
-                    result.insert(
-                        format!("{}::{}", class.name.text, method.function.name.text),
-                        method.function.parameters.clone(),
+                returns.insert(class.name.text.clone(), class.name.text.clone());
+                if let Some(parent) = &class.superclass {
+                    parents.insert(&class.name.text, &parent.name.text);
+                }
+                for field in &class.fields {
+                    field_types.insert(
+                        format!("{}::{}", class.name.text, field.name.text),
+                        field.ty.name.text.clone(),
                     );
+                }
+                for method in &class.methods {
+                    let key = format!("{}::{}", class.name.text, method.function.name.text);
+                    // Documentation lookup needs receiver types but never
+                    // clones default expressions or binds call arguments.
+                    if docs.is_some() {
+                        returns.insert(key, method.function.return_type.name.text.clone());
+                        continue;
+                    }
+                    if method.function.name.text == "__call__"
+                        && method.annotations.iter().any(|a| a.name.text == "operator")
+                    {
+                        callables.insert(class.name.text.clone(), key.clone());
+                    }
+                    returns.insert(key.clone(), method.function.return_type.name.text.clone());
+                    result.insert(key, method.function.parameters.clone());
                 }
                 // Constructor calls are ordinary `Name(...)` calls, so the class
                 // name has to resolve to a parameter list for named arguments and
                 // default values to be bound (`C(1, b: 5)`).
-                if class.constructors.len() == 1 {
+                if docs.is_none() && class.constructors.len() == 1 {
                     let constructor = &class.constructors[0];
                     let mut parameters = Vec::new();
                     let mut ok = true;
@@ -83,27 +216,51 @@ fn collect_signatures(unit: &CompilationUnit) -> HashMap<String, Vec<Parameter>>
             Declaration::TypeAlias(_) | Declaration::Extension(_) => {}
         }
     }
-    result
+    let mut methods: HashMap<String, Vec<String>> = HashMap::new();
+    for key in result.keys() {
+        if let Some((_, method)) = key.rsplit_once("::") {
+            methods.entry(method.into()).or_default().push(key.clone());
+        }
+    }
+    if !callables.is_empty() {
+        // Stop at the first declaration, including an unannotated override.
+        for &class in parents.keys() {
+            let mut owner = class;
+            for _ in 0..=parents.len() {
+                if let Some(key) = callables.get(owner) {
+                    callables.insert(class.clone(), key.clone());
+                    break;
+                }
+                if result.contains_key(&format!("{owner}::__call__")) {
+                    break;
+                }
+                let Some(parent) = parents.get(owner) else {
+                    break;
+                };
+                owner = parent;
+            }
+        }
+    }
+    Signatures {
+        table: result,
+        methods,
+        returns,
+        field_types,
+        callables,
+        owner: None,
+        locals: Vec::new(),
+        docs,
+    }
 }
 
 fn rewrite_declaration(
     declaration: &mut Declaration,
-    signatures: &HashMap<String, Vec<Parameter>>,
+    signatures: &mut Signatures,
 ) -> Result<(), BindError> {
     match declaration {
         Declaration::Function(function) => rewrite_function(function, signatures),
         Declaration::Class(class) => {
-            // Inside a class body a bare method name (`this.var(ddof:)`) must
-            // resolve to *this* class's method, not to some other class with the
-            // same name, so the class's own signatures take precedence.
-            let mut scoped = signatures.clone();
-            for method in &class.methods {
-                scoped.insert(
-                    method.function.name.text.clone(),
-                    method.function.parameters.clone(),
-                );
-            }
-            let signatures = &scoped;
+            signatures.owner = Some(class.name.text.clone());
             for field in &mut class.fields {
                 if let Some(value) = &mut field.initializer {
                     rewrite_expression(value, signatures)?;
@@ -117,14 +274,40 @@ fn rewrite_declaration(
                         }
                     }
                 }
+                let mark = signatures.locals.len();
+                for param in &constructor.parameters {
+                    let name = match param {
+                        ConstructorParameter::Value(value) => &value.name,
+                        ConstructorParameter::Field { name, .. } => name,
+                    };
+                    let ty = match param {
+                        ConstructorParameter::Value(value) => Some(&value.ty),
+                        ConstructorParameter::Field { name, .. } => class
+                            .fields
+                            .iter()
+                            .find(|field| field.name.text == name.text)
+                            .map(|field| &field.ty),
+                    };
+                    signatures.shadow(name, ty);
+                }
+                if let Some(args) = &mut constructor.super_arguments {
+                    for arg in args {
+                        rewrite_expression(arg, signatures)?;
+                    }
+                }
                 rewrite_block(&mut constructor.body, signatures)?;
+                signatures.locals.truncate(mark);
             }
             for method in &mut class.methods {
                 rewrite_function(&mut method.function, signatures)?;
             }
+            signatures.owner = None;
             Ok(())
         }
         Declaration::Extension(extension) => {
+            if signatures.docs.is_some() {
+                signatures.owner = Some(extension.target.name.text.clone());
+            }
             for field in &mut extension.fields {
                 if let Some(value) = &mut field.initializer {
                     rewrite_expression(value, signatures)?;
@@ -133,6 +316,7 @@ fn rewrite_declaration(
             for method in &mut extension.methods {
                 rewrite_function(&mut method.function, signatures)?;
             }
+            signatures.owner = None;
             Ok(())
         }
         Declaration::TypeAlias(_) => Ok(()),
@@ -141,33 +325,46 @@ fn rewrite_declaration(
 
 fn rewrite_function(
     function: &mut FunctionDeclaration,
-    signatures: &HashMap<String, Vec<Parameter>>,
+    signatures: &mut Signatures,
 ) -> Result<(), BindError> {
     for parameter in &mut function.parameters {
         if let Some(value) = &mut parameter.default_value {
             rewrite_expression(value, signatures)?;
         }
     }
-    rewrite_block(&mut function.body, signatures)
+    let mark = signatures.locals.len();
+    for param in &function.parameters {
+        signatures.shadow(&param.name, Some(&param.ty));
+    }
+    rewrite_block(&mut function.body, signatures)?;
+    signatures.locals.truncate(mark);
+    Ok(())
 }
 
-fn rewrite_block(
-    block: &mut Block,
-    signatures: &HashMap<String, Vec<Parameter>>,
-) -> Result<(), BindError> {
+fn rewrite_block(block: &mut Block, signatures: &mut Signatures) -> Result<(), BindError> {
+    let mark = signatures.locals.len();
     for statement in &mut block.statements {
         rewrite_statement(statement, signatures)?;
+        if let Statement::Variable(var) = statement {
+            signatures.bind_local(var);
+        }
     }
+    signatures.locals.truncate(mark);
     Ok(())
 }
 
 fn rewrite_statement(
     statement: &mut Statement,
-    signatures: &HashMap<String, Vec<Parameter>>,
+    signatures: &mut Signatures,
 ) -> Result<(), BindError> {
     match statement {
         Statement::Block(value) => rewrite_block(value, signatures)?,
         Statement::Variable(value) => {
+            if let (Some(docs), Some(Expression::Lambda { parameters, .. })) =
+                (&mut signatures.docs, &value.initializer)
+            {
+                docs.record_parameters(value.name.span, parameters.iter().map(|p| &p.name));
+            }
             if let Some(expression) = &mut value.initializer {
                 rewrite_expression(expression, signatures)?;
             }
@@ -185,8 +382,12 @@ fn rewrite_statement(
             rewrite_block(&mut value.body, signatures)?;
         }
         Statement::For(value) | Statement::ParallelFor(value) => {
+            let mark = signatures.locals.len();
             if let Some(initializer) = &mut value.initializer {
                 rewrite_statement(initializer, signatures)?;
+                if let Statement::Variable(var) = initializer.as_ref() {
+                    signatures.bind_local(var);
+                }
             }
             if let Some(condition) = &mut value.condition {
                 rewrite_expression(condition, signatures)?;
@@ -195,10 +396,14 @@ fn rewrite_statement(
                 rewrite_expression(increment, signatures)?;
             }
             rewrite_block(&mut value.body, signatures)?;
+            signatures.locals.truncate(mark);
         }
         Statement::ForEach(value) => {
             rewrite_expression(&mut value.iterable, signatures)?;
+            let mark = signatures.locals.len();
+            signatures.shadow(&value.variable, Some(&value.variable_type));
             rewrite_block(&mut value.body, signatures)?;
+            signatures.locals.truncate(mark);
         }
         Statement::Yield(value) => rewrite_expression(&mut value.value, signatures)?,
         Statement::Return(value) => {
@@ -210,7 +415,10 @@ fn rewrite_statement(
         Statement::Try(value) => {
             rewrite_block(&mut value.body, signatures)?;
             for clause in &mut value.catches {
+                let mark = signatures.locals.len();
+                signatures.shadow(&clause.name, clause.exception_type.as_ref());
                 rewrite_block(&mut clause.body, signatures)?;
+                signatures.locals.truncate(mark);
             }
             if let Some(finalizer) = &mut value.finalizer {
                 rewrite_block(finalizer, signatures)?;
@@ -229,8 +437,18 @@ fn rewrite_statement(
 
 fn rewrite_expression(
     expression: &mut Expression,
-    signatures: &HashMap<String, Vec<Parameter>>,
+    signatures: &mut Signatures,
 ) -> Result<(), BindError> {
+    if let Some(docs) = &signatures.docs {
+        let value = docs.query(expression, signatures).map_err(|mut error| {
+            error.span = Some(expression.span());
+            error
+        })?;
+        if let Some(value) = value {
+            *expression = Expression::String { value, span: expression.span() };
+            return Ok(());
+        }
+    }
     match expression {
         Expression::Call {
             callee, arguments, ..
@@ -239,10 +457,13 @@ fn rewrite_expression(
             for argument in arguments.iter_mut() {
                 rewrite_expression(argument, signatures)?;
             }
+            // Defaults and argument reordering only happen in the later pass,
+            // after generic specialization and lambda lifting.
+            if signatures.docs.is_some() {
+                return Ok(());
+            }
             let key = match callee.as_ref() {
                 Expression::Name(name) => Some(name.text.clone()),
-                // Method signatures need receiver type information. Until HIR
-                // carries it, method calls keep their source argument order.
                 Expression::Member { .. } => None,
                 _ => None,
             };
@@ -259,24 +480,42 @@ fn rewrite_expression(
                     value: -1,
                     span: callee.span(),
                 });
-            } else if let Some(parameters) = key.as_ref().and_then(|key| signatures.get(key)) {
+            } else if let Some(parameters) = key.as_ref().and_then(|key| signatures.direct(key)) {
                 *arguments = bind_arguments(key.as_ref().unwrap(), parameters, arguments)?;
+            } else if let Some(parameters) = signatures.callable(callee) {
+                *arguments = bind_arguments("__call__", parameters, arguments)?;
+            } else if key.as_deref() == Some("Duration") {
+                // The built-in constructor has no source declaration in the prelude.
+                // Its native and interpreter implementations take six positional ints.
+                let span = callee.span();
+                let parameters = ["days", "hours", "minutes", "seconds", "milliseconds", "microseconds"]
+                    .map(|name| Parameter {
+                        ty: TypeRef {
+                            name: Name { text: "int".into(), span },
+                            arguments: vec![],
+                            nullable: false,
+                            span,
+                        },
+                        name: Name { text: name.into(), span },
+                        named: false,
+                        required: false,
+                        default_value: Some(Expression::Integer { value: 0, span }),
+                        span,
+                    });
+                *arguments = bind_arguments("Duration", &parameters, arguments)?;
             } else if let Expression::Member { object, member, .. } = callee.as_ref() {
-                // Static call on a class name: `Stats.var(a, ddof: 1)` — the owner
-                // is written out, so the signature is exactly `Class::method`.
-                let qualified = match object.as_ref() {
-                    Expression::Name(class) => Some(format!("{}::{}", class.text, member.text)),
-                    _ => None,
+                // The standard streams have intrinsic signatures. A method
+                // with the same name on an unrelated user class must never
+                // introduce extra arguments (e.g. a prompt for stdin.readLine).
+                let owner = signatures.receiver(object);
+                let resolved = match owner.as_deref() {
+                    Some("stdin" | "stdout" | "stderr") => None,
+                    _ => owner
+                        .and_then(|owner| {
+                            signatures.table.get(&format!("{}::{}", owner, member.text))
+                        })
+                        .or_else(|| method_signature(signatures, &member.text, arguments)),
                 };
-                let is_this = matches!(object.as_ref(), Expression::Name(name) if name.text == "this");
-                let resolved = if is_this {
-                    signatures.get(&member.text)
-                } else {
-                    qualified.as_ref().and_then(|key| signatures.get(key))
-                }
-                    // Method calls on a value carry no receiver type here, so the
-                    // signature is looked up by bare member name (`this.var(ddof:)`).
-                    .or_else(|| method_signature(signatures, &member.text, arguments));
                 if let Some(parameters) = resolved {
                     *arguments = bind_arguments(&member.text, parameters, arguments)?;
                 } else if arguments.iter().any(is_named_argument) {
@@ -311,14 +550,22 @@ fn rewrite_expression(
         }
         Expression::ClosureSelf { .. } | Expression::ClosureCapture { .. } => {}
         Expression::Lambda {
-            parameters, body, ..
+            parameters, body, local_name, local_type, ..
         } => {
+            let mark = signatures.locals.len();
+            if signatures.docs.is_some() {
+                if let Some(name) = local_name {
+                    signatures.shadow(name, local_type.as_ref());
+                }
+            }
             for parameter in parameters {
                 if let Some(value) = &mut parameter.default_value {
                     rewrite_expression(value, signatures)?;
                 }
+                signatures.shadow(&parameter.name, Some(&parameter.ty));
             }
             rewrite_block(body, signatures)?;
+            signatures.locals.truncate(mark);
         }
         Expression::NamedArgument { value, .. } => rewrite_expression(value, signatures)?,
         Expression::TypeApply { callee, .. }
@@ -393,11 +640,11 @@ fn rewrite_expression(
 /// argument must exist in the signature and there may be no more positional
 /// arguments than parameters. Exactly one candidate must survive.
 fn method_signature<'a>(
-    signatures: &'a HashMap<String, Vec<Parameter>>,
+    signatures: &'a Signatures,
     name: &str,
     arguments: &[Expression],
 ) -> Option<&'a Vec<Parameter>> {
-    let suffix = format!("::{name}");
+    let candidates = signatures.methods.get(name)?;
     let named: Vec<&str> = arguments
         .iter()
         .filter_map(|argument| match argument {
@@ -407,10 +654,8 @@ fn method_signature<'a>(
         .collect();
     let positional = arguments.len() - named.len();
     let mut found: Option<&Vec<Parameter>> = None;
-    for (key, parameters) in signatures {
-        if key != name && !key.ends_with(&suffix) {
-            continue;
-        }
+    for key in candidates {
+        let parameters = &signatures.table[key];
         if positional > parameters.len() {
             continue;
         }
@@ -637,6 +882,52 @@ mod tests {
             default_value: default,
             span: span(),
         }
+    }
+
+    #[test]
+    fn callback_shadows_global_signature_only_in_its_scope() {
+        let mut signatures = Signatures {
+            table: HashMap::from([("combine".to_owned(), vec![])]),
+            methods: HashMap::new(),
+            returns: HashMap::new(),
+            field_types: HashMap::new(),
+            callables: HashMap::new(),
+            owner: None,
+            locals: Vec::new(),
+            docs: None,
+        };
+        assert!(signatures.direct("combine").is_some());
+        let outer = signatures.locals.len();
+        signatures.shadow(&name("combine"), None);
+        assert!(signatures.direct("combine").is_none());
+        signatures.locals.truncate(outer);
+        assert!(signatures.direct("combine").is_some());
+    }
+
+    #[test]
+    fn stream_methods_do_not_inherit_user_defaults() {
+        let key = "Reader::readLine".to_owned();
+        let mut signatures = Signatures {
+            table: HashMap::from([(key.clone(), vec![parameter("prompt", true, false, Some(int(1)))])]),
+            methods: HashMap::from([("readLine".to_owned(), vec![key])]),
+            returns: HashMap::new(),
+            field_types: HashMap::new(),
+            callables: HashMap::new(),
+            owner: None,
+            locals: Vec::new(),
+            docs: None,
+        };
+        let mut call = Expression::Call {
+            callee: Box::new(Expression::Member {
+                object: Box::new(Expression::Name(name("stdin"))),
+                member: name("readLine"),
+                span: span(),
+            }),
+            arguments: vec![],
+            span: span(),
+        };
+        rewrite_expression(&mut call, &mut signatures).unwrap();
+        assert!(matches!(call, Expression::Call { arguments, .. } if arguments.is_empty()));
     }
 
     #[test]

@@ -1,0 +1,51 @@
+/// 验证本轮补的四条能力：HTTP 超时 / 子进程 env 注入 / 取消令牌中断子进程 /
+/// MsgQueue 的 4096 上限。
+int main() {
+    // 1) 子进程环境变量注入
+    ExecResult r = Process.execWithEnv("cmd", ["/c", "echo %CANDLE_TEST_VAR%"], "", ["CANDLE_TEST_VAR=injected-ok"]);
+    print(r.stdout.trim());
+    print(r.ok());
+
+    // 2) 取消令牌真的能中断子进程：先置位，execEnv 应该立刻返回 -2
+    CancelToken token = CancelToken.create();
+    token.cancel();
+    print(token.cancelled());
+    int t0 = now();
+    ExecResult slow = Process.execEnv("cmd", ["/c", "ping -n 4 127.0.0.1 > nul"], "", [], 20000, token.handle);
+    print(slow.status);
+    print(slow.timedOut);
+    print(now() - t0 < 1500);
+    token.release();
+
+    // 3) MsgQueue 的 4096 上限
+    MsgQueue q = MsgQueue.open();
+    int ok = 0;
+    int rejected = 0;
+    int i = 0;
+    when (i < 4200) {
+        if (q.send("x")) {
+            ok = ok + 1;
+        } else {
+            rejected = rejected + 1;
+        }
+        i = i + 1;
+    }
+    print(ok);
+    print(rejected);
+    q.release();
+
+    // 4) HTTP 超时：连黑洞地址，800ms 超时 → 抛异常（用 try/catch 接住）
+    bool localTest = getenv("CANDLE_TEST_LOOPBACK") == "1";
+    String url = localTest ? "http://127.0.0.1:18081/slow" : "http://10.255.255.1/";
+    int t1 = now();
+    String caught = "";
+    try {
+        HttpResponse hang = Http.getTimeout(url, "", 800);
+    } catch (Exception error) {
+        caught = "timed out";
+    }
+    if (localTest && (caught == "" || now() - t1 < 500)) { throw "HTTP timeout failed"; }
+    print(caught);
+    print(now() - t1 < 5000);
+    return 0;
+}

@@ -7,6 +7,11 @@ impl<'a> FunctionBuilder<'a> {fn lower_discarded(&mut self, expression: &Express
                 // Static method call as a statement: `Class.method(args);`
                 if let Expression::Name(class_name) = object.as_ref() {
                     if let Some(class) = self.classes.get(&class_name.text).cloned() {
+                        if class.name.starts_with("Array__")
+                            && self.lower_array_builtin(&class, None, &member.text, arguments)?.is_some()
+                        {
+                            return Ok(());
+                        }
                         if let Some(hidden) = class.methods.get(&member.text).cloned() {
                             if let Some(signature) = self.signatures.get(&hidden).cloned() {
                                 // A static method has no implicit `this` parameter, so
@@ -166,28 +171,56 @@ impl<'a> FunctionBuilder<'a> {fn lower_discarded(&mut self, expression: &Express
                     }
                     return Ok(());
                 }
-                // Panum Array void方法特殊处理
-                if let CirType::Object(class_id) = self.expression_type(object)? {
-                    if let Some(class) = self.classes.values().find(|class| class.id == class_id) {
-                        if (class.name.starts_with("Array__") || class.name.starts_with("Array"))
-                            && member.text == "_set_flat" && arguments.len() == 2 {
-                            let array_object = self.lower_expression(object)?;
-                            let index = self.lower_expression(&arguments[0])?;
-                            let value = self.lower_expression(&arguments[1])?;
-                            self.emit(Instruction::ArraySetFlat {
-                                array: array_object,
-                                index,
-                                value,
-                            });
-                            return Ok(());
-                        }
+                // `super.m(...)` as a discarded statement: call the *parent's*
+                // implementation directly. Without this branch it fell through
+                // to the virtual call below, whose candidate list only contains
+                // the subclass, so `super.layout()` recursed forever.
+                if matches!(object.as_ref(), Expression::Name(name) if name.text == "super") {
+                    let current = self
+                        .current_class
+                        .as_ref()
+                        .ok_or_else(|| error("super outside method"))?;
+                    let parent = self
+                        .classes
+                        .get(current)
+                        .and_then(|class| class.parent.clone())
+                        .ok_or_else(|| error("class has no superclass"))?;
+                    let hidden = self
+                        .classes
+                        .get(&parent)
+                        .and_then(|layout| layout.methods.get(&member.text).cloned())
+                        .ok_or_else(|| error(format!("unknown super method `{}`", member.text)))?;
+                    let signature = self
+                        .signatures
+                        .get(&hidden)
+                        .cloned()
+                        .ok_or_else(|| error("super method signature missing"))?;
+                    let mut values = vec![self.lower_expression(object)?];
+                    for (argument, ty) in arguments.iter().zip(signature.parameters.iter().skip(1)) {
+                        values.push(self.lower_expression_as(argument, *ty)?);
                     }
+                    self.emit(Instruction::Call {
+                        result: None,
+                        function: hidden,
+                        arguments: values,
+                    });
+                    self.propagate_pending_exception_now()?;
+                    return Ok(());
                 }
                 if let CirType::Object(class_id) = self.expression_type(object)? {
                     if let Some(class) = self.classes.values().find(|class| class.id == class_id) {
                         if let Some(hidden) = class.methods.get(&member.text).cloned() {
                             if let Some(signature) = self.signatures.get(&hidden).cloned() {
                                 if signature.return_type == CirType::Void {
+                                    if class.name.starts_with("Array__") && member.text == "_set_flat"
+                                        && arguments.len() == 2
+                                    {
+                                        let array = self.lower_expression(object)?;
+                                        let index = self.lower_expression_as(&arguments[0], CirType::Int)?;
+                                        let value = self.lower_expression_as(&arguments[1], CirType::Double)?;
+                                        self.emit(Instruction::ArraySetFlat { array, index, value });
+                                        return self.propagate_pending_exception_now();
+                                    }
                                     let mut values = vec![self.lower_expression(object)?];
                                     for (argument, ty) in
                                         arguments.iter().zip(signature.parameters.iter().skip(1))
@@ -225,6 +258,7 @@ impl<'a> FunctionBuilder<'a> {fn lower_discarded(&mut self, expression: &Express
                                         parameter_types: signature.parameters.clone(),
                                         arguments: values,
                                     });
+                                    self.propagate_pending_exception_now()?;
                                     return Ok(());
                                 }
                             }
@@ -253,6 +287,45 @@ impl<'a> FunctionBuilder<'a> {fn lower_discarded(&mut self, expression: &Express
                 }
             }
             if let Expression::Name(name) = callee.as_ref() {
+                // Standard library primitive in statement position: `jsonRelease(h);`
+                // Void primitives would otherwise fall into the generic `Call`
+                // path below, which the LLVM backend would try to resolve as a
+                // user function (and fail with "missing signature").
+                if let Some(entry) = candle_stdlib::primitives::primitive(&name.text) {
+                    if let Some(signature) = self.signatures.get(&name.text).cloned() {
+                        let list_type_id = match entry.ret {
+                            candle_stdlib::primitives::Ret::StringList => self
+                                .classes
+                                .get("List__String")
+                                .map(|class| class.id)
+                                .ok_or_else(|| error("missing specialized `List__String`"))?,
+                            candle_stdlib::primitives::Ret::IntList => self
+                                .classes
+                                .get("List__int")
+                                .map(|class| class.id)
+                                .unwrap_or(0),
+                            _ => 0,
+                        };
+                        let values = arguments
+                            .iter()
+                            .zip(&signature.parameters)
+                            .map(|(argument, ty)| self.lower_expression_as(argument, *ty))
+                            .collect::<Result<Vec<_>, _>>()?;
+                        let result = if signature.return_type == CirType::Void {
+                            None
+                        } else {
+                            Some(self.value(signature.return_type))
+                        };
+                        self.emit(Instruction::StdCall {
+                            result,
+                            symbol: entry.symbol.to_string(),
+                            arguments: values,
+                            list_type_id,
+                        });
+                        self.propagate_pending_exception_now()?;
+                        return Ok(());
+                    }
+                }
                 if let Some(signature) = self.signatures.get(&name.text).cloned() {
                     if signature.return_type == CirType::Void && name.text != "print" {
                         let values = arguments
@@ -304,6 +377,7 @@ impl<'a> FunctionBuilder<'a> {fn lower_discarded(&mut self, expression: &Express
                                     function: hidden,
                                     arguments: vec![object],
                                 });
+                                self.propagate_pending_exception_now()?;
                                 self.emit(Instruction::Call {
                                     result: None,
                                     function: "print".into(),
@@ -313,7 +387,11 @@ impl<'a> FunctionBuilder<'a> {fn lower_discarded(&mut self, expression: &Express
                             }
                         }
                     }
-                    let value = self.lower_expression(argument)?;
+                    let value = if matches!(argument_type, CirType::Nullable(_)) {
+                        self.string_operand(argument, argument_type)?
+                    } else {
+                        self.lower_expression(argument)?
+                    };
                     self.emit(Instruction::Call {
                         result: None,
                         function: "print".into(),
@@ -365,6 +443,37 @@ impl<'a> FunctionBuilder<'a> {fn lower_discarded(&mut self, expression: &Express
                 }
             }
         }
+        // 被丢弃位置的「调用函数值」：`f();` 或 `lambda() { ... }();`。
+        // 这类调用若返回 void，lower_expression 会返回
+        // `void expression used as a value`；在语句位置丢弃结果是合法的，
+        // 所以这里兜一层：把返回值（可能没有）忽略掉。
+        if let Expression::Call { callee, .. } = expression {
+            let is_function_value = match callee.as_ref() {
+                Expression::ClosureSelf { .. } => true,
+                Expression::Name(name) => self.lookup(&name.text).is_ok(),
+                // `this.cb();` / `c.cb();`：字段里是函数值。
+                Expression::Member { object, member, .. } => {
+                    let receiver = self.expression_type(object).ok();
+                    receiver
+                        .map(|receiver| {
+                            self.class_field(receiver, &member.text)
+                                .map(|(_, ty)| ty == CirType::Function)
+                                .unwrap_or(false)
+                        })
+                        .unwrap_or(false)
+                }
+                _ => false,
+            };
+            if is_function_value {
+                if let Err(error) = self.lower_expression(expression) {
+                    if error.message.contains("void expression used as a value") {
+                        return Ok(());
+                    }
+                    return Err(error);
+                }
+                return Ok(());
+            }
+        }
         self.lower_expression(expression)?;
         Ok(())
     }
@@ -379,6 +488,47 @@ impl<'a> FunctionBuilder<'a> {fn lower_discarded(&mut self, expression: &Express
     /// prelude ships one for `String#toString` and the stdlib another for
     /// `String#split`), so method/getter lookup has to scan every extension
     /// for the receiver instead of stopping at the first one.
+    /// 类（及父类链）某个字段的 [index, CirType]，不是函数类型也能拿。
+    fn class_field(&self, receiver: CirType, name: &str) -> Option<(usize, CirType)> {
+        let CirType::Object(class_id) = receiver else {
+            return None;
+        };
+        let mut current = Some(class_id);
+        while let Some(id) = current {
+            let class = self.classes.values().find(|class| class.id == id)?;
+            if let Some(field) = class.fields.get(name) {
+                return Some(*field);
+            }
+            current = class
+                .parent
+                .as_ref()
+                .and_then(|name| self.classes.get(name))
+                .map(|class| class.id);
+        }
+        None
+    }
+
+    /// 函数类型字段的 TypeRef 参数列表（`[返回类型, 参数类型...]`），
+    /// 用于字段里存函数值再调用的情形。
+    fn class_field_function_types(&self, receiver: CirType, name: &str) -> Option<Vec<TypeRef>> {
+        let CirType::Object(class_id) = receiver else {
+            return None;
+        };
+        let mut current = Some(class_id);
+        while let Some(id) = current {
+            let class = self.classes.values().find(|class| class.id == id)?;
+            if let Some(function_types) = class.field_function_types.get(name) {
+                return Some(function_types.arguments.clone());
+            }
+            current = class
+                .parent
+                .as_ref()
+                .and_then(|name| self.classes.get(name))
+                .map(|class| class.id);
+        }
+        None
+    }
+
     fn extension_method(&self, receiver: CirType, name: &str) -> Option<String> {
         self.extensions
             .iter()
@@ -464,10 +614,55 @@ impl<'a> FunctionBuilder<'a> {fn lower_discarded(&mut self, expression: &Express
         expression: &Expression,
         expected: CirType,
     ) -> Result<ValueId, LowerError> {
+        // The expected specialization determines both boxing and GC metadata.
+        // In particular [] has no elements from which to infer a scalar type.
+        match (expression, expected) {
+            (Expression::Group { expression, .. } | Expression::Const { expression, .. }, _) =>
+                return self.lower_expression_as(expression, expected),
+            (Expression::Null { .. }, CirType::Nullable(_)) => {
+                let result = self.value(expected);
+                self.emit(Instruction::ConstNull { result });
+                return Ok(result);
+            }
+            (Expression::ListLiteral { elements, .. }, CirType::Object(id)) => {
+                let ty = self.classes.values()
+                    .find(|c| c.id == id && c.name.starts_with("List__"))
+                    .and_then(|c| c.element_type);
+                if let Some(ty) = ty {
+                    return self.lower_list_items(elements, id, ty);
+                }
+            }
+            (Expression::MapLiteral { entries, .. }, CirType::Object(id)) => {
+                let types = self.classes.values()
+                    .find(|c| c.id == id && c.name.starts_with("Map__"))
+                    .and_then(|c| c.key_type.zip(c.value_type));
+                if let Some((key, value)) = types {
+                    return self.lower_map_entries(entries, id, key, value);
+                }
+            }
+            _ => {}
+        }
         let value = self.lower_expression(expression)?;
+        self.coerce_value(value, expected)
+    }
+
+    /// Convert an already evaluated operand without replaying its side effects.
+    fn coerce_value(
+        &mut self,
+        value: ValueId,
+        expected: CirType,
+    ) -> Result<ValueId, LowerError> {
         let actual = self.value_type(value)?;
         if actual == expected {
             Ok(value)
+        } else if matches!(expected, CirType::Nullable(_)) && !is_reference_type(actual) {
+            // Numeric promotions happen before boxing so e.g. a double?
+            // initialized from an int always contains a double box.
+            let source_type = expected.non_nullable();
+            let operand = self.coerce_value(value, source_type)?;
+            let result = self.value(expected);
+            self.emit(Instruction::BoxValue { result, operand, source_type });
+            Ok(result)
         } else if matches!(expected, CirType::Object(3) | CirType::Ptr)
             && matches!(
                 actual,
@@ -493,6 +688,11 @@ impl<'a> FunctionBuilder<'a> {fn lower_discarded(&mut self, expression: &Express
                 operand: value,
             });
             Ok(result)
+        } else if expected == CirType::Function && matches!(actual, CirType::Ptr | CirType::Object(3)) {
+            // `null` 是 Ptr 表示的空指针；赋给函数值字段/参数应当合法。
+            Ok(value)
+        } else if actual == CirType::Function && matches!(expected, CirType::Ptr | CirType::Object(3)) {
+            Ok(value)
         } else if actual == CirType::Int && expected == CirType::Char {
             // Bootstrap: int (i64) to char (i32) truncation
             let result = self.value(CirType::Char);

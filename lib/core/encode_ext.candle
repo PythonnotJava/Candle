@@ -1,0 +1,95 @@
+/// 标准库：编码与哈希。
+///
+/// base64 / hex / URL 百分号编码，以及 SHA-256、HMAC、UUID、随机数。
+/// 方法名不与底层原语重名（原语见 `crates/candle-stdlib/src/primitives.rs`），
+/// 避免类里的 `sha256` 递归调到自己。
+
+class Encode {
+    static String base64(String text) {
+        return base64Encode(text);
+    }
+
+    /// 解码失败返回空串（不是报错：agent 经常拿不可信的 base64 试）。
+    static String fromBase64(String text) {
+        return base64Decode(text);
+    }
+
+    static String base64Url(String text) {
+        return base64UrlEncode(text);
+    }
+
+    static String hex(String text) {
+        return hexEncode(text);
+    }
+
+    static String fromHex(String text) {
+        return hexDecode(text);
+    }
+
+    /// 百分号编码（URL component）。保留 `A-Za-z0-9-_.~`。
+    static String url(String text) {
+        return urlEncode(text);
+    }
+
+    /// 百分号编码但保留 `/`（整条路径用）。
+    static String urlPath(String text) {
+        return urlEncodePath(text);
+    }
+
+    static String unurl(String text) {
+        return urlDecode(text);
+    }
+
+    /// gzip 压缩（输出是 hex —— Candle 的 String 必须是 UTF-8，二进制没法直接放）。
+    static String gzipHex(String text) {
+        return gzipText(text);
+    }
+
+    /// 解开 `gzipHex` 的结果。
+    static String gunzipHex(String text) {
+        return gunzipText(text);
+    }
+
+    /// 拼查询串：`Encode.query(["q", "page"], ["deepseek", "2"])`
+    static String query(List<String> names, List<String> values) {
+        String out = "";
+        int i = 0;
+        when (i < names.length && i < values.length) {
+            if (i > 0) {
+                out = out + "&";
+            }
+            out = out + Encode.url(names[i]) + "=" + Encode.url(values[i]);
+            i = i + 1;
+        }
+        return out;
+    }
+
+    static String sha256Hex(String text) {
+        return hashSha256(text);
+    }
+
+    static String sha1Hex(String text) {
+        return hashSha1(text);
+    }
+
+    static String hmacSha256Hex(String key, String message) {
+        return hashHmacSha256(key, message);
+    }
+
+    static String uuid() {
+        return uuid4();
+    }
+
+    /// 0..bound 的随机整数。
+    static int randomIntBelow(int bound) {
+        return rngInt(bound);
+    }
+
+    static double randomUnit() {
+        return rngDouble();
+    }
+
+    static void seed(int value) {
+        rngSeed(value);
+    }
+}

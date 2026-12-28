@@ -41,7 +41,7 @@ try {
     }
 
     $templates = @(Get-ChildItem (Join-Path $root 'grammar_template') -Recurse -Filter '*.candle' | Sort-Object FullName)
-    if ($templates.Count -ne 45) { throw "expected 45 grammar templates, found $($templates.Count)" }
+    if ($templates.Count -ne 46) { throw "expected 46 grammar templates, found $($templates.Count)" }
 
     $passed = 0
     $failures = New-Object System.Collections.Generic.List[string]
@@ -106,11 +106,11 @@ try {
     }
 
     if ($failures.Count -gt 0) {
-        Write-Host "Bootstrap Parser grammar differential: $passed/45 passed; $($failures.Count) failed."
+        Write-Host "Bootstrap Parser grammar differential: $passed/46 passed; $($failures.Count) failed."
         foreach ($failure in $failures) { Write-Host "FAIL $failure" }
         exit 1
     }
-    Write-Host 'Bootstrap Parser grammar differential passed (45/45, Rust+Native+Interpreter).'
+    Write-Host 'Bootstrap Parser grammar differential passed (46/46, Rust+Native+Interpreter).'
 }
 finally {
     Pop-Location

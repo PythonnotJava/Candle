@@ -1,0 +1,205 @@
+/// 标准库：字节数组与二进制编解码。
+///
+/// Candle 字符串按 Unicode 标量索引。原生运行时在首次读取长度或索引时
+/// 扫描字符串，并为非 ASCII 文本建立稀疏索引。需要按字节寻址的二进制数据
+/// （文件、协议、图片、数据库页）使用 List<int>，每个元素取值 0 到 255。
+///
+/// 这一层提供：
+/// - `Fs.readBytes` / `writeBytes` 的「一字符一字节」串 ↔ `List<int>`
+/// - 大端 / 小端整数（SQLite、网络协议都是大端）
+///
+/// 自动进 prelude（`PRELUDE_FILES`），不需要 `import`。
+
+class Bytes {
+    /// 从「一字符一字节」的串（`Fs.readBytes` 的结果）转成 `List<int>`。
+    static List<int> fromRaw(String raw) => bytesFromRaw(raw);
+
+    /// 每个数取低八位，输出为字符 U+0000 至 U+00FF。
+    static String toRaw(List<int> bytes) => bytesToRaw(bytes);
+
+    /// 新建一个全 0 的字节数组。
+    static List<int> zeros(int size) {
+        List<int> out = List<int>();
+        int i = 0;
+        when (i < size) {
+            out.add(0);
+            i = i + 1;
+        }
+        return out;
+    }
+
+    /// 复制一段（`from` 含、`to` 不含）。
+    static List<int> slice(List<int> bytes, int from, int to) {
+        List<int> out = List<int>();
+        int i = from;
+        int end = to;
+        if (end > bytes.length) {
+            end = bytes.length;
+        }
+        when (i < end) {
+            out.add(bytes[i]);
+            i = i + 1;
+        }
+        return out;
+    }
+
+    /// 把一段拷进另一个数组（会按需要扩容）。
+    static void put(List<int> target, int offset, List<int> source) {
+        int i = 0;
+        when (i < source.length) {
+            int at = offset + i;
+            when (target.length <= at) {
+                target.add(0);
+            }
+            target[at] = source[i];
+            i = i + 1;
+        }
+    }
+
+    /// 在 `file` 后面补 0 到 `size` 字节。
+    static void growTo(List<int> target, int size) {
+        when (target.length < size) {
+            target.add(0);
+        }
+    }
+
+    /// 读大端无符号整数（`size` = 1/2/3/4/8 字节）。
+    ///
+    /// 用 `* 256` 而不是 `<< 8` —— Candle **没有移位运算符**。
+    static int readBE(List<int> bytes, int offset, int size) {
+        int value = 0;
+        int i = 0;
+        when (i < size) {
+            int at = offset + i;
+            int byte = 0;
+            if (at >= 0 && at < bytes.length) {
+                byte = bytes[at] & 255;
+            }
+            value = value * 256 + byte;
+            i = i + 1;
+        }
+        return value;
+    }
+
+    /// 读大端有符号整数（`size` 字节，二进制补码）。
+    static int readBESigned(List<int> bytes, int offset, int size) {
+        int value = Bytes.readBE(bytes, offset, size);
+        if (size < 8) {
+            // 最高位 = 1 → 负数。符号位在 8*size-1 位置。
+            int limit = 1;
+            int i = 0;
+            when (i < size * 8 - 1) {
+                limit = limit * 2;
+                i = i + 1;
+            }
+            if (value >= limit) {
+                value = value - limit * 2;
+            }
+        }
+        return value;
+    }
+
+    /// 写大端整数（`size` 字节，取低 `size` 字节）。
+    static void writeBE(List<int> bytes, int offset, int value, int size) {
+        int rest = value;
+        int i = size - 1;
+        when (i >= 0) {
+            int at = offset + i;
+            when (bytes.length <= at) {
+                bytes.add(0);
+            }
+            bytes[at] = rest % 256;
+            rest = rest / 256;
+            i = i - 1;
+        }
+    }
+
+    /// 写小端整数。
+    static void writeLE(List<int> bytes, int offset, int value, int size) {
+        int rest = value;
+        int i = 0;
+        when (i < size) {
+            int at = offset + i;
+            when (bytes.length <= at) {
+                bytes.add(0);
+            }
+            bytes[at] = rest % 256;
+            rest = rest / 256;
+            i = i + 1;
+        }
+    }
+
+    /// 读小端整数。
+    static int readLE(List<int> bytes, int offset, int size) {
+        int value = 0;
+        int i = size - 1;
+        when (i >= 0) {
+            int at = offset + i;
+            int byte = 0;
+            if (at >= 0 && at < bytes.length) {
+                byte = bytes[at] & 255;
+            }
+            value = value * 256 + byte;
+            i = i - 1;
+        }
+        return value;
+    }
+
+    /// 两个字节数组相等吗。
+    static bool equals(List<int> a, List<int> b) {
+        if (a.length != b.length) {
+            return false;
+        }
+        int i = 0;
+        when (i < a.length) {
+            if (a[i] != b[i]) {
+                return false;
+            }
+            i = i + 1;
+        }
+        return true;
+    }
+
+    /// 一段字节是不是都是可打印 ASCII。
+    static bool isAscii(List<int> bytes, int from, int to) {
+        int i = from;
+        when (i < to) {
+            int b = bytes[i];
+            if (b < 32 || b > 126) {
+                return false;
+            }
+            i = i + 1;
+        }
+        return true;
+    }
+
+    /// 一段字节按 ASCII 转成 Candle `String`（非 ASCII 字节会原样 chr 进去）。
+    static String asciiOf(List<int> bytes, int from, int to) {
+        String out = "";
+        int i = from;
+        when (i < to) {
+            if (i < bytes.length) {
+                out = out + chr(bytes[i] & 255);
+            }
+            i = i + 1;
+        }
+        return out;
+    }
+
+    /// 字符串转字节（按码点截低 8 位 —— 只对 ASCII / Latin-1 正确；
+    /// 真正的 UTF-8 编解码用 `Utf8.encode`）。
+    static List<int> ofText(String text) => bytesFromRaw(text);
+
+    /// 16 进制字符串（调试 / 哈希用）。
+    static String toHex(List<int> bytes) {
+        String digits = "0123456789abcdef";
+        String out = "";
+        int i = 0;
+        when (i < bytes.length) {
+            int b = bytes[i] & 255;
+            out = out + digits[b / 16] + digits[b % 16];
+            i = i + 1;
+        }
+        return out;
+    }
+}

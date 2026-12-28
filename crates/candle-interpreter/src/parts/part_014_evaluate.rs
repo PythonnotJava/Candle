@@ -1,8 +1,8 @@
-impl<'a> Interpreter<'a> {fn evaluate(&mut self, expression: &Expression) -> Result<Value, RuntimeError> {
+impl<'a> Interpreter<'a, '_> {fn evaluate(&mut self, expression: &Expression) -> Result<Value, RuntimeError> {
         match expression {
             Expression::Const { expression, .. } => self.evaluate(expression),
             Expression::Await { expression, .. } => match self.evaluate(expression)? {
-                Value::Future(result) => result.as_ref().clone(),
+                Value::Future(future) => self.await_future(future),
                 _ => Err(RuntimeError::new("await requires Future")),
             },
             Expression::Integer { value, .. } => Ok(Value::Int(*value)),
@@ -23,13 +23,13 @@ impl<'a> Interpreter<'a> {fn evaluate(&mut self, expression: &Expression) -> Res
             }
             Expression::Character { value, .. } => Ok(Value::Char(*value)),
             Expression::Null { .. } => Ok(Value::Null),
-            Expression::ListLiteral { elements, .. } => Ok(Value::List(
+            Expression::ListLiteral { elements, .. } => Ok(Value::list(
                 elements
                     .iter()
                     .map(|element| self.evaluate(element))
                     .collect::<Result<Vec<_>, _>>()?,
             )),
-            Expression::MapLiteral { entries, .. } => Ok(Value::Map(
+            Expression::MapLiteral { entries, .. } => Ok(Value::map(
                 entries
                     .iter()
                     .map(|(key, value)| Ok((self.evaluate(key)?, self.evaluate(value)?)))
@@ -42,13 +42,13 @@ impl<'a> Interpreter<'a> {fn evaluate(&mut self, expression: &Expression) -> Res
             Expression::Name(name) => self.get(&name.text).or_else(|_| {
                 if let Some(class_name) = self.current_class.last().and_then(|value| value.as_ref())
                 {
-                    if let Some(slot) = self
+                    if let Some(slot) = self.world
                         .static_fields
                         .get(&format!("{}::{}", class_name, name.text))
                     {
                         return Ok(slot.value.clone());
                     }
-                    if let Some(class) = self.classes.get(class_name.as_str()).copied() {
+                    if let Some(class) = self.decls.classes.get(class_name.as_str()).copied() {
                         if let Some(field) = class.fields.iter().find(|field| {
                             field.is_static && field.is_getter && field.name.text == name.text
                         }) {
@@ -58,7 +58,7 @@ impl<'a> Interpreter<'a> {fn evaluate(&mut self, expression: &Expression) -> Res
                         }
                     }
                 }
-                if self.functions.contains_key(name.text.as_str()) {
+                if self.decls.functions.contains_key(name.text.as_str()) {
                     Ok(Value::Function(name.text.clone()))
                 } else {
                     Err(RuntimeError::new(format!(
@@ -118,7 +118,24 @@ impl<'a> Interpreter<'a> {fn evaluate(&mut self, expression: &Expression) -> Res
                     "String" => matches!(value, Value::String(_)),
                     "Object" => !matches!(value, Value::Void),
                     name => {
-                        matches!(&value, Value::Object(id) if self.objects.get(*id).is_some_and(|object| object.class == name))
+                        // `x assert T` accepts subtypes: walk the superclass
+                        // chain in the declared classes (runtime `assert_ref`
+                        // does the same over the type registry).
+                        matches!(&value, Value::Object(id) if self.world.objects.get(*id).is_some_and(|object| {
+                            let mut class = object.class.as_str();
+                            loop {
+                                if class == name {
+                                    break true;
+                                }
+                                let Some(declaration) = self.decls.classes.get(class) else {
+                                    break false;
+                                };
+                                let Some(parent) = &declaration.superclass else {
+                                    break false;
+                                };
+                                class = parent.name.text.as_str();
+                            }
+                        }))
                     }
                 };
                 if matches {
@@ -158,7 +175,7 @@ impl<'a> Interpreter<'a> {fn evaluate(&mut self, expression: &Expression) -> Res
                             id,
                         });
                     }
-                    if let Some(class) = self.classes.get(class_name.text.as_str()).copied() {
+                    if let Some(class) = self.decls.classes.get(class_name.text.as_str()).copied() {
                         if let Some(field) = class
                             .fields
                             .iter()
@@ -174,7 +191,7 @@ impl<'a> Interpreter<'a> {fn evaluate(&mut self, expression: &Expression) -> Res
                                         RuntimeError::new("static getter has no expression")
                                     });
                             }
-                            return self
+                            return self.world
                                 .static_fields
                                 .get(&format!("{}::{}", class.name.text, member.text))
                                 .map(|slot| slot.value.clone())
@@ -226,23 +243,30 @@ impl<'a> Interpreter<'a> {fn evaluate(&mut self, expression: &Expression) -> Res
                         ))),
                     };
                 }
-                if let Value::Map(values) = evaluated.clone() {
-                    return match member.text.as_str() {
-                        "length" => Ok(Value::Int(values.len() as i64)),
-                        "isEmpty" => Ok(Value::Bool(values.is_empty())),
-                        "keys" => Ok(Value::List(
-                            values.iter().map(|entry| entry.0.clone()).collect(),
-                        )),
-                        "values" => Ok(Value::List(
-                            values.iter().map(|entry| entry.1.clone()).collect(),
-                        )),
-                        _ => Err(RuntimeError::new(format!(
-                            "unknown Map member `{}`",
-                            member.text
-                        ))),
-                    };
+                if let Value::Map(values) = &evaluated {
+                    let values = values.borrow();
+                    match member.text.as_str() {
+                        "length" => return Ok(Value::Int(values.len() as i64)),
+                        "isEmpty" => return Ok(Value::Bool(values.is_empty())),
+                        "keys" => {
+                            return Ok(Value::list(
+                                values.iter().map(|entry| entry.0.clone()).collect(),
+                            ))
+                        }
+                        "values" => {
+                            return Ok(Value::list(
+                                values.iter().map(|entry| entry.1.clone()).collect(),
+                            ))
+                        }
+                        _ => {}
+                    }
+                    return Err(RuntimeError::new(format!(
+                        "unknown Map member `{}`",
+                        member.text
+                    )));
                 }
-                if let Value::Set(values) = evaluated.clone() {
+                if let Value::Set(values) = &evaluated {
+                    let values = values.borrow();
                     return match member.text.as_str() {
                         "length" => Ok(Value::Int(values.len() as i64)),
                         "isEmpty" => Ok(Value::Bool(values.is_empty())),
@@ -252,7 +276,7 @@ impl<'a> Interpreter<'a> {fn evaluate(&mut self, expression: &Expression) -> Res
                         ))),
                     };
                 }
-                if let Value::Generator(state) = evaluated.clone() {
+                if let Value::Generator(state) = &evaluated {
                     if member.text == "current" {
                         return state
                             .borrow()
@@ -261,18 +285,16 @@ impl<'a> Interpreter<'a> {fn evaluate(&mut self, expression: &Expression) -> Res
                             .ok_or_else(|| RuntimeError::new("Generator has no current element"));
                     }
                     if member.text == "iterator" {
-                        return Ok(Value::Generator(state));
+                        return Ok(Value::Generator(Rc::clone(state)));
                     }
                     return Err(RuntimeError::new(format!(
                         "unknown Generator member `{}`",
                         member.text
                     )));
                 }
-                if let Value::Iterator { values, index } = evaluated.clone() {
-                    if member.text == "current" && index >= 0 {
-                        return values
-                            .get(index as usize)
-                            .cloned()
+                if let Value::Iterator(cursor) = &evaluated {
+                    if member.text == "current" {
+                        return cursor.borrow().current()
                             .ok_or_else(|| RuntimeError::new("Iterator has no current element"));
                     }
                     return Err(RuntimeError::new(format!(
@@ -280,21 +302,22 @@ impl<'a> Interpreter<'a> {fn evaluate(&mut self, expression: &Expression) -> Res
                         member.text
                     )));
                 }
-                if let Value::List(values) = evaluated.clone() {
+                if let Value::List(values) = &evaluated {
                     // Fall through on unknown names so that
                     // `reflect List<int> { int count => ...; }` getters work.
+                    let values = values.borrow();
                     match member.text.as_str() {
                         "length" => return Ok(Value::Int(values.len() as i64)),
                         "isEmpty" => return Ok(Value::Bool(values.is_empty())),
                         _ => {}
                     }
                 }
-                if let Value::Array { data, shape } = evaluated.clone() {
+                if let Value::Array { data, shape } = &evaluated {
                     match member.text.as_str() {
                         "size" => return Ok(Value::Int(data.borrow().len() as i64)),
                         "ndim" => return Ok(Value::Int(shape.len() as i64)),
                         "shape" => {
-                            return Ok(Value::List(
+                            return Ok(Value::list(
                                 shape.iter().map(|value| Value::Int(*value)).collect(),
                             ))
                         }
@@ -302,7 +325,7 @@ impl<'a> Interpreter<'a> {fn evaluate(&mut self, expression: &Expression) -> Res
                         _ => {}
                     }
                 }
-                if let Value::String(value) = evaluated.clone() {
+                if let Value::String(value) = &evaluated {
                     match member.text.as_str() {
                         "length" => return Ok(Value::Int(value.chars().count() as i64)),
                         "isEmpty" => return Ok(Value::Bool(value.is_empty())),
@@ -339,7 +362,7 @@ impl<'a> Interpreter<'a> {fn evaluate(&mut self, expression: &Expression) -> Res
                 };
                 if member.text == "runtimeType" {
                     return Ok(Value::Type(
-                        self.objects
+                        self.world.objects
                             .get(id)
                             .map(|object| object.class.clone())
                             .unwrap_or_else(|| "Object".into()),
@@ -348,90 +371,24 @@ impl<'a> Interpreter<'a> {fn evaluate(&mut self, expression: &Expression) -> Res
                 if member.text == "hashCode" {
                     return Ok(Value::Int(identity_hash(id)));
                 }
-                self.objects
+                self.world.objects
                     .get(id)
                     .and_then(|object| object.fields.get(&member.text))
                     .cloned()
                     .ok_or_else(|| RuntimeError::new(format!("unknown field `{}`", member.text)))
             }
-            Expression::Index { object, index, .. } => {
+            Expression::Index { object, index, .. }
+            | Expression::SafeIndex { object, index, .. } => {
                 let receiver = self.evaluate(object)?;
-                let key = self.evaluate(index)?;
-                if let Value::Object(id) = receiver {
-                    if self.has_operator_method(id, "__get__") {
-                        return self.call_method(id, "__get__", vec![key]);
-                    }
-                    return Err(RuntimeError::new("value is not indexable"));
-                }
-                if let Value::Map(entries) = receiver {
-                    return entries
-                        .iter()
-                        .find(|entry| entry.0 == key)
-                        .map(|entry| entry.1.clone())
-                        .ok_or_else(|| RuntimeError::typed("KeyError", "Map key not found"));
-                }
-                let Value::Int(index) = key else {
-                    return Err(RuntimeError::new("index must be int"));
-                };
-                if index < 0 {
-                    return Err(RuntimeError::new("index out of range"));
-                }
-                match receiver {
-                    Value::List(values) => values.get(index as usize).cloned().ok_or_else(|| {
-                        RuntimeError::typed("RangeError", "List index out of range")
-                    }),
-                    Value::String(value) => value
-                        .chars()
-                        .nth(index as usize)
-                        .map(Value::Char)
-                        .ok_or_else(|| {
-                            RuntimeError::typed("RangeError", "String index out of range")
-                        }),
-                    _ => Err(RuntimeError::new("value is not indexable")),
-                }
-            }
-            Expression::SafeIndex { object, index, .. } => {
-                let receiver = self.evaluate(object)?;
-                if receiver == Value::Null {
+                if matches!(expression, Expression::SafeIndex { .. }) && matches!(receiver, Value::Null) {
                     return Ok(Value::Null);
                 }
                 let key = self.evaluate(index)?;
-                if let Value::Object(id) = receiver {
-                    if self.has_operator_method(id, "__get__") {
-                        return self.call_method(id, "__get__", vec![key]);
-                    }
-                    return Err(RuntimeError::new("value is not indexable"));
-                }
-                if let Value::Map(entries) = receiver {
-                    return entries
-                        .iter()
-                        .find(|entry| entry.0 == key)
-                        .map(|entry| entry.1.clone())
-                        .ok_or_else(|| RuntimeError::typed("KeyError", "Map key not found"));
-                }
-                let Value::Int(index) = key else {
-                    return Err(RuntimeError::new("index must be int"));
-                };
-                if index < 0 {
-                    return Err(RuntimeError::typed("RangeError", "index out of range"));
-                }
-                match receiver {
-                    Value::List(values) => values.get(index as usize).cloned().ok_or_else(|| {
-                        RuntimeError::typed("RangeError", "List index out of range")
-                    }),
-                    Value::String(value) => value
-                        .chars()
-                        .nth(index as usize)
-                        .map(Value::Char)
-                        .ok_or_else(|| {
-                            RuntimeError::typed("RangeError", "String index out of range")
-                        }),
-                    _ => Err(RuntimeError::new("value is not indexable")),
-                }
+                self.read_index(&receiver, &key, object)
             }
             Expression::SafeMember { object, member, .. } => match self.evaluate(object)? {
                 Value::Null => Ok(Value::Null),
-                Value::Object(id) => self
+                Value::Object(id) => self.world
                     .objects
                     .get(id)
                     .and_then(|value| value.fields.get(&member.text))
@@ -496,6 +453,26 @@ impl<'a> Interpreter<'a> {fn evaluate(&mut self, expression: &Expression) -> Res
                         )),
                     };
                 }
+                // Protocol calls generated from callable objects, conversions
+                // and container syntax evaluate their receiver before arguments.
+                // Do not try to evaluate class names (static calls) or super.
+                let early_receiver = match callee.as_ref() {
+                    // An add method on a field can belong to a user class.
+                    // Hold on to its receiver before arguments can replace it.
+                    Expression::Member { object, member, .. }
+                        if member.text == "add" && matches!(object.as_ref(), Expression::Member { .. }) =>
+                    {
+                        Some(self.evaluate(object)?)
+                    }
+                    Expression::Member { object, member, .. }
+                        if member.text.starts_with("__") && member.text.ends_with("__")
+                            && !matches!(object.as_ref(), Expression::Name(n)
+                                if n.text == "super" || self.decls.classes.contains_key(n.text.as_str())) =>
+                    {
+                        Some(self.evaluate(object)?)
+                    }
+                    _ => None,
+                };
                 let arguments = arguments
                     .iter()
                     .map(|argument| self.evaluate(argument))
@@ -503,7 +480,7 @@ impl<'a> Interpreter<'a> {fn evaluate(&mut self, expression: &Expression) -> Res
                 match callee.as_ref() {
                     Expression::Name(name)
                         if matches!(name.text.as_str(), "File" | "Duration" | "AtomicInt")
-                            || self.classes.contains_key(name.text.as_str()) =>
+                            || self.decls.classes.contains_key(name.text.as_str()) =>
                     {
                         self.construct(&name.text, arguments)
                     }
@@ -520,21 +497,28 @@ impl<'a> Interpreter<'a> {fn evaluate(&mut self, expression: &Expression) -> Res
                         Err(_) => self.call_function(&name.text, arguments),
                     },
                     Expression::Member { object, member, .. } => {
+                        if let Some(Value::Object(id)) = &early_receiver {
+                            // This is a member call, so an explicit b.__eq__(x)
+                            // still uses ordinary virtual dispatch even when
+                            // b == x would bind an annotated base operator.
+                            if let Some(method) = self.world.objects.get(*id)
+                                .and_then(|obj| self.resolve_method(&obj.class, &member.text))
+                                .filter(|(_, method)| !method.is_static)
+                            {
+                                return self.invoke_method(*id, method, arguments);
+                            }
+                        }
                         if matches!(object.as_ref(), Expression::Name(name) if name.text == "Future")
                             && member.text == "delayed"
                         {
                             let [Value::Duration(microseconds)] = arguments.as_slice() else {
                                 return Err(RuntimeError::new("Future.delayed requires Duration"));
                             };
-                            if *microseconds > 0 {
-                                std::thread::sleep(std::time::Duration::from_micros(
-                                    *microseconds as u64,
-                                ));
-                            }
-                            return Ok(Value::Future(Rc::new(Ok(Value::Int(0)))));
+                            let delay = std::time::Duration::from_micros((*microseconds).max(0) as u64);
+                            return self.world.delay(delay);
                         }
                         if let Expression::Name(class_name) = object.as_ref() {
-                            if let Some(class) = self.classes.get(class_name.text.as_str()).copied()
+                            if let Some(class) = self.decls.classes.get(class_name.text.as_str()).copied()
                             {
                                 if let Some(value) = self.call_array_static(
                                     &class.name.text,
@@ -551,12 +535,18 @@ impl<'a> Interpreter<'a> {fn evaluate(&mut self, expression: &Expression) -> Res
                                             "wrong static method argument count",
                                         ));
                                     }
+                                    if method.function.mode != FunctionMode::Sync {
+                                        return Ok(self.defer_call(
+                                            &method.function, arguments, None,
+                                            Some(class.name.text.clone()), Vec::new(), None,
+                                        ));
+                                    }
                                     self.push_scope();
                                     self.current_class.push(Some(class.name.text.clone()));
                                     for (parameter, value) in
                                         method.function.parameters.iter().zip(arguments)
                                     {
-                                        self.define(&parameter.name.text, value, true)?;
+                                        self.define_typed(&parameter.name.text, value, true, &parameter.ty)?;
                                     }
                                     let flow = self.execute_block_contents(&method.function.body);
                                     self.current_class.pop();
@@ -583,26 +573,28 @@ impl<'a> Interpreter<'a> {fn evaluate(&mut self, expression: &Expression) -> Res
                             let Value::Object(id) = self.get("this")? else {
                                 return Err(RuntimeError::new("super requires this"));
                             };
-                            let actual = self.objects[id].class.clone();
-                            let parent = self
+                            // super starts above the defining class, even if
+                            // the method was inherited by a deeper subclass.
+                            let actual = self.current_class.last()
+                                .and_then(Option::as_deref)
+                                .unwrap_or(&self.world.objects[id].class);
+                            let parent = self.decls
                                 .classes
-                                .get(actual.as_str())
+                                .get(actual)
                                 .and_then(|class| class.superclass.as_ref())
                                 .map(|ty| ty.name.text.clone())
                                 .ok_or_else(|| RuntimeError::new("class has no superclass"))?;
                             return self.call_method_from(id, &parent, &member.text, arguments);
                         }
-                        // `Class.staticAtomic.add(1)` — the receiver is a *static field*
-                        // holding an AtomicInt. The generic Member path below would try to
-                        // evaluate `Class` as a variable and fail with "undefined variable".
-                        if let Expression::Member {
+                        // Never reread a static field captured before the arguments.
+                        if let (None, Expression::Member {
                             object: owner,
                             member: field,
                             ..
-                        } = object.as_ref()
+                        }) = (&early_receiver, object.as_ref())
                         {
                             if let Expression::Name(class_name) = owner.as_ref() {
-                                if let Some(class) = self
+                                if let Some(class) = self.decls
                                     .classes
                                     .get(class_name.text.as_str())
                                     .copied()
@@ -611,7 +603,7 @@ impl<'a> Interpreter<'a> {fn evaluate(&mut self, expression: &Expression) -> Res
                                         candidate.is_static
                                             && candidate.name.text == field.text
                                     }) {
-                                        let receiver = self
+                                        let receiver = self.world
                                             .static_fields
                                             .get(&format!("{}::{}", class.name.text, field.text))
                                             .map(|slot| slot.value.clone())
@@ -627,31 +619,112 @@ impl<'a> Interpreter<'a> {fn evaluate(&mut self, expression: &Expression) -> Res
                                                 &arguments,
                                             );
                                         }
+                                        // `Class.staticList.contains(x)` /
+                                        // `clear` / `length`: the receiver is a
+                                        // *static field* holding a List. Without this
+                                        // the generic Member path evaluated `Class` as a
+                                        // variable and failed with "undefined variable".
+                                        // `Class.staticMap.containsKey(k)` / `.remove(k)` /
+                                        // `.keys` / `.values` / `.length` / `.isEmpty`:
+                                        // same shape as the static List branch below — the
+                                        // receiver is a *static field*, so the generic Member
+                                        // path would evaluate `Class` as a variable and fail
+                                        // with "undefined variable".
+                                        if let Value::Map(_) = receiver {
+                                            let key =
+                                                format!("{}::{}", class.name.text, field.text);
+                                            let slot =
+                                                self.world.static_fields.get_mut(&key).ok_or_else(|| {
+                                                    RuntimeError::new(
+                                                        "static field is not initialized",
+                                                    )
+                                                })?;
+                                            let Value::Map(entries) = &slot.value else {
+                                                return Err(RuntimeError::new(
+                                                    "static map method requires a Map field",
+                                                ));
+                                            };
+                                            let mut entries = entries.borrow_mut();
+                                            return match member.text.as_str() {
+                                                "containsKey" => {
+                                                    let wanted = arguments.first().cloned().ok_or_else(|| {
+                                                        RuntimeError::new(
+                                                            "Map.containsKey requires one key",
+                                                        )
+                                                    })?;
+                                                    Ok(Value::Bool(entries.iter().any(|entry| values_equal(&entry.0, &wanted))))
+                                                }
+                                                "remove" => {
+                                                    let wanted = arguments.first().cloned().ok_or_else(|| {
+                                                        RuntimeError::new(
+                                                            "Map.remove requires one key",
+                                                        )
+                                                    })?;
+                                                    if let Some(index) =
+                                                        entries.iter().position(|entry| values_equal(&entry.0, &wanted))
+                                                    {
+                                                        entries.remove(index);
+                                                        Ok(Value::Bool(true))
+                                                    } else {
+                                                        Ok(Value::Bool(false))
+                                                    }
+                                                }
+                                                "get" => {
+                                                    let wanted = arguments.first().cloned().ok_or_else(|| {
+                                                        RuntimeError::new("Map.get requires one key")
+                                                    })?;
+                                                    Ok(entries
+                                                        .iter()
+                                                        .find(|entry| values_equal(&entry.0, &wanted))
+                                                        .map(|entry| entry.1.clone())
+                                                        .unwrap_or(Value::Null))
+                                                }
+                                                "keys" => Ok(Value::list(
+                                                    entries.iter().map(|entry| entry.0.clone()).collect(),
+                                                )),
+                                                "values" => Ok(Value::list(
+                                                    entries.iter().map(|entry| entry.1.clone()).collect(),
+                                                )),
+                                                "length" => Ok(Value::Int(entries.len() as i64)),
+                                                "isEmpty" => Ok(Value::Bool(entries.is_empty())),
+                                                other => Err(RuntimeError::new(format!(
+                                                    "unknown Map method `{other}`"
+                                                ))),
+                                            };
+                                        }
+                                        if let Value::List(_) = receiver {
+                                            let key =
+                                                format!("{}::{}", class.name.text, field.text);
+                                            let slot =
+                                                self.world.static_fields.get_mut(&key).ok_or_else(|| {
+                                                    RuntimeError::new(
+                                                        "static field is not initialized",
+                                                    )
+                                                })?;
+                                            let Value::List(values) = &slot.value else {
+                                                return Err(RuntimeError::new(
+                                                    "static list method requires a List field",
+                                                ));
+                                            };
+                                            let mut values = values.borrow_mut();
+                                            if member.text == "contains" {
+                                                let value = arguments.first().cloned().ok_or_else(|| {
+                                                    RuntimeError::new(
+                                                        "List.contains requires one argument",
+                                                    )
+                                                })?;
+                                                return Ok(Value::Bool(values.iter().any(|item| values_equal(item, &value))));
+                                            }
+                                            if member.text == "clear" {
+                                                values.clear();
+                                                return Ok(Value::Void);
+                                            }
+                                            if member.text == "length" {
+                                                return Ok(Value::Int(values.len() as i64));
+                                            }
+                                        }
                                     }
                                 }
-                            }
-                            if member.text == "add" {
-                                let value = arguments.first().cloned().ok_or_else(|| {
-                                    RuntimeError::new("List.add requires one argument")
-                                })?;
-                                let Value::Object(id) = self.evaluate(owner)? else {
-                                    return Err(RuntimeError::new(
-                                        "field List.add requires object",
-                                    ));
-                                };
-                                let instance = self
-                                    .objects
-                                    .get_mut(id)
-                                    .ok_or_else(|| RuntimeError::new("invalid object"))?;
-                                let slot =
-                                    instance.fields.get_mut(&field.text).ok_or_else(|| {
-                                        RuntimeError::new(format!("unknown field `{}`", field.text))
-                                    })?;
-                                let Value::List(values) = slot else {
-                                    return Err(RuntimeError::new("add requires a List field"));
-                                };
-                                values.push(value);
-                                return Ok(Value::Void);
                             }
                         }
                         if let Expression::Name(name) = object.as_ref() {
@@ -660,14 +733,15 @@ impl<'a> Interpreter<'a> {fn evaluate(&mut self, expression: &Expression) -> Res
                                     RuntimeError::new("Map operation requires one key")
                                 })?;
                                 let slot = self.lookup_slot_mut(&name.text)?;
-                                if let Value::Map(entries) = &mut slot.value {
+                                if let Value::Map(entries) = &slot.value {
+                                    let mut entries = entries.borrow_mut();
                                     return match member.text.as_str() {
                                         "containsKey" => Ok(Value::Bool(
-                                            entries.iter().any(|entry| entry.0 == key),
+                                            entries.iter().any(|entry| values_equal(&entry.0, &key)),
                                         )),
                                         "remove" => {
                                             if let Some(index) =
-                                                entries.iter().position(|entry| entry.0 == key)
+                                                entries.iter().position(|entry| values_equal(&entry.0, &key))
                                             {
                                                 entries.remove(index);
                                                 Ok(Value::Bool(true))
@@ -684,20 +758,21 @@ impl<'a> Interpreter<'a> {fn evaluate(&mut self, expression: &Expression) -> Res
                                     RuntimeError::new("Set operation requires one argument")
                                 })?;
                                 let slot = self.lookup_slot_mut(&name.text)?;
-                                if let Value::Set(values) = &mut slot.value {
+                                if let Value::Set(values) = &slot.value {
+                                    let mut values = values.borrow_mut();
                                     return match member.text.as_str() {
                                         "add" => {
-                                            if values.contains(&argument) {
+                                            if values.iter().any(|item| values_equal(item, &argument)) {
                                                 Ok(Value::Bool(false))
                                             } else {
                                                 values.push(argument);
                                                 Ok(Value::Bool(true))
                                             }
                                         }
-                                        "contains" => Ok(Value::Bool(values.contains(&argument))),
+                                        "contains" => Ok(Value::Bool(values.iter().any(|item| values_equal(item, &argument)))),
                                         "remove" => {
                                             if let Some(index) =
-                                                values.iter().position(|value| value == &argument)
+                                                values.iter().position(|value| values_equal(value, &argument))
                                             {
                                                 values.remove(index);
                                                 Ok(Value::Bool(true))
@@ -709,49 +784,6 @@ impl<'a> Interpreter<'a> {fn evaluate(&mut self, expression: &Expression) -> Res
                                     };
                                 }
                             }
-                            if member.text == "iterator" {
-                                let receiver = self.get(&name.text)?;
-                                return match receiver {
-                                    Value::List(values) | Value::Set(values) => {
-                                        Ok(Value::Iterator { values, index: -1 })
-                                    }
-                                    Value::String(value) => Ok(Value::Iterator {
-                                        values: value.chars().map(Value::Char).collect(),
-                                        index: -1,
-                                    }),
-                                    Value::Generator(state) => Ok(Value::Generator(state)),
-                                    _ => Err(RuntimeError::new(
-                                        "iterator requires a List, Set or String",
-                                    )),
-                                };
-                            }
-                            if member.text == "close" {
-                                let receiver = self.get(&name.text)?;
-                                if let Value::Generator(state) = receiver {
-                                    self.generator_close(&state)?;
-                                    return Ok(Value::Void);
-                                }
-                                if let Value::File(state) = receiver {
-                                    return file_method(&state, "close", &[]);
-                                }
-                                return Ok(Value::Void);
-                            }
-                            if member.text == "moveNext" {
-                                let receiver = self.get(&name.text)?;
-                                if let Value::Generator(state) = receiver {
-                                    return Ok(Value::Bool(self.generator_move_next(&state)?));
-                                }
-                                let slot = self.lookup_slot_mut(&name.text)?;
-                                let Value::Iterator { values, index } = &mut slot.value else {
-                                    return Err(RuntimeError::new("moveNext requires Iterator"));
-                                };
-                                if *index + 1 < values.len() as i64 {
-                                    *index += 1;
-                                    return Ok(Value::Bool(true));
-                                }
-                                *index = values.len() as i64;
-                                return Ok(Value::Bool(false));
-                            }
                             if member.text == "add"
                                 && matches!(self.get(&name.text), Ok(Value::List(_)) | Ok(Value::Set(_)))
                             {
@@ -759,10 +791,10 @@ impl<'a> Interpreter<'a> {fn evaluate(&mut self, expression: &Expression) -> Res
                                     RuntimeError::new("List.add requires one argument")
                                 })?;
                                 let slot = self.lookup_slot_mut(&name.text)?;
-                                let Value::List(values) = &mut slot.value else {
+                                let Value::List(values) = &slot.value else {
                                     return Err(RuntimeError::new("add requires a List"));
                                 };
-                                values.push(value);
+                                values.borrow_mut().push(value);
                                 return Ok(Value::Void);
                             }
                             if member.text == "remove"
@@ -772,27 +804,37 @@ impl<'a> Interpreter<'a> {fn evaluate(&mut self, expression: &Expression) -> Res
                                     RuntimeError::new("List.remove requires one argument")
                                 })?;
                                 let slot = self.lookup_slot_mut(&name.text)?;
-                                let Value::List(values) = &mut slot.value else {
+                                let Value::List(values) = &slot.value else {
                                     return Err(RuntimeError::new("remove requires a List"));
                                 };
-                                if let Some(index) = values.iter().position(|item| item == &value) {
+                                let mut values = values.borrow_mut();
+                                if let Some(index) = values.iter().position(|item| values_equal(item, &value)) {
                                     values.remove(index);
                                     return Ok(Value::Bool(true));
                                 }
                                 return Ok(Value::Bool(false));
                             }
-                            if member.text == "contains" {
-                                let receiver = self.get(&name.text)?;
-                                if let Value::List(values) = receiver {
-                                    let value = arguments.first().ok_or_else(|| {
-                                        RuntimeError::new("List.contains requires one argument")
-                                    })?;
-                                    return Ok(Value::Bool(values.contains(value)));
-                                }
-                            }
                         }
-                        let receiver = self.evaluate(object)?;
+                        let receiver = match early_receiver {
+                            Some(value) => value,
+                            None => self.evaluate(object)?,
+                        };
                         match &receiver {
+                            Value::List(values) if member.text == "add" => {
+                                let value = arguments.into_iter().next().ok_or_else(|| {
+                                    RuntimeError::new("List.add requires one argument")
+                                })?;
+                                values.borrow_mut().push(value);
+                                return Ok(Value::Void);
+                            }
+                            Value::List(values) | Value::Set(values) if member.text == "contains" => {
+                                let value = arguments.first().ok_or_else(|| {
+                                    RuntimeError::new("contains requires one argument")
+                                })?;
+                                return Ok(Value::Bool(
+                                    values.borrow().iter().any(|item| values_equal(item, value)),
+                                ));
+                            }
                             Value::Stdout | Value::Stderr
                                 if matches!(member.text.as_str(), "write" | "writeLine") =>
                             {
@@ -800,31 +842,17 @@ impl<'a> Interpreter<'a> {fn evaluate(&mut self, expression: &Expression) -> Res
                                     .first()
                                     .ok_or_else(|| RuntimeError::new("write requires String"))?
                                     .to_string();
-                                if matches!(receiver, Value::Stdout) {
-                                    self.output.push_str(&text);
-                                    if member.text == "writeLine" {
-                                        self.output.push('\n');
-                                    }
-                                } else {
-                                    eprint!("{text}");
-                                    if member.text == "writeLine" {
-                                        eprintln!();
-                                    }
-                                }
+                                self.console_write(
+                                    &text,
+                                    member.text == "writeLine",
+                                    matches!(receiver, Value::Stderr),
+                                )?;
                                 return Ok(Value::Void);
                             }
                             Value::Stdin if member.text == "readLine" => {
-                                let mut line = String::new();
-                                let count = std::io::stdin().read_line(&mut line).map_err(|e| {
-                                    RuntimeError::typed("IOException", e.to_string())
-                                })?;
-                                if count == 0 {
-                                    return Ok(Value::Null);
-                                }
-                                while line.ends_with('\n') || line.ends_with('\r') {
-                                    line.pop();
-                                }
-                                return Ok(Value::String(line));
+                                return candle_stdlib::console::read_line()
+                                    .map(|line| line.map_or(Value::Null, Value::String))
+                                    .map_err(|e| RuntimeError::typed("IOException", e.to_string()));
                             }
                             Value::HttpResponse { body, .. } if member.text == "text" => {
                                 return Ok(Value::String(body.clone()));
@@ -906,12 +934,86 @@ impl<'a> Interpreter<'a> {fn evaluate(&mut self, expression: &Expression) -> Res
                             }
                             _ => {}
                         }
-                        if member.text == "iterator" && arguments.is_empty() {
-                            if let Value::Generator(state) = receiver.clone() {
-                                return Ok(Value::Generator(state));
+                        // Dispatch on the evaluated value so aliases, fields and
+                        // temporaries all share the same cursor semantics. Ordinary
+                        // user methods with these names must still be callable.
+                        if arguments.is_empty() {
+                            if member.text == "iterator" {
+                                if let Value::String(text) = receiver {
+                                    let state = IteratorState::Text { text, next: 0, current: None };
+                                    return Ok(Value::Iterator(Rc::new(RefCell::new(state))));
+                                }
                             }
-                            if let Value::List(values) | Value::Set(values) = receiver.clone() {
-                                return Ok(Value::Iterator { values, index: -1 });
+                            match (&receiver, member.text.as_str()) {
+                                (Value::Generator(_), "iterator") => return Ok(receiver),
+                                (Value::Generator(state), "moveNext") => {
+                                    return self.generator_move_next(state).map(Value::Bool);
+                                }
+                                (Value::Generator(state), "close") => {
+                                    self.generator_close(state)?;
+                                    return Ok(Value::Void);
+                                }
+                                (Value::Iterator(cursor), "moveNext") => {
+                                    return Ok(Value::Bool(cursor.borrow_mut().move_next()));
+                                }
+                                (Value::Iterator(_), "close") => return Ok(Value::Void),
+                                (Value::List(values) | Value::Set(values), "iterator") => {
+                                    let state = IteratorState::Collection {
+                                        values: Rc::clone(values),
+                                        index: -1,
+                                    };
+                                    return Ok(Value::Iterator(Rc::new(RefCell::new(state))));
+                                }
+                                _ => {}
+                            }
+                        }
+                        if let Value::Map(entries) = &receiver {
+                            let entries = entries.borrow();
+                            match member.text.as_str() {
+                                "containsKey" => {
+                                    let wanted = arguments.first().cloned().ok_or_else(|| {
+                                        RuntimeError::new("Map.containsKey requires one key")
+                                    })?;
+                                    return Ok(Value::Bool(
+                                        entries.iter().any(|entry| values_equal(&entry.0, &wanted)),
+                                    ));
+                                }
+                                "get" => {
+                                    let wanted = arguments.first().cloned().ok_or_else(|| {
+                                        RuntimeError::new("Map.get requires one key")
+                                    })?;
+                                    return Ok(entries
+                                        .iter()
+                                        .find(|entry| values_equal(&entry.0, &wanted))
+                                        .map(|entry| entry.1.clone())
+                                        .unwrap_or(Value::Null));
+                                }
+                                "keys" => {
+                                    return Ok(Value::list(
+                                        entries.iter().map(|entry| entry.0.clone()).collect(),
+                                    ))
+                                }
+                                "values" => {
+                                    return Ok(Value::list(
+                                        entries.iter().map(|entry| entry.1.clone()).collect(),
+                                    ))
+                                }
+                                "length" => return Ok(Value::Int(entries.len() as i64)),
+                                "isEmpty" => return Ok(Value::Bool(entries.is_empty())),
+                                _ => {}
+                            }
+                        }
+                        // `Map.remove(key)`：就地删（Map 是引用语义 Rc<RefCell<..>>，
+                        // 所以这里拿可变借用直接改）。
+                        if let Value::Map(entries) = &receiver {
+                            if member.text == "remove" {
+                                let wanted = arguments.first().cloned().ok_or_else(|| {
+                                    RuntimeError::new("Map.remove requires one key")
+                                })?;
+                                let mut guard = entries.borrow_mut();
+                                let before = guard.len();
+                                guard.retain(|entry| !values_equal(&entry.0, &wanted));
+                                return Ok(Value::Bool(guard.len() != before));
                             }
                         }
                         if let Value::String(value) = &receiver {
@@ -975,30 +1077,33 @@ impl<'a> Interpreter<'a> {fn evaluate(&mut self, expression: &Expression) -> Res
                                         _ => Err(RuntimeError::new("endsWith requires one String")),
                                     };
                                 }
-                                "iterator" if arguments.is_empty() => {
-                                    return Ok(Value::Iterator {
-                                        values: value.chars().map(Value::Char).collect(),
-                                        index: -1,
-                                    });
-                                }
                                 _ => {}
                             }
                         }
-                        if member.text == "close" && arguments.is_empty() {
-                            if let Value::Generator(state) = receiver.clone() {
-                                self.generator_close(&state)?;
-                                return Ok(Value::Void);
-                            }
-                            if matches!(receiver, Value::Iterator { .. }) {
-                                return Ok(Value::Void);
-                            }
-                        }
-                        if matches!(receiver, Value::Array { .. }) {
-                            return self.call_array_method(&receiver, &member.text, arguments);
-                        }
-                        if let Value::Object(id) = receiver.clone() {
+                        if let Value::Object(id) = receiver {
                             if self.has_instance_method(id, &member.text) {
                                 return self.call_method(id, &member.text, arguments);
+                            }
+                            // 对象字段里存着函数值（`void Function() cb;`）也能直接调用：
+                            // `this.cb();` 是 GUI 回调的标准写法。
+                            if let Some(field_value) = self.world.objects.get(id).and_then(|value| value.fields.get(&member.text)).cloned() {
+                                match field_value {
+                                    Value::Function(function) => {
+                                        return self.call_function(&function, arguments);
+                                    }
+                                    Value::Closure { function, captures } => {
+                                        return self.call_function_with_captures(
+                                            &function, arguments, captures,
+                                        );
+                                    }
+                                    Value::Null => {
+                                        return Err(RuntimeError::new(format!(
+                                            "cannot call `{}`: function value is null",
+                                            member.text
+                                        )));
+                                    }
+                                    _ => {}
+                                }
                             }
                         }
                         if let Some(method) = self.find_extension_method(&receiver, &member.text) {
@@ -1041,7 +1146,13 @@ impl<'a> Interpreter<'a> {fn evaluate(&mut self, expression: &Expression) -> Res
             | "UnimplementedError"
             | "KeyError"
             | "IntegerDivisionByZeroError"
-            | "StateError" => Some("Error"),
+            | "StateError"
+            | "IOException" => Some("Error"),
+            // Runtime-only exception types: they are raised by the runtime but
+            // never declared in a program, so they need an explicit parent or
+            // `catch (Exception e)` never matches them.
+            "HttpException" | "HttpFormatException" | "JsonException" => Some("Exception"),
+            "FileNotFoundError" | "FileExistsError" | "PermissionError" => Some("IOException"),
             "Exception" => Some("Object"),
             _ => None,
         };
@@ -1053,7 +1164,7 @@ impl<'a> Interpreter<'a> {fn evaluate(&mut self, expression: &Expression) -> Res
             if name == parent {
                 return true;
             }
-            current = self
+            current = self.decls
                 .classes
                 .get(name.as_str())
                 .and_then(|class| class.superclass.as_ref())
@@ -1063,20 +1174,8 @@ impl<'a> Interpreter<'a> {fn evaluate(&mut self, expression: &Expression) -> Res
     }
 
     fn runtime_type_id(&self, name: &str) -> u32 {
-        match name {
-            "String" => 1,
-            "Type" => 2,
-            "Object" => 3,
-            _ => {
-                let mut names: Vec<_> = self.classes.keys().copied().collect();
-                names.sort();
-                names
-                    .iter()
-                    .position(|value| *value == name)
-                    .map(|value| value as u32 + 100)
-                    .unwrap_or(0)
-            }
-        }
+        // 与 candle-cir 的 class id 表保持一致（内置表 + 声明顺序号）。
+        self.decls.class_ids.get(name).copied().unwrap_or(0)
     }
 
     fn runtime_parent_name(&self, name: &str) -> Option<String> {
@@ -1086,7 +1185,7 @@ impl<'a> Interpreter<'a> {fn evaluate(&mut self, expression: &Expression) -> Res
         if matches!(name, "String" | "Type") {
             return Some("Object".into());
         }
-        self.classes
+        self.decls.classes
             .get(name)
             .and_then(|value| value.superclass.as_ref().map(|ty| ty.name.text.clone()))
             .or_else(|| Some("Object".into()))

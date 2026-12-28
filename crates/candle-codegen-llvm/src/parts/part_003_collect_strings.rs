@@ -33,14 +33,14 @@ fn value_type(function: &Function, id: ValueId) -> Result<CirType, CodegenError>
 fn is_gc_reference(ty: CirType) -> bool {
     matches!(
         ty,
-        CirType::String | CirType::Object(_) | CirType::Ptr | CirType::Function
+        CirType::String | CirType::Object(_) | CirType::Ptr | CirType::Function | CirType::Nullable(_)
     )
 }
 
 fn llvm_zero(ty: CirType) -> &'static str {
     match ty {
         CirType::Double => "0.0",
-        CirType::String | CirType::Object(_) | CirType::Ptr | CirType::Function => "null",
+        CirType::String | CirType::Object(_) | CirType::Ptr | CirType::Function | CirType::Nullable(_) => "null",
         CirType::Void => "zeroinitializer",
         _ => "0",
     }
@@ -52,7 +52,7 @@ fn llvm_type(ty: CirType) -> &'static str {
         CirType::Double => "double",
         CirType::Bool => "i1",
         CirType::Char => "i32",
-        CirType::String | CirType::Object(_) | CirType::Ptr | CirType::Function => "ptr",
+        CirType::String | CirType::Object(_) | CirType::Ptr | CirType::Function | CirType::Nullable(_) => "ptr",
         CirType::Void => "void",
     }
 }

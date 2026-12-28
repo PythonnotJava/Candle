@@ -1,13 +1,18 @@
-impl<'a> Interpreter<'a> {
+impl<'a> Interpreter<'a, '_> {
     fn new(unit: &'a CompilationUnit) -> Self {
+        // 外部函数（`ellipsis T f(...);`）不进 `functions` 表：它们没有函数体，
+        // 在解释器里统一走下面 `external_stub_result` 的“零值”路径。
         let functions = unit
             .declarations
             .iter()
             .filter_map(|declaration| match declaration {
-                Declaration::Function(function) => Some((function.name.text.as_str(), function)),
+                Declaration::Function(function) if !function.is_external => {
+                    Some((function.name.text.as_str(), function))
+                }
                 Declaration::Class(_) | Declaration::TypeAlias(_) | Declaration::Extension(_) => {
                     None
                 }
+                Declaration::Function(_) => None,
             })
             .collect();
         let extensions = unit
@@ -28,22 +33,86 @@ impl<'a> Interpreter<'a> {
                 | Declaration::Extension(_) => None,
             })
             .collect();
-        Self {
+        let mut external_functions: HashMap<&'a str, ()> = HashMap::new();
+        let mut external_signatures: HashMap<&'a str, &'a str> = HashMap::new();
+        for declaration in &unit.declarations {
+            if let Declaration::Function(function) = declaration {
+                if function.is_external {
+                    external_functions.insert(function.name.text.as_str(), ());
+                    external_signatures.insert(
+                        function.name.text.as_str(),
+                        function.return_type.name.text.as_str(),
+                    );
+                }
+            }
+        }
+        let mut class_ids: HashMap<&'a str, u32> = HashMap::new();
+        // 内置类：与 candle-cir 的 class_ids 表对齐（见 part_001_constructor_body_method.rs）。
+        for (name, id) in [
+            ("String", 1u32),
+            ("Type", 2u32),
+            ("Object", 3u32),
+        ] {
+            class_ids.insert(name, id);
+        }
+        let mut class_names = Vec::new();
+        for declaration in &unit.declarations {
+            if let Declaration::Class(class) = declaration {
+                class_ids
+                    .entry(class.name.text.as_str())
+                    .or_insert_with(|| {
+                        let id = 100 + class_names.len() as u32;
+                        class_names.push(class.name.text.as_str());
+                        id
+                    });
+            }
+        }
+        let decls = Rc::new(Declarations {
             functions,
             classes,
             extensions,
-            objects: Vec::new(),
+            class_ids,
+            class_names,
+            external_functions,
+            external_signatures,
+        });
+        Self::with_declarations(decls)
+    }
+
+    fn with_declarations(decls: Rc<Declarations<'a>>) -> Self {
+        Self {
+            argv: None,
+            live_stdout: false,
+            decls,
+            world: World::default(),
+            yielder: None,
             scopes: Vec::new(),
-            output: String::new(),
             closure_captures: Vec::new(),
             closure_self: Vec::new(),
-            static_fields: HashMap::new(),
             current_class: Vec::new(),
         }
     }
 
+    fn console_write(
+        &mut self,
+        text: &str,
+        newline: bool,
+        to_error: bool,
+    ) -> Result<(), RuntimeError> {
+        if self.live_stdout || to_error {
+            candle_stdlib::console::write(text.as_bytes(), newline, to_error)
+                .map_err(|error| RuntimeError::typed("IOException", error.to_string()))
+        } else {
+            self.world.output.push_str(text);
+            if newline {
+                self.world.output.push('\n');
+            }
+            Ok(())
+        }
+    }
+
     fn run(mut self) -> Result<ExecutionResult, RuntimeError> {
-        for class in self.classes.values().copied().collect::<Vec<_>>() {
+        for class in self.decls.classes.values().copied().collect::<Vec<_>>() {
             for field in class
                 .fields
                 .iter()
@@ -53,18 +122,19 @@ impl<'a> Interpreter<'a> {
                     Some(expression) => self.evaluate_in_class(&class.name.text, expression)?,
                     None => Value::Null,
                 };
-                self.static_fields.insert(
+                self.world.static_fields.insert(
                     format!("{}::{}", class.name.text, field.name.text),
                     Slot {
                         value,
                         mutable: field.binding == BindingKind::Mutable,
+                        operand_type: self.operand_type(&field.ty),
                     },
                 );
             }
         }
         let result = self.call_function("main", Vec::new())?;
         let result = match result {
-            Value::Future(result) => result.as_ref().clone()?,
+            Value::Future(future) => self.run_scheduler(future)?,
             value => value,
         };
         let Value::Int(exit_code) = result else {
@@ -72,7 +142,7 @@ impl<'a> Interpreter<'a> {
         };
         Ok(ExecutionResult {
             exit_code,
-            output: self.output,
+            output: self.world.output,
         })
     }
 
@@ -85,6 +155,26 @@ impl<'a> Interpreter<'a> {
         let result = self.evaluate(expression);
         self.current_class.pop();
         result
+    }
+
+
+    /// 外部函数在解释器里的「零值」返回值（见调用处的注释）。
+    fn external_stub_result(&self, name: &str) -> Value {
+        match self.decls.external_signatures.get(name) {
+            Some(return_type) => match *return_type {
+                "int" => Value::Int(0),
+                "double" => Value::Double(0.0),
+                "bool" => Value::Bool(false),
+                "char" => Value::Char('\0'),
+                "void" => Value::Void,
+                // String 返回空串而不是 null：解释器里的 String 操作（`.length`、
+                // `.substring` …）都假定右值是 String，返回 null 会在 `typed.length`
+                // 这种地方报 "member access requires an object"。
+                "String" => Value::String(String::new()),
+                _ => Value::Null,
+            },
+            None => Value::Null,
+        }
     }
 
     fn call_function(&mut self, name: &str, arguments: Vec<Value>) -> Result<Value, RuntimeError> {
@@ -102,7 +192,7 @@ impl<'a> Interpreter<'a> {
                 return Err(RuntimeError::new("httpGet requires a String URL"));
             };
             let result = interpreter_http_get(url).map(Value::String);
-            return Ok(Value::Future(Rc::new(result)));
+            return Ok(Value::Future(FutureHandle::ready(result)));
         }
         if name == "httpGetResponse" {
             let Some(Value::String(url)) = arguments.first() else {
@@ -113,7 +203,7 @@ impl<'a> Interpreter<'a> {
                 headers: response.1,
                 body: response.2,
             });
-            return Ok(Value::Future(Rc::new(result)));
+            return Ok(Value::Future(FutureHandle::ready(result)));
         }
         if name == "httpPost" {
             let [
@@ -133,7 +223,7 @@ impl<'a> Interpreter<'a> {
                     body: response.2,
                 },
             );
-            return Ok(Value::Future(Rc::new(result)));
+            return Ok(Value::Future(FutureHandle::ready(result)));
         }
         if name == "unimplemented" {
             return Err(RuntimeError::typed("UnimplementedError", "unimplemented"));
@@ -213,27 +303,41 @@ impl<'a> Interpreter<'a> {
                 }
             }
             names.sort();
-            return Ok(Value::List(
+            return Ok(Value::list(
                 names.into_iter().map(Value::String).collect(),
             ));
         }
         if name == "argv" {
-            return Ok(Value::List(
-                std::env::args().map(Value::String).collect(),
-            ));
+            let args = match self.argv {
+                Some(args) => args.iter().cloned().map(Value::String).collect(),
+                None => std::env::args_os()
+                    .map(|v| Value::String(v.to_string_lossy().into_owned()))
+                    .collect(),
+            };
+            return Ok(Value::list(args));
         }
         if name == "exit" {
             let Some(Value::Int(code)) = arguments.first() else {
                 return Err(RuntimeError::new("`exit` requires one int"));
             };
-            // The interpreter buffers `print` output and the CLI writes it after
-            // the run finishes, so anything already printed must be flushed here
-            // or `exit(7)` would silently drop it (the native backend streams it).
+            // Only the embedding entry points buffer output.
             use std::io::Write;
             let mut stdout = std::io::stdout();
-            let _ = stdout.write_all(self.output.as_bytes());
+            let _ = stdout.write_all(self.world.output.as_bytes());
             let _ = stdout.flush();
             std::process::exit(*code as i32);
+        }
+        // Callback-based primitives need the active interpreter and its scopes.
+        if matches!(
+            name,
+            "stdParallelForRange" | "stdParallelForChunks"
+                | "stdParallelReduceInt" | "stdParallelReduceDouble"
+        ) {
+            return self.call_parallel_primitive(name, &arguments);
+        }
+        // Standard library primitives (candle-stdlib): one shared dispatch.
+        if let Some(result) = call_stdlib(name, &arguments) {
+            return result;
         }
         if name == "chr" {
             let Value::Int(code) = arguments
@@ -264,7 +368,7 @@ impl<'a> Interpreter<'a> {
                 .first()
                 .ok_or_else(|| RuntimeError::new("`typeOf` requires one argument"))?;
             let name = match value {
-                Value::Object(id) => self
+                Value::Object(id) => self.world
                     .objects
                     .get(*id)
                     .map(|value| value.class.clone())
@@ -273,7 +377,7 @@ impl<'a> Interpreter<'a> {
                 Value::Type(_) => "Type".into(),
                 Value::List(_) => "List".into(),
                 Value::Array { .. } => "Array".into(),
-                Value::Iterator { .. } => "Iterator".into(),
+                Value::Iterator(_) => "Iterator".into(),
                 Value::Generator(state) => {
                     if state.borrow().function.mode == FunctionMode::AsyncGenerator {
                         "Stream".into()
@@ -319,7 +423,7 @@ impl<'a> Interpreter<'a> {
                 if child == parent {
                     return Ok(Value::Bool(true));
                 }
-                let Some(class) = self.classes.get(child.as_str()) else {
+                let Some(class) = self.decls.classes.get(child.as_str()) else {
                     return Ok(Value::Bool(parent == "Object" && child == "String"));
                 };
                 let Some(superclass) = &class.superclass else {
@@ -334,6 +438,19 @@ impl<'a> Interpreter<'a> {
             }
             return Ok(Value::Bool(arguments[0] == arguments[1]));
         }
+        // ---- Grandeur（以及其它原生库）的 ellipsis 外部函数在解释器里没有实现体。 ----
+        //
+        // 解释器以前会去查 `self.decls.functions`，找不到就报“undefined function”，
+        // 于是任何 import 了 grandeur 的程序在 `--backend interpreter` 下都跑不了
+        // （连 `grandeur_width()` 都拿不到）。这里给它们一个「零值」语义：
+        // 整型/浮点/布尔返回 0，引用/字符串/对象返回 null。这样 gui 示例在解释器里
+        // 至少能跑到「画不出但实际上不崩」，差分测试也能拿来做逻辑比对。
+        //
+        // 注意：真正的窗口、输入、绘制只有原生后端才有 —— 解释器里 `grandeur_run`
+        // 会被当成「没有事件循环」直接返回，示例会立刻退出，这是有意的。
+        if !self.decls.functions.contains_key(name) && self.decls.external_functions.contains_key(name) {
+            return Ok(self.external_stub_result(name));
+        }
         if name == "print" {
             let value = arguments
                 .into_iter()
@@ -343,18 +460,17 @@ impl<'a> Interpreter<'a> {
                 Value::Object(id) if self.has_instance_method(id, "toString") => {
                     self.call_method(id, "toString", vec![])?.to_string()
                 }
-                Value::Object(id) => self
+                Value::Object(id) => self.world
                     .objects
                     .get(id)
                     .map(|object| format!("{}#{}", object.class, id))
                     .unwrap_or_else(|| "Object".into()),
                 other => other.to_string(),
             };
-            self.output.push_str(&text);
-            self.output.push('\n');
+            self.console_write(&text, true, false)?;
             return Ok(Value::Void);
         }
-        let function = *self
+        let function = *self.decls
             .functions
             .get(name)
             .ok_or_else(|| RuntimeError::new(format!("undefined function `{name}`")))?;
@@ -371,50 +487,28 @@ impl<'a> Interpreter<'a> {
         } else {
             None
         };
-        if matches!(
-            function.mode,
-            FunctionMode::SyncGenerator | FunctionMode::AsyncGenerator
-        ) {
-            let mut scope = HashMap::new();
-            for (parameter, value) in function.parameters.iter().zip(arguments) {
-                scope.insert(
-                    parameter.name.text.clone(),
-                    Slot {
-                        value,
-                        mutable: true,
-                    },
-                );
-            }
-            return Ok(self.create_generator_value(function, scope, captures, closure_self));
+        if function.mode != FunctionMode::Sync {
+            return Ok(self.defer_call(function, arguments, None, None, captures, closure_self));
         }
-        let closure_self = if function.is_closure {
-            Some(Value::Closure {
-                function: name.to_owned(),
-                captures: captures.clone(),
-            })
-        } else {
-            None
-        };
         self.closure_captures.push(captures);
         self.closure_self.push(closure_self);
         self.push_scope();
         for (parameter, value) in function.parameters.iter().zip(arguments) {
-            self.define(&parameter.name.text, value, true)?;
+            self.define_typed(&parameter.name.text, value, true, &parameter.ty)?;
         }
         let flow = self.execute_block_contents(&function.body);
         self.pop_scope();
         self.closure_captures.pop();
         self.closure_self.pop();
-        let result = flow.and_then(|flow| match flow {
+        Self::function_result(flow?)
+    }
+
+    fn function_result(flow: Flow) -> Result<Value, RuntimeError> {
+        match flow {
             Flow::Return(value) => Ok(value),
             Flow::Continue => Ok(Value::Void),
             Flow::LoopContinue => Err(RuntimeError::new("`continue` escaped a function")),
             Flow::Break => Err(RuntimeError::new("`break` escaped a function")),
-        });
-        if function.mode == FunctionMode::Async {
-            Ok(Value::Future(Rc::new(result)))
-        } else {
-            result
         }
     }
 
@@ -422,6 +516,7 @@ impl<'a> Interpreter<'a> {
         &self,
         function: &FunctionDeclaration,
         scope: HashMap<String, Slot>,
+        class: Option<String>,
         captures: Vec<Value>,
         closure_self: Option<Value>,
     ) -> Value {
@@ -435,6 +530,9 @@ impl<'a> Interpreter<'a> {
             }],
             current: None,
             completed: false,
+            pending_next: false,
+            failure: None,
+            class,
             captures,
             closure_self,
         })))
@@ -475,7 +573,9 @@ impl<'a> Interpreter<'a> {
                 }
             },
             Value::List(values) | Value::Set(values) => {
-                for current in values {
+                // No RefCell borrow may span an await in the loop body.
+                let snapshot = values.borrow().clone();
+                for current in snapshot {
                     self.push_scope();
                     self.define(&statement.variable.text, current, false)?;
                     let flow = self.execute_block_contents(&statement.body);
@@ -506,7 +606,7 @@ impl<'a> Interpreter<'a> {
         }
     }
 
-    fn generator_move_next(
+    fn advance_generator(
         &mut self,
         generator: &Rc<RefCell<GeneratorState>>,
     ) -> Result<bool, RuntimeError> {
@@ -529,6 +629,7 @@ impl<'a> Interpreter<'a> {
         }
 
         std::mem::swap(&mut self.scopes, &mut generator_scopes);
+        self.current_class.push(generator.borrow().class.clone());
         self.closure_captures.push(captures);
         self.closure_self.push(closure_self);
         let result = loop {
@@ -543,6 +644,7 @@ impl<'a> Interpreter<'a> {
         };
         self.closure_self.pop();
         self.closure_captures.pop();
+        self.current_class.pop();
         std::mem::swap(&mut self.scopes, &mut generator_scopes);
 
         let mut state = generator.borrow_mut();
@@ -561,6 +663,9 @@ impl<'a> Interpreter<'a> {
             Err(error) => {
                 state.current = None;
                 state.completed = true;
+                if state.function.mode == FunctionMode::AsyncGenerator {
+                    state.failure = Some(error.clone());
+                }
                 Err(error)
             }
         }
@@ -752,7 +857,7 @@ impl<'a> Interpreter<'a> {
                                 None
                             }
                         }
-                        Value::List(values) | Value::Set(values) => values.get(index).cloned(),
+                        Value::List(values) | Value::Set(values) => values.borrow().get(index).cloned(),
                         Value::String(value) => value.chars().nth(index).map(Value::Char),
                         _ => {
                             return Err(RuntimeError::new("for-in source is not iterable"));
@@ -803,7 +908,7 @@ impl<'a> Interpreter<'a> {
             Some(Value::TypedException { class, .. }) => {
                 self.is_runtime_subclass(class, &expected.name.text)
             }
-            Some(Value::Object(id)) => self
+            Some(Value::Object(id)) => self.world
                 .objects
                 .get(*id)
                 .is_some_and(|object| self.is_runtime_subclass(&object.class, &expected.name.text)),
@@ -1020,11 +1125,13 @@ impl<'a> Interpreter<'a> {
             return Ok(());
         }
         std::mem::swap(&mut self.scopes, &mut generator_scopes);
+        self.current_class.push(generator.borrow().class.clone());
         self.closure_captures.push(captures);
         self.closure_self.push(closure_self);
         let result = self.close_generator_frames(&mut frames);
         self.closure_self.pop();
         self.closure_captures.pop();
+        self.current_class.pop();
         std::mem::swap(&mut self.scopes, &mut generator_scopes);
 
         let mut state = generator.borrow_mut();
@@ -1036,29 +1143,51 @@ impl<'a> Interpreter<'a> {
     }
 
     fn execute_parallel(&mut self, statement: &ParallelStatement) -> Result<Flow, RuntimeError> {
-        let mut completed = std::collections::HashSet::new();
-        let mut remaining: Vec<usize> = (0..statement.sections.len()).collect();
-        while !remaining.is_empty() {
-            let position = remaining
-                .iter()
-                .position(|index| {
-                    statement.sections[*index]
-                        .delays
-                        .iter()
-                        .all(|delay| completed.contains(&delay.text))
-                })
-                .ok_or_else(|| {
-                    RuntimeError::new("parallel deadlock: no section has satisfied delays")
-                })?;
-            let index = remaining.remove(position);
-            let section = &statement.sections[index];
-            let flow = self.execute_block(&section.body)?;
-            if !matches!(flow, Flow::Continue) {
-                return Err(RuntimeError::new(
-                    "control flow cannot escape a parallel section",
-                ));
+        // Deterministic single-thread schedule. At publication, give newly
+        // runnable sections a turn before resuming the producer's local scope.
+        let mut ready = std::collections::VecDeque::new();
+        let mut waiting = Vec::new();
+        let mut published = std::collections::HashSet::new();
+        for section in &statement.sections {
+            if section.delays.is_empty() {
+                ready.push_back((section.body.statements.as_slice(), HashMap::new()));
+            } else {
+                waiting.push(section);
             }
-            collect_completed_signals(&section.body, &mut completed);
+        }
+        while let Some((statements, scope)) = ready.pop_front() {
+            self.scopes.push(scope);
+            let mut resume = None;
+            for (index, stmt) in statements.iter().enumerate() {
+                match self.execute_statement(stmt) {
+                    Ok(Flow::Continue) => {}
+                    result => {
+                        self.pop_scope();
+                        result?;
+                        return Err(RuntimeError::new("control flow cannot escape a parallel section"));
+                    }
+                }
+                if let Statement::Signal(signal) = stmt {
+                    published.insert(signal.name.text.as_str());
+                    resume = Some(&statements[index + 1..]);
+                    break;
+                }
+            }
+            let scope = self.scopes.pop().unwrap();
+            if let Some(tail) = resume {
+                if !tail.is_empty() {
+                    ready.push_front((tail, scope));
+                }
+                for i in (0..waiting.len()).rev() {
+                    if waiting[i].delays.iter().all(|d| published.contains(d.text.as_str())) {
+                        let section = waiting.remove(i);
+                        ready.push_front((section.body.statements.as_slice(), HashMap::new()));
+                    }
+                }
+            }
+        }
+        if !waiting.is_empty() {
+            return Err(RuntimeError::new("parallel deadlock: unsatisfied signal dependencies"));
         }
         Ok(Flow::Continue)
     }

@@ -15,13 +15,14 @@ members = [
     "crates/candle-cir",
     "crates/candle-codegen-llvm",
     "crates/candle-runtime",
+    "crates/candle-stdlib",
     "crates/candle-toolchain",
     "crates/candle-cli",
 ]
 resolver = "2"
 
 [workspace.package]
-version = "0.0.1"
+version = "0.1.0"
 edition = "2024"
 license = "MIT"
 rust-version = "1.85"
@@ -41,4 +42,5 @@ candle-lambda = { path = "crates/candle-lambda" }
 candle-interpreter = { path = "crates/candle-interpreter" }
 candle-cir = { path = "crates/candle-cir" }
 candle-codegen-llvm = { path = "crates/candle-codegen-llvm" }
+candle-stdlib = { path = "crates/candle-stdlib" }
 candle-toolchain = { path = "crates/candle-toolchain" }

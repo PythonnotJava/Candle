@@ -1,0 +1,86 @@
+/// 容器是**引用语义**（`List` / `Map` / `Set` 都是共享句柄）—— 取出来再改，
+/// 原处也要变。native 后端一直如此；解释器此前把容器当成**值**（`Vec` 拷贝），
+/// 于是 `Map b = slots[i]; b[k] = v;` 只改了副本，两边行为不一致。
+///
+/// 这个示例把那条边界钉住（双后端逐字节一致）。
+
+class Box {
+    int value = 0;
+    Box(int value) { this.value = value; }
+}
+
+final class Reg {
+    static Map<int, Map<int, Object>> slots = Map<int, Map<int, Object>>();
+}
+
+void addOne(List<int> values) {
+    values.add(99);
+}
+
+int main() {
+    // 1) 嵌套 Map：取出来再改
+    Reg.slots[7] = Map<int, Object>();
+    Map<int, Object> bucket = Reg.slots[7];
+    bucket[1] = Box(11);
+    print(Reg.slots[7].containsKey(1));
+    print(Reg.slots[7].length);
+
+    // 2) 局部 List：别名看到追加
+    List<int> a = [1, 2, 3];
+    List<int> b = a;
+    b.add(4);
+    print(a.length);
+
+    // 3) 局部 Map：别名看到写入
+    Map<String, int> m = Map<String, int>();
+    m["x"] = 1;
+    Map<String, int> n = m;
+    n["y"] = 2;
+    print(m.length);
+    print(m.containsKey("y"));
+
+    // 4) 索引赋值通过别名可见
+    List<int> c = [7, 8, 9];
+    List<int> d = c;
+    d[0] = 70;
+    print(c[0]);
+
+    // 5) 传参：函数里改，调用方看得见
+    addOne(a);
+    print(a.length);
+
+    // 6) 嵌套 List<List<int>>
+    List<List<int>> grid = [];
+    List<int> line = [1, 2];
+    grid.add(line);
+    line.add(3);
+    print(grid[0].length);
+
+    // 7) List<Map>
+    List<Map<int, int>> rows = [];
+    Map<int, int> row = Map<int, int>();
+    rows.add(row);
+    row[5] = 50;
+    print(rows[0][5]);
+
+    // 8) `==` 比较的是同一个容器（指针），不是内容 —— 和 native 一致
+    List<int> p = [1, 2];
+    List<int> q = [1, 2];
+    print(p == q);
+    print(p == p);
+
+    // 9) `contains` 同样按身份：里面放的是"那个具体实例"才命中
+    List<List<int>> nested = [];
+    nested.add(p);
+    print(nested.contains(p));
+    print(nested.contains([1, 2]));
+
+    // 10) Map 的 key 比较也是内容比较（int / String 是值类型）
+    Map<String, int> counts = Map<String, int>();
+    counts["alpha"] = 1;
+    print(counts.containsKey("alpha"));
+    print(counts.containsKey("be" + "ta"));
+    print(counts["alpha"]);
+
+    return 0;
+}

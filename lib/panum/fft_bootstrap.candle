@@ -1,513 +1,262 @@
-/// Panum FFT 和信号处理模块（自举实现）
-///
-/// # 设计原则
-/// - **4 个底层原语**：FFT/IFFT 调用 FFTW 库
-/// - **其余 100% Candle 实现**：滤波器设计、窗函数、频谱分析
-/// - **展示 Candle 的 DSP 算法能力**
-
-/// FFT 工具类
+/// 一维实信号变换。频谱形状为 [n, 2]，每行依次存实部和虚部。
 final class FFT inherit Object {
-    // ==================== 底层原语（4 个 @builtin）====================
-
-    /// [原语 1] 一维 FFT（调用 FFTW）
-    @builtin
-    static Array<double> _fftw_fft(Array<double> x) {
-        unimplemented();
+    static Array<double> fft(Array<double> x) {
+        if (x.ndim != 1 || x.size == 0) { throw MathRangeError("fft expects a nonempty vector"); }
+        return FFT._transform(x, x.size, false);
     }
 
-    /// [原语 2] 一维逆 FFT
-    @builtin
-    static Array<double> _fftw_ifft(Array<double> X) {
-        unimplemented();
+    /// 逆变换返回实信号。拒绝有明显虚部残差的非共轭对称频谱。
+    static Array<double> ifft(Array<double> X) {
+        List<int> shape = X.shape;
+        if (X.ndim != 2 || shape[1] != 2 || shape[0] == 0) {
+            throw MathRangeError("ifft expects a nonempty [n, 2] spectrum");
+        }
+        int n = shape[0];
+        Array<double> pairs = FFT._transform(X, n, true);
+        Array<double> samples = Array<double>.zeros([n]);
+        double peak = 0.0;
+        double residual = 0.0;
+        for (int i = 0; i < n; i++) {
+            double re = pairs._get_flat(i * 2);
+            double im = pairs._get_flat(i * 2 + 1).abs();
+            if (re.abs() > peak) { peak = re.abs(); }
+            if (im > residual) { residual = im; }
+            samples._set_flat(i, re / n);
+        }
+        if (residual > 0.0000000001 * peak) {
+            throw MathRangeError("ifft requires a conjugate-symmetric spectrum");
+        }
+        return samples;
     }
 
-    /// [原语 3] 二维 FFT
-    @builtin
-    static Array<double> _fftw_fft2(Array<double> x) {
-        unimplemented();
+    static Array<double> _transform(Array<double> x, int n, bool inverse) {
+        Array<double> out = Array<double>.zeros([n, 2]);
+        double angle = (inverse ? 6.283185307179586 : -6.283185307179586) / n;
+        if ((n & (n - 1)) != 0) {
+            // 非二次幂长度使用直接 DFT。各块只计算自己的频点。
+            Parallel.forChunks(0, n, 16, lambda (int lo, int hi) {
+                FFT._dft(x, out, n, inverse, angle, lo, hi);
+            });
+            return out;
+        }
+
+        // 位反转排列后，逐级执行原地 radix-2 蝶形。每个旋转因子跨块复用。
+        int j = 0;
+        for (int i = 0; i < n; i++) {
+            out._set_flat(j * 2, x._get_flat(inverse ? i * 2 : i));
+            if (inverse) { out._set_flat(j * 2 + 1, x._get_flat(i * 2 + 1)); }
+            int bit = n >> 1;
+            when ((j & bit) != 0) { j = j ^ bit; bit = bit >> 1; }
+            j = j ^ bit;
+        }
+        for (int width = 2; width <= n; width = width * 2) {
+            int half = width >> 1;
+            double step = angle * (n / width);
+            for (int k = 0; k < half; k++) {
+                double c = (k * step).cos();
+                double s = (k * step).sin();
+                for (int i = k; i < n; i = i + width) {
+                    int left = i * 2;
+                    int right = left + width;
+                    double a = out._get_flat(left);
+                    double b = out._get_flat(left + 1);
+                    double u = out._get_flat(right);
+                    double v = out._get_flat(right + 1);
+                    double re = c * u - s * v;
+                    double im = s * u + c * v;
+                    out._set_flat(left, a + re);
+                    out._set_flat(left + 1, b + im);
+                    out._set_flat(right, a - re);
+                    out._set_flat(right + 1, b - im);
+                }
+            }
+        }
+        return out;
     }
 
-    /// [原语 4] 二维逆 FFT
-    @builtin
-    static Array<double> _fftw_ifft2(Array<double> X) {
-        unimplemented();
+    static void _dft(Array<double> x, Array<double> out, int n, bool inverse, double angle, int lo, int hi) {
+        for (int k = lo; k < hi; k++) {
+            double re = 0.0;
+            double im = 0.0;
+            for (int i = 0; i < n; i++) {
+                double theta = angle * ((i * k) % n);
+                double c = theta.cos();
+                double s = theta.sin();
+                double a = x._get_flat(inverse ? i * 2 : i);
+                double b = inverse ? x._get_flat(i * 2 + 1) : 0.0;
+                re = re + a * c - b * s;
+                im = im + a * s + b * c;
+            }
+            out._set_flat(k * 2, re);
+            out._set_flat(k * 2 + 1, im);
+        }
     }
 
-    // ==================== FFT 接口（包装原语）====================
-
-    /// 一维 FFT
-        static Array<double> fft(Array<double> x) {
-        return FFT._fftw_fft(x);
-    }
-
-    /// 一维逆 FFT
-        static Array<double> ifft(Array<double> X) {
-        return FFT._fftw_ifft(X);
-    }
-
-    /// 二维 FFT
-        static Array<double> fft2(Array<double> x) {
-        return FFT._fftw_fft2(x);
-    }
-
-    /// 二维逆 FFT
-        static Array<double> ifft2(Array<double> X) {
-        return FFT._fftw_ifft2(X);
-    }
-
-    // ==================== 频率轴（纯 Candle 实现）====================
-
-    /// FFT 频率（纯 Candle！）
     static Array<double> fftfreq(int n, double d) {
-        List<int> shape = List<int>();
-        shape.add(n);
-
-        Array<double> freqs = Array<double>._allocate(shape, DType.Float);
-
-        int half = n / 2;
-
-        // 正频率
-        for (int i = 0; i <= half; i = i + 1) {
-            freqs._set_flat(i, i / (n * d));
+        if (n <= 0 || !(d > 0.0) || !d.isFinite) { throw MathRangeError("invalid sample spacing"); }
+        Array<double> freqs = Array<double>.zeros([n]);
+        for (int k = 0; k < n; k++) {
+            int bin = k < ((n + 1) >> 1) ? k : k - n;
+            freqs._set_flat(k, bin / (n * d));
         }
-
-        // 负频率
-        for (int i = half + 1; i < n; i = i + 1) {
-            freqs._set_flat(i, (i - n) / (n * d));
-        }
-
         return freqs;
     }
 
-    /// FFT 移位（纯 Candle！）
     static Array<double> fftshift(Array<double> x) {
-        int n = x.size;
-        int half = n / 2;
-
-        Array<double> shifted = Array<double>._allocate(x.shape, DType.Complex);
-
-        for (int i = 0; i < n; i = i + 1) {
-            int new_idx = (i + half) % n;
-            shifted._set_flat(new_idx, x._get_flat(i));
+        List<int> shape = x.shape;
+        if (x.ndim != 1 && !(x.ndim == 2 && shape[1] == 2)) {
+            throw MathRangeError("fftshift expects a vector or [n, 2] spectrum");
         }
-
+        Array<double> shifted = Array<double>.zeros(shape);
+        int offset = (shape[0] >> 1) * x.ndim;
+        for (int i = 0; i < x.size; i++) { shifted._set_flat((i + offset) % x.size, x._get_flat(i)); }
         return shifted;
     }
+
+    static Array<double> fft2(Array<double> x) { throw MathRangeError("fft2 unavailable"); }
+    static Array<double> ifft2(Array<double> X) { throw MathRangeError("ifft2 unavailable"); }
 }
 
-/// 卷积和相关
 final class Convolve inherit Object {
-    /// 一维卷积（纯 Candle！）
-        static Array<double> convolve(
-        Array<double> a,
-        Array<double> v,
-        String mode = "full"
-    ) {
-        int na = a.size;
-        int nv = v.size;
-
-        int out_len;
-        int offset;
-
-        if (mode == "full") {
-            out_len = na + nv - 1;
-            offset = 0;
-        } else if (mode == "same") {
-            out_len = na;
-            offset = nv / 2;
-        } else {
-            // "valid"
-            out_len = na - nv + 1;
-            offset = nv - 1;
+    /// 零填充线性卷积。same 与首个输入等长，valid 仅保留完全重叠的区间。
+    static Array<double> convolve(Array<double> a, Array<double> v, String mode = "full") {
+        int n = a.size;
+        int m = v.size;
+        if (a.ndim != 1 || v.ndim != 1 || n == 0 || m == 0) {
+            throw MathRangeError("convolve requires nonempty vectors");
         }
-
-        List<int> shape = List<int>();
-        shape.add(out_len);
-
-        Array<double> result = Array<double>._allocate(shape, DType.Float);
-
-        for (int i = 0; i < out_len; i = i + 1) {
-            double sum = 0.0;
-
-            for (int j = 0; j < nv; j = j + 1) {
-                int idx = i + j - offset;
-                if (idx >= 0 && idx < na) {
-                    sum = sum + a._get_flat(idx) * v._get_flat(nv - 1 - j);
-                }
-            }
-
-            result._set_flat(i, sum);
-        }
-
-        return result;
+        if (mode == "full") { return a._raw_convolve(v, 0); }
+        if (mode == "same") { return a._raw_convolve(v, 1); }
+        if (mode == "valid") { return a._raw_convolve(v, 2); }
+        throw MathRangeError("invalid convolution mode");
     }
 
-    /// 二维卷积（纯 Candle！）
-        static Array<double> convolve2d(
-        Array<double> a,
-        Array<double> kernel,
-        {String mode = "same"}
-    ) {
-        int rows = a.shape.get(0);
-        int cols = a.shape.get(1);
-        int kr = kernel.shape.get(0);
-        int kc = kernel.shape.get(1);
-
-        int out_rows = rows;
-        int out_cols = cols;
-
-        List<int> shape = List<int>();
-        shape.add(out_rows);
-        shape.add(out_cols);
-
-        Array<double> result = Array<double>._allocate(shape, DType.Float);
-
-        int kr_half = kr / 2;
-        int kc_half = kc / 2;
-
-        for (int i = 0; i < out_rows; i = i + 1) {
-            for (int j = 0; j < out_cols; j = j + 1) {
-                double sum = 0.0;
-
-                for (int ki = 0; ki < kr; ki = ki + 1) {
-                    for (int kj = 0; kj < kc; kj = kj + 1) {
-                        int ai = i + ki - kr_half;
-                        int aj = j + kj - kc_half;
-
-                        if (ai >= 0 && ai < rows && aj >= 0 && aj < cols) {
-                            double a_val = a._get_flat(ai * cols + aj);
-                            double k_val = kernel._get_flat((kr - 1 - ki) * kc + (kc - 1 - kj));
-                            sum = sum + a_val * k_val;
-                        }
-                    }
-                }
-
-                result._set_flat(i * out_cols + j, sum);
-            }
+    static Array<double> convolve2d(Array<double> a, Array<double> kernel, {String mode = "same"}) {
+        if (mode != "same" || a.ndim != 2 || kernel.ndim != 2 || kernel.size == 0) {
+            throw MathRangeError("convolve2d requires matrices, nonempty kernel and same mode");
         }
-
-        return result;
+        return a._raw_convolve(kernel, 1);
     }
 }
 
-/// 滤波器设计
 final class Filter inherit Object {
-    // ==================== 窗函数（纯 Candle 实现）====================
-
-    /// Hamming 窗（纯 Candle！）
-    static Array<double> hamming(int M) {
-        List<int> shape = List<int>();
-        shape.add(M);
-
-        Array<double> window = Array<double>._allocate(shape, DType.Float);
-
-        for (int n = 0; n < M; n = n + 1) {
-            double val = 0.54 - 0.46 * mathCos(2.0 * 3.141592653589793 * n / (M - 1));
-            window._set_flat(n, val);
+    static Array<double> _window(int n, double a, double b, double c) {
+        if (n == 1) { return Array<double>.ones([1]); }
+        Array<double> out = Array<double>.zeros([n]);
+        for (int k = 0; k < n; k++) {
+            double angle = 6.283185307179586 * k / (n - 1);
+            out._set_flat(k, a - b * angle.cos() + c * (2.0 * angle).cos());
         }
-
-        return window;
+        return out;
     }
 
-    /// Hanning 窗（纯 Candle！）
-    static Array<double> hanning(int M) {
-        List<int> shape = List<int>();
-        shape.add(M);
+    static Array<double> hamming(int M) { return Filter._window(M, 0.54, 0.46, 0.0); }
+    static Array<double> hanning(int M) { return Filter._window(M, 0.5, 0.5, 0.0); }
+    static Array<double> blackman(int M) { return Filter._window(M, 0.42, 0.5, 0.08); }
 
-        Array<double> window = Array<double>._allocate(shape, DType.Float);
-
-        for (int n = 0; n < M; n = n + 1) {
-            double val = 0.5 - 0.5 * mathCos(2.0 * 3.141592653589793 * n / (M - 1));
-            window._set_flat(n, val);
-        }
-
-        return window;
-    }
-
-    /// Blackman 窗（纯 Candle！）
-    static Array<double> blackman(int M) {
-        List<int> shape = List<int>();
-        shape.add(M);
-
-        Array<double> window = Array<double>._allocate(shape, DType.Float);
-
-        for (int n = 0; n < M; n = n + 1) {
-            double a0 = 0.42;
-            double a1 = 0.5;
-            double a2 = 0.08;
-
-            double val = a0
-                - a1 * mathCos(2.0 * 3.141592653589793 * n / (M - 1))
-                + a2 * mathCos(4.0 * 3.141592653589793 * n / (M - 1));
-
-            window._set_flat(n, val);
-        }
-
-        return window;
-    }
-
-    // ==================== FIR 滤波器设计（纯 Candle！）====================
-
-    /// FIR 低通滤波器（纯 Candle！）
     static Array<double> firwin_lowpass(int numtaps, double cutoff, double fs) {
-        // 使用窗函数法设计
-        Array<double> window = Filter.hamming(numtaps);
-
-        List<int> shape = List<int>();
-        shape.add(numtaps);
-
-        Array<double> h = Array<double>._allocate(shape, DType.Float);
-
-        double fc = cutoff / fs;  // 归一化截止频率
-        int M = (numtaps - 1) / 2;
-
-        for (int n = 0; n < numtaps; n = n + 1) {
-            int n_shift = n - M;
-
-            double h_ideal;
-            if (n_shift == 0) {
-                h_ideal = 2.0 * fc;
-            } else {
-                h_ideal = mathSin(2.0 * 3.141592653589793 * fc * n_shift) / (3.141592653589793 * n_shift);
-            }
-
-            h._set_flat(n, h_ideal * window._get_flat(n));
+        if (numtaps < 1 || !(cutoff > 0.0 && cutoff < fs * 0.5) || !fs.isFinite) {
+            throw MathRangeError("invalid tap count or cutoff frequency");
         }
-
-        return h;
+        Array<double> h = Filter.hamming(numtaps);
+        double fc = cutoff / fs;
+        for (int i = 0; i < numtaps; i++) {
+            double angle = 3.141592653589793 * (i - (numtaps - 1) * 0.5);
+            double sinc = angle == 0.0 ? 2.0 * fc : (2.0 * fc * angle).sin() / angle;
+            h._set_flat(i, sinc * h._get_flat(i));
+        }
+        double gain = h.sum();
+        return h.parallelMap(lambda (double x) => x / gain);
     }
 
-    /// FIR 高通滤波器（纯 Candle！）
     static Array<double> firwin_highpass(int numtaps, double cutoff, double fs) {
-        // 高通 = 全通 - 低通
-        Array<double> lowpass = Filter.firwin_lowpass(numtaps, cutoff, fs);
-
-        int M = (numtaps - 1) / 2;
-
-        for (int n = 0; n < numtaps; n = n + 1) {
-            double delta = 0.0;
-            if (n == M) {
-                delta = 1.0;
-            }
-
-            lowpass._set_flat(n, delta - lowpass._get_flat(n));
-        }
-
-        return lowpass;
+        if (numtaps % 2 == 0) { throw MathRangeError("highpass needs an odd number of taps"); }
+        Array<double> low = Filter.firwin_lowpass(numtaps, cutoff, fs);
+        Array<double> impulse = Array<double>.zeros([numtaps]);
+        impulse._set_flat(numtaps >> 1, 1.0);
+        return impulse.sub(low);
     }
 
-    /// FIR 带通滤波器（纯 Candle！）
     static Array<double> firwin_bandpass(int numtaps, double low, double high, double fs) {
-        // 带通 = 低通(high) - 低通(low)
-        Array<double> lp_high = Filter.firwin_lowpass(numtaps, high, fs);
-        Array<double> lp_low = Filter.firwin_lowpass(numtaps, low, fs);
-
-        return lp_high.sub(lp_low);
+        if (low >= high) { throw MathRangeError("invalid frequency band"); }
+        return Filter.firwin_lowpass(numtaps, high, fs).sub(Filter.firwin_lowpass(numtaps, low, fs));
     }
 
-    /// 应用 FIR 滤波器（纯 Candle！）
-        static Array<double> apply_fir(Array<double> samples, Array<double> coeffs) {
+    static Array<double> apply_fir(Array<double> samples, Array<double> coeffs) {
         return Convolve.convolve(samples, coeffs, "same");
     }
 
-    // ==================== 中值滤波（纯 Candle！）====================
-
-    /// 中值滤波（纯 Candle！）
-        static Array<double> median_filter(Array<double> samples, int kernel_size) {
-        int n = samples.size;
-
-        List<int> shape = List<int>();
-        shape.add(n);
-
-        Array<double> filtered = Array<double>._allocate(shape, DType.Float);
-
-        int half = kernel_size / 2;
-
-        for (int i = 0; i < n; i = i + 1) {
-            // 收集窗口内的值
-            List<double> window = List<double>();
-
-            for (int j = -half; j <= half; j = j + 1) {
-                int idx = i + j;
-                if (idx >= 0 && idx < n) {
-                    window.add(samples._get_flat(idx));
+    /// 边界只使用窗口内存在的样本。偶数个样本时取中间两项的平均。
+    static Array<double> median_filter(Array<double> samples, int kernel_size) {
+        if (samples.ndim != 1 || kernel_size < 1 || kernel_size % 2 == 0) {
+            throw MathRangeError("median_filter requires a vector and a positive odd kernel");
+        }
+        int half = kernel_size >> 1;
+        Array<double> result = Array<double>.zeros([samples.size]);
+        for (int i = 0; i < samples.size; i++) {
+            List<double> values = List<double>();
+            int start = i < half ? 0 : i - half;
+            for (int j = start; j < samples.size && j <= i + half; j++) {
+                double x = samples._get_flat(j);
+                int pos = values.length;
+                values.add(x);
+                when (pos > 0 && values[pos - 1] > x) {
+                    values[pos] = values[pos - 1];
+                    pos--;
                 }
+                values[pos] = x;
             }
-
-            // 简化版：取中间值（TODO: 实现完整排序）
-            int mid = window.length / 2;
-            filtered._set_flat(i, window.get(mid));
+            int m = values.length;
+            result._set_flat(i, values[(m - 1) >> 1] * 0.5 + values[m >> 1] * 0.5);
         }
-
-        return filtered;
+        return result;
     }
 }
 
-/// 频谱分析
 final class Spectrum inherit Object {
-    /// Welch 功率谱密度（纯 Candle！）
-        static Array<double> welch(
-        Array<double> x,
-        double fs,
-        int nperseg = 256
-    ) {
-        // 简化版：单段 Welch 方法
-        Array<double> window = Filter.hanning(nperseg);
-        Array<double> windowed = x.slice([Slice(0, nperseg, step: 1)]).mul(window);
-
-        Array<double> X = FFT.fft(windowed);
-        Array<double> psd = X.abs().mul(X.abs());
-
-        // 归一化
-        double scale = 1.0 / (fs * nperseg);
-        psd = psd._parallel_map(lambda (double p) => p * scale);
-
-        // 频率轴
-        Array<double> freqs = FFT.fftfreq(nperseg, 1.0 / fs);
-
-        return freqs;
+    static Array<double> welch(Array<double> x, double fs, int nperseg = 256) {
+        throw MathRangeError("welch unavailable");
     }
-
-    /// 短时傅里叶变换（纯 Candle！）
-        static Array<double> stft(
-        Array<double> x,
-        double fs,
-        int nperseg = 256,
-        int noverlap = -1
-    ) {
-        if (noverlap == -1) {
-            noverlap = nperseg / 2;
-        }
-
-        int hop = nperseg - noverlap;
-        int n_frames = (x.size - nperseg) / hop + 1;
-
-        // 时间轴
-        List<int> time_shape = List<int>();
-        time_shape.add(n_frames);
-        Array<double> t = Array<double>._allocate(time_shape, DType.Float);
-
-        for (int i = 0; i < n_frames; i = i + 1) {
-            t._set_flat(i, i * hop / fs);
-        }
-
-        // 频率轴
-        Array<double> f = FFT.fftfreq(nperseg, 1.0 / fs);
-
-        // STFT 矩阵（简化版：只返回占位）
-        List<int> stft_shape = List<int>();
-        stft_shape.add(nperseg);
-        stft_shape.add(n_frames);
-        Array<double> Zxx = Array<double>._allocate(stft_shape, DType.Complex);
-
-        // TODO: 实现完整的 STFT 计算
-
-        return f;
+    static Array<double> stft(Array<double> x, double fs, int nperseg = 256, int noverlap = -1) {
+        throw MathRangeError("stft unavailable");
     }
-
-    /// 频谱图（纯 Candle！）
-        static Array<double> spectrogram(
-        Array<double> x,
-        double fs,
-        {int nperseg = 256}
-    ) {
-        Array<double> f =
-            Spectrum.stft(x, fs, nperseg);
-
-        // 计算幅度
-        Array<double> Sxx = Zxx.abs();
-
-        return f;
+    static Array<double> spectrogram(Array<double> x, double fs, {int nperseg = 256}) {
+        throw MathRangeError("spectrogram unavailable");
     }
 }
 
-/// 信号生成
 final class SignalGen inherit Object {
-    /// 正弦波（纯 Candle！）
+    static Array<double> _time(int n, double fs) {
+        if (n < 0 || !(fs > 0.0) || !fs.isFinite) { throw MathRangeError("invalid sample count or rate"); }
+        return Array<double>.zeros([n])._raw_iota(0.0, 1.0 / fs);
+    }
+
     static Array<double> sine(int n, double freq, double fs, {double phase = 0.0}) {
-        List<int> shape = List<int>();
-        shape.add(n);
-
-        Array<double> samples = Array<double>._allocate(shape, DType.Float);
-
-        for (int i = 0; i < n; i = i + 1) {
-            double t = i / fs;
-            double val = mathSin(2.0 * 3.141592653589793 * freq * t + phase);
-            samples._set_flat(i, val);
-        }
-
-        return samples;
+        double omega = 6.283185307179586 * freq;
+        return SignalGen._time(n, fs).parallelMap(lambda (double t) => (omega * t + phase).sin());
     }
 
-    /// 余弦波（纯 Candle！）
     static Array<double> cosine(int n, double freq, double fs, {double phase = 0.0}) {
-        List<int> shape = List<int>();
-        shape.add(n);
-
-        Array<double> samples = Array<double>._allocate(shape, DType.Float);
-
-        for (int i = 0; i < n; i = i + 1) {
-            double t = i / fs;
-            double val = mathCos(2.0 * 3.141592653589793 * freq * t + phase);
-            samples._set_flat(i, val);
-        }
-
-        return samples;
+        double omega = 6.283185307179586 * freq;
+        return SignalGen._time(n, fs).parallelMap(lambda (double t) => (omega * t + phase).cos());
     }
 
-    /// 方波（纯 Candle！）
     static Array<double> square(int n, double freq, double fs, {double duty = 0.5}) {
-        List<int> shape = List<int>();
-        shape.add(n);
-
-        Array<double> samples = Array<double>._allocate(shape, DType.Float);
-
-        for (int i = 0; i < n; i = i + 1) {
-            double t = i / fs;
-            double phase = (freq * t) % 1.0;
-
-            double val;
-            if (phase < duty) {
-                val = 1.0;
-            } else {
-                val = -1.0;
-            }
-
-            samples._set_flat(i, val);
-        }
-
-        return samples;
+        if (!(duty >= 0.0 && duty <= 1.0)) { throw MathRangeError("invalid duty cycle"); }
+        return SignalGen._time(n, fs).parallelMap(lambda (double t) => freq * t - (freq * t).floor() < duty ? 1.0 : -1.0);
     }
 
-    /// 啁啾信号（纯 Candle！）
     static Array<double> chirp(int n, double f0, double f1, double fs) {
-        List<int> shape = List<int>();
-        shape.add(n);
-
-        Array<double> samples = Array<double>._allocate(shape, DType.Float);
-
-        double duration = n / fs;
-        double k = (f1 - f0) / duration;
-
-        for (int i = 0; i < n; i = i + 1) {
-            double t = i / fs;
-            double phase = 2.0 * 3.141592653589793 * (f0 * t + 0.5 * k * t * t);
-            samples._set_flat(i, mathSin(phase));
-        }
-
-        return samples;
+        Array<double> time = SignalGen._time(n, fs);
+        if (n == 0) { return time; }
+        double slope = (f1 - f0) * fs / n;
+        return time.parallelMap(lambda (double t) => (6.283185307179586 * (f0 + 0.5 * slope * t) * t).sin());
     }
 
-    /// 白噪声（纯 Candle！）
     static Array<double> white_noise(int n, double amplitude) {
-        Random rng = Random();
-        return rng.uniform([n], -amplitude, amplitude);
+        if (amplitude < 0.0) { throw MathRangeError("negative noise amplitude"); }
+        Array<double> noise = Array<double>.zeros([n]);
+        for (int i = 0; i < n; i++) { noise._set_flat(i, (Encode.randomUnit() * 2.0 - 1.0) * amplitude); }
+        return noise;
     }
 }
-
-// ==================== 总结 ====================
-//
-// 原语数量：4 个（FFT/IFFT 调用 FFTW）
-// Candle 实现：30+ 个信号处理算法
-//
-// 窗函数、滤波器设计、频谱分析全部用纯 Candle 实现！

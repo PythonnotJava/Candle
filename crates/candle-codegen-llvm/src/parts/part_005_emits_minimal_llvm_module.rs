@@ -3,32 +3,330 @@ mod tests {
     use super::*;
     use candle_cir::{BasicBlock, Function, Instruction, Module, Terminator};
 
+    fn int_function(name: &str, instructions: Vec<Instruction>) -> Function {
+        Function {
+            name: name.into(),
+            return_type: CirType::Int,
+            async_resume: false,
+            is_external: false,
+            generator_resume: false,
+            generator_close: false,
+            generator_dispatch: vec![],
+            generator_reference_mask: 0,
+            parameters: vec![],
+            locals: vec![],
+            value_types: vec![CirType::Int; instructions.len()],
+            blocks: vec![BasicBlock {
+                id: 0,
+                instructions,
+                terminator: Terminator::Return(Some(0)),
+            }],
+        }
+    }
+
+    #[test]
+    fn panum_reduction_passes_closure_and_initial_value() {
+        let mut f = int_function("main", vec![
+            Instruction::ConstInt { result: 0, value: 0 },
+            Instruction::ConstNull { result: 1 },
+            Instruction::ConstNull { result: 2 },
+            Instruction::ConstDouble { result: 3, value: 1.0 },
+            Instruction::ArrayParallelReduce { result: 4, array: 1, closure: 2, initial: 3 },
+        ]);
+        f.value_types = vec![
+            CirType::Int, CirType::Object(42), CirType::Function, CirType::Double, CirType::Double,
+        ];
+        let module = Module {
+            types: vec![],
+            statics: vec![],
+            static_initializers: vec![],
+            functions: vec![f],
+        };
+        let ir = emit_llvm(&module, "panum.candle").unwrap();
+        assert!(ir.contains("declare double @candle_array_parallel_reduce_closure(ptr, ptr, double)"));
+        assert!(ir.contains("call double @candle_array_parallel_reduce_closure(ptr %v1, ptr %v2, double %v3)"));
+    }
+
+    #[test]
+    fn numeric_callbacks_elide_root_locks_only_for_verified_math_wrappers() {
+        let mut callback = int_function("callback", vec![
+            Instruction::Load { local: 0, result: 0 },
+            Instruction::ClosureCaptureGet { closure: 0, index: 0, result: 1 },
+            Instruction::ConstDouble { result: 2, value: 2.0 },
+            Instruction::Binary {
+                result: 3, operator: BinaryOperator::Divide, left: 1, right: 2,
+            },
+            Instruction::Call {
+                function: "__reflect_0__sqrt".into(), result: Some(4), arguments: vec![3],
+            },
+        ]);
+        callback.value_types = vec![CirType::Double; 5];
+        callback.value_types[0] = CirType::Function;
+        callback.locals.push(Local { name: "env".into(), ty: CirType::Function, id: 0, mutable: false });
+        callback.return_type = CirType::Double;
+        callback.blocks[0].terminator = Terminator::Return(Some(4));
+        let mut wrapper = int_function("__reflect_0__sqrt", vec![
+            Instruction::ConstDouble { result: 0, value: 1.0 },
+            Instruction::Call { function: "mathSqrt".into(), result: Some(1), arguments: vec![0] },
+        ]);
+        wrapper.value_types = vec![CirType::Double; 2];
+        wrapper.return_type = CirType::Double;
+        wrapper.blocks[0].terminator = Terminator::Return(Some(1));
+        assert!(RootPlan::new(&callback, &HashSet::new()).locals);
+        let roots = |wrapper: &Function| {
+            RootPlan::new(&callback, &roots::verified_wrappers(std::slice::from_ref(wrapper)))
+        };
+        assert!(!roots(&wrapper).locals);
+        wrapper.blocks[0].instructions.push(Instruction::Call {
+            function: "native_collect".into(), result: None, arguments: vec![],
+        });
+        assert!(roots(&wrapper).locals);
+    }
+
+    #[test]
+    fn executable_hides_candle_definitions_but_keeps_entry_and_ffi_symbols() {
+        let mut external = int_function("native_answer", vec![]);
+        external.is_external = true;
+        external.blocks.clear();
+        let module = Module {
+            types: vec![],
+            statics: vec![],
+            static_initializers: vec![],
+            functions: vec![
+                int_function("main", vec![Instruction::Call {
+                    result: Some(0), function: "native_answer".into(), arguments: vec![],
+                }]),
+                int_function("unused", vec![Instruction::ConstInt { result: 0, value: 7 }]),
+                external,
+            ],
+        };
+        let ir = emit_executable_llvm(&module, "app.candle").unwrap();
+        assert!(ir.contains("define i32 @main()"));
+        assert!(ir.contains("define internal i64 @candle_main()"));
+        assert!(ir.contains("define internal i64 @unused()"));
+        assert!(ir.contains("declare i64 @native_answer()"));
+        assert!(emit_llvm(&module, "app.candle").unwrap().contains("define i64 @unused()"));
+    }
+
+    fn string_reader() -> Function {
+        let mut f = int_function("length", vec![
+            Instruction::Load { local: 0, result: 0 },
+            Instruction::StringLength { result: 1, object: 0 },
+        ]);
+        f.parameters.push(Parameter { name: "s".into(), ty: CirType::String, local: 0 });
+        f.locals.push(Local { name: "s".into(), ty: CirType::String, id: 0, mutable: true });
+        f.value_types = vec![CirType::String, CirType::Int];
+        f.blocks[0].terminator = Terminator::Return(Some(1));
+        f
+    }
+
+    #[test]
+    fn only_proven_safe_integer_divisors_elide_callback_roots() {
+        use BinaryOperator::{Divide, FloorDivide, Remainder};
+        let operations = [
+            Instruction::Binary { result: 2, operator: Divide, left: 0, right: 1 },
+            Instruction::Binary { result: 2, operator: FloorDivide, left: 0, right: 1 },
+            Instruction::Binary { result: 2, operator: Remainder, left: 0, right: 1 },
+            Instruction::CheckedIntDivide { result: 2, left: 0, right: 1 },
+            Instruction::CheckedIntRemainder { result: 2, left: 0, right: 1 },
+        ];
+        for operation in operations {
+            for (divisor, needs_roots) in [
+                (Some(8), false), (Some(1), false), (Some(-2), false),
+                (Some(0), true), (Some(-1), true), (None, true),
+            ] {
+                let rhs = match divisor {
+                    Some(value) => Instruction::ConstInt { result: 1, value },
+                    None => Instruction::Load { result: 1, local: 0 },
+                };
+                let f = int_function("mapper", vec![
+                    Instruction::ConstInt { result: 0, value: i64::MIN }, rhs, operation.clone(),
+                ]);
+                let plan = RootPlan::new(&f, &HashSet::new());
+                assert_eq!(plan.locals, needs_roots, "{operation:?}, divisor {divisor:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn non_allocating_leaf_elides_shadow_stack_but_checked_arithmetic_does_not() {
+        let mut f = string_reader();
+        let plan = RootPlan::new(&f, &HashSet::new());
+        assert!(!plan.locals && !plan.values[0]);
+        f.value_types.push(CirType::Int);
+        f.blocks[0].instructions.push(Instruction::Binary {
+            result: 2, left: 1, right: 1, operator: BinaryOperator::Divide,
+        });
+        let plan = RootPlan::new(&f, &HashSet::new());
+        assert!(plan.locals && !plan.values[0]);
+    }
+
+    #[test]
+    fn external_call_retains_parameter_and_field_value_roots() {
+        let mut reader = string_reader();
+        reader.parameters[0].ty = CirType::Object(14);
+        reader.locals[0].ty = CirType::Object(14);
+        reader.value_types = vec![CirType::Object(14), CirType::String, CirType::Int];
+        reader.blocks[0].instructions = vec![
+            Instruction::Load { local: 0, result: 0 },
+            Instruction::FieldGet { object: 0, result: 1, index: 0 },
+            Instruction::Call {
+                result: None, function: "native_collect".into(), arguments: vec![],
+            },
+            Instruction::StringLength { result: 2, object: 1 },
+        ];
+        reader.blocks[0].terminator = Terminator::Return(Some(2));
+        let mut external = int_function("native_collect", vec![]);
+        external.return_type = CirType::Void;
+        external.is_external = true;
+        external.blocks.clear();
+        let module = Module {
+            types: vec![], statics: vec![], static_initializers: vec![],
+            functions: vec![reader, external],
+        };
+        let ir = emit_executable_llvm(&module, "ffi.candle").unwrap();
+        let call = ir.find("call void @native_collect()").unwrap();
+        assert!(ir[..call].contains("call void @candle_rt_gc_add_root(ptr %local0)"));
+        assert!(ir[..call].contains("store ptr %v1, ptr %rootv1"));
+        assert!(ir[call..].contains("call void @candle_rt_gc_remove_root(ptr %rootv1)"));
+        assert!(ir[call..].contains("call void @candle_rt_gc_remove_root(ptr %local0)"));
+        assert!(!ir.contains("%rootv0"));
+    }
+
+    #[test]
+    fn reassigning_parameter_preserves_previous_value_across_allocation() {
+        let mut f = string_reader();
+        f.value_types.push(CirType::String);
+        f.blocks[0].instructions.insert(1, Instruction::ConstString {
+            result: 2, value: "new".into(),
+        });
+        let plan = RootPlan::new(&f, &HashSet::new());
+        assert!(plan.locals && !plan.values[0] && plan.values[2]);
+        f.blocks[0].instructions.insert(2, Instruction::Store { local: 0, value: 2 });
+        f.value_types.push(CirType::String);
+        f.blocks[0].instructions.insert(3, Instruction::ConstString {
+            result: 3, value: "collect".into(),
+        });
+        let module = Module {
+            types: vec![], statics: vec![], static_initializers: vec![], functions: vec![f],
+        };
+        let ir = emit_executable_llvm(&module, "store.candle").unwrap();
+        assert!(ir.contains("call void @candle_rt_gc_add_root(ptr %rootv0)"));
+        assert!(ir.contains("store ptr %v0, ptr %rootv0"));
+        let cleanup = |slot: &str| ir.find(&format!("call void @candle_rt_gc_remove_root(ptr %{slot})")).unwrap();
+        assert!(cleanup("local0") < cleanup("rootv3"));
+        assert!(cleanup("rootv3") < cleanup("rootv0"));
+    }
+
+    #[test]
+    fn guarded_division_and_masked_shifts_preserve_integer_semantics() {
+        let mut instructions = vec![
+            Instruction::ConstInt { result: 0, value: i64::MIN },
+            Instruction::ConstInt { result: 1, value: -1 },
+            Instruction::CheckedIntDivide { result: 2, left: 0, right: 1 },
+            Instruction::CheckedIntRemainder { result: 3, left: 0, right: 1 },
+        ];
+        for operator in [
+            BinaryOperator::FloorDivide,
+            BinaryOperator::ShiftLeft,
+            BinaryOperator::ShiftRight,
+            BinaryOperator::UnsignedShiftRight,
+        ] {
+            instructions.push(Instruction::Binary {
+                result: instructions.len() as ValueId,
+                operator,
+                left: 0,
+                right: 1,
+            });
+        }
+        let module = Module {
+            types: vec![],
+            statics: vec![],
+            static_initializers: vec![],
+            functions: vec![int_function("ops", instructions)],
+        };
+        let llvm = emit_llvm(&module, "ops.candle").unwrap();
+        for op in ["divide", "remainder", "floordiv"] {
+            assert!(llvm.contains(&format!("call i64 @.candle.int.{op}(")));
+            assert!(llvm.contains(&format!("call i64 @candle_rt_int_{op}(")));
+        }
+        assert_eq!(llvm.matches("%bad = or i1 %zero, %overflow").count(), 3);
+        for (result, shift) in [(5, "shl"), (6, "ashr"), (7, "lshr")] {
+            assert!(llvm.contains(&format!("%shift_{result} = and i64 %v1, 63")));
+            assert!(llvm.contains(&format!("{shift} i64 %v0, %shift_{result}")));
+        }
+    }
+
+    #[test]
+    fn forward_external_call_does_not_hide_its_declaration() {
+        let caller = int_function("caller", vec![Instruction::Call {
+            result: Some(0),
+            function: "external".into(),
+            arguments: vec![],
+        }]);
+        let mut external = int_function("external", vec![]);
+        external.is_external = true;
+        external.blocks.clear();
+        let module = Module {
+            types: vec![],
+            statics: vec![],
+            static_initializers: vec![],
+            functions: vec![caller, external],
+        };
+        let llvm = emit_llvm(&module, "extern.candle").unwrap();
+        assert_eq!(llvm.matches("declare i64 @external()").count(), 1);
+    }
+
+    #[test]
+    fn phi_after_indirect_call_uses_the_guard_continuation() {
+        let mut function = int_function("choose", vec![]);
+        function.blocks[0].instructions = vec![
+            Instruction::CallIndirect {
+                result: Some(3),
+                callee: 2,
+                return_type: CirType::Int,
+                parameter_types: vec![CirType::Ptr],
+                arguments: vec![],
+            },
+            Instruction::ConstInt { result: 4, value: 1 },
+        ];
+        assert_eq!(phi_predecessor(&function, 0).unwrap(), "closure_call_2");
+    }
+
+    #[test]
+    fn saves_each_local_once_per_suspension_point() {
+        let mut function = int_function("await_twice", vec![]);
+        function.async_resume = true;
+        function.locals.push(Local {
+            id: 0,
+            name: "x".into(),
+            ty: CirType::Double,
+            mutable: true,
+        });
+        let mut output = String::new();
+        for id in [0, 2] {
+            let block = BasicBlock {
+                id,
+                instructions: vec![],
+                terminator: Terminator::AsyncSuspend {
+                    owner: 0,
+                    awaited: 1,
+                    resume_block: id + 1,
+                },
+            };
+            emit_terminator(&mut output, &block, &function, &RootPlan::new(&function, &HashSet::new())).unwrap();
+            assert!(output.contains(&format!("%frame_local_{id}_0 = load double")));
+            assert!(output.contains(&format!("%frame_bits_{id}_0 = bitcast double")));
+        }
+    }
+
     #[test]
     fn emits_minimal_llvm_module() {
         let module = Module {
             types: vec![],
             statics: vec![],
             static_initializers: vec![],
-            functions: vec![Function {
-                name: "main".into(),
-                return_type: CirType::Int,
-                async_resume: false,
-                generator_resume: false,
-                generator_close: false,
-                generator_dispatch: vec![],
-                generator_reference_mask: 0,
-                parameters: vec![],
-                locals: vec![],
-                value_types: vec![CirType::Int],
-                blocks: vec![BasicBlock {
-                    id: 0,
-                    instructions: vec![Instruction::ConstInt {
-                        result: 0,
-                        value: 0,
-                    }],
-                    terminator: Terminator::Return(Some(0)),
-                }],
-            }],
+            functions: vec![int_function("main", vec![Instruction::ConstInt { result: 0, value: 0 }])],
         };
         let llvm = emit_llvm(&module, "test.candle").unwrap();
         assert!(llvm.contains("define i64 @candle_main()"));
@@ -45,6 +343,7 @@ mod tests {
                 name: "main".into(),
                 return_type: CirType::Int,
                 async_resume: false,
+                is_external: false,
                 generator_resume: false,
                 generator_close: false,
                 generator_dispatch: vec![],
@@ -65,7 +364,17 @@ mod tests {
                         },
                         Instruction::ParallelRun {
                             id: 0,
-                            functions: vec!["task_a".into(), "task_b".into()],
+                            dependencies: Vec::new(),
+                            tasks: vec![
+                                candle_cir::ParallelTaskCall {
+                                    function: "task_a".into(),
+                                    closure: None,
+                                },
+                                candle_cir::ParallelTaskCall {
+                                    function: "task_b".into(),
+                                    closure: None,
+                                },
+                            ],
                         },
                         Instruction::ParallelForRun {
                             id: 1,
@@ -86,6 +395,9 @@ mod tests {
         assert!(llvm.contains("parallel_failed_0:"));
         assert!(llvm.contains("br i1 %parallel_for_ok_1"));
         assert!(llvm.contains("parallel_for_failed_1:"));
+        let entry = llvm.split_once("bb0:").unwrap().0;
+        assert!(entry.contains("%parallel_tasks_0 = alloca"));
+        assert!(entry.contains("%parallel_envs_0 = alloca"));
         assert_eq!(
             llvm.matches("call void @candle_rt_parallel_abort()")
                 .count(),
@@ -103,6 +415,7 @@ mod tests {
                 name: "main".into(),
                 return_type: CirType::Int,
                 async_resume: false,
+                is_external: false,
                 generator_resume: false,
                 generator_close: false,
                 generator_dispatch: vec![],
@@ -142,7 +455,7 @@ mod tests {
         };
         let llvm = emit_llvm(&module, "reduction.candle").unwrap();
         assert!(llvm.contains("@candle_rt_parallel_for_reduce_add"));
-        assert!(llvm.contains("%parallel_reduce_slot_2"));
+        assert!(llvm.split_once("bb0:").unwrap().0.contains("%parallel_reduce_slot_2 = alloca"));
         assert!(llvm.contains("%parallel_reduce_total_2 = add i64"));
         assert!(llvm.contains("store i64 %parallel_reduce_total_2, ptr %local0"));
     }
@@ -158,6 +471,7 @@ mod tests {
                     name: "values".into(),
                     return_type: CirType::Object(40),
                     async_resume: false,
+                    is_external: false,
                     generator_resume: false,
                     generator_close: false,
                     generator_dispatch: vec![],
@@ -182,6 +496,7 @@ mod tests {
                     name: "values__move_next".into(),
                     return_type: CirType::Bool,
                     async_resume: false,
+                    is_external: false,
                     generator_resume: true,
                     generator_close: false,
                     generator_dispatch: vec![],
@@ -208,6 +523,11 @@ mod tests {
                         BasicBlock {
                             id: 1,
                             instructions: vec![],
+                            terminator: Terminator::Jump(2),
+                        },
+                        BasicBlock {
+                            id: 2,
+                            instructions: vec![],
                             terminator: Terminator::GeneratorComplete,
                         },
                     ],
@@ -219,6 +539,8 @@ mod tests {
         assert!(llvm.contains("ptr @values__close"));
         assert!(llvm.contains("define i1 @values__move_next(ptr %arg0)"));
         assert!(llvm.contains("switch i64 %generator_state"));
+        assert!(llvm.contains("i64 1, label %bb1"));
+        assert!(!llvm.contains("i64 2, label %bb2"));
         assert!(llvm.contains("@candle_rt_generator_yield"));
         assert!(llvm.contains("@candle_rt_generator_complete"));
     }
@@ -233,6 +555,7 @@ mod tests {
                     name: "main".into(),
                     return_type: CirType::Object(40),
                     async_resume: false,
+                    is_external: false,
                     generator_resume: false,
                     generator_close: false,
                     generator_dispatch: vec![],
@@ -259,6 +582,7 @@ mod tests {
                     name: "main__resume".into(),
                     return_type: CirType::Void,
                     async_resume: true,
+                    is_external: false,
                     generator_resume: false,
                     generator_close: false,
                     generator_dispatch: vec![],
@@ -341,6 +665,7 @@ mod tests {
                 name: "main".into(),
                 return_type: CirType::Int,
                 async_resume: false,
+                is_external: false,
                 generator_resume: false,
                 generator_close: false,
                 generator_dispatch: vec![],
@@ -375,6 +700,7 @@ mod tests {
                 name: name.into(),
                 return_type: CirType::Void,
                 async_resume: true,
+                is_external: false,
                 generator_resume: stream,
                 generator_close: false,
                 generator_dispatch: vec![],
@@ -487,6 +813,10 @@ mod tests {
                 )
                 .next()
                 .expect("function body");
+            let (dispatch, body) = body.split_once("bb0:").unwrap();
+            let invalid = dispatch.split_once("generator_invalid:").unwrap().1;
+            assert!(invalid.contains("@candle_rt_gc_remove_root(ptr %rootv0)"));
+            assert!(invalid.contains("@candle_rt_gc_remove_root(ptr %local0)"));
             assert!(
                 body.contains("call void @candle_rt_gc_remove_root(ptr %rootv0)"),
                 "{name} must remove SSA root"

@@ -205,7 +205,7 @@ impl Checker {
             future.methods.insert(
                 "delayed".into(),
                 FunctionInfo {
-                    return_type: Type::Class("Future".into(), vec![Type::Int]),
+                    return_type: Type::Class("Future__int".into(), vec![]),
                     parameters: vec![Type::Class("Duration".into(), vec![])],
                     span: builtin_span,
                     builtin: true,
@@ -791,6 +791,69 @@ impl Checker {
                 is_operator: false,
             },
         );
+        // ---- standard library primitives (candle-stdlib) ----
+        // Same shared table CIR and codegen read; see
+        // crates/candle-stdlib/src/primitives.rs.
+        use candle_stdlib::primitives::Param;
+        let callback = |return_type: Type, parameters: Vec<Type>| Type::Function {
+            return_type: Box::new(return_type),
+            parameters,
+        };
+        for entry in candle_stdlib::primitives::PRIMITIVES {
+            let parameters = entry
+                .params
+                .iter()
+                .map(|param| match param {
+                    Param::Int => Type::Int,
+                    Param::Double => Type::Double,
+                    Param::Bool => Type::Bool,
+                    Param::String => Type::String,
+                    Param::StringList => Type::Class("List__String".into(), vec![]),
+                    Param::DoubleList => Type::Class("List__double".into(), vec![]),
+                    Param::IntList => Type::Class("List__int".into(), vec![]),
+                    Param::Char => Type::Char,
+                    Param::IntTask => callback(Type::Void, vec![Type::Int]),
+                    Param::IntPairTask => callback(Type::Void, vec![Type::Int, Type::Int]),
+                    Param::IntMapper => callback(Type::Int, vec![Type::Int]),
+                    Param::IntReducer => callback(Type::Int, vec![Type::Int, Type::Int]),
+                    Param::DoubleMapper => callback(Type::Double, vec![Type::Int]),
+                    Param::DoubleReducer => {
+                        callback(Type::Double, vec![Type::Double, Type::Double])
+                    }
+                    Param::Any => Type::String,
+                })
+                .collect::<Vec<_>>();
+            let return_type = match entry.ret {
+                candle_stdlib::primitives::Ret::Void => Type::Void,
+                candle_stdlib::primitives::Ret::Int => Type::Int,
+                candle_stdlib::primitives::Ret::Double => Type::Double,
+                candle_stdlib::primitives::Ret::Bool => Type::Bool,
+                candle_stdlib::primitives::Ret::String => Type::String,
+                candle_stdlib::primitives::Ret::Char => Type::Char,
+                candle_stdlib::primitives::Ret::StringList => {
+                    Type::Class("List__String".into(), vec![])
+                }
+                candle_stdlib::primitives::Ret::IntList => {
+                    Type::Class("List__int".into(), vec![])
+                }
+                candle_stdlib::primitives::Ret::HttpResponse => {
+                    Type::Class("HttpResponse".into(), vec![])
+                }
+            };
+            functions.insert(
+                entry.name.into(),
+                FunctionInfo {
+                    return_type,
+                    parameters,
+                    span: os_builtin_span,
+                    builtin: true,
+                    is_static: false,
+                    visibility: Visibility::Public,
+                    owner: None,
+                    is_operator: false,
+                },
+            );
+        }
         functions.insert(
             "jsonGetString".into(),
             FunctionInfo {
@@ -860,6 +923,7 @@ impl Checker {
             },
         );
         Self {
+            protocols: protocols::Plans::default(),
             diagnostics: Vec::new(),
             functions,
             classes,
@@ -880,7 +944,7 @@ impl Checker {
         }
     }
 
-    fn check(mut self, unit: &CompilationUnit) -> SemanticResult {
+    fn check(mut self, unit: &CompilationUnit) -> (SemanticResult, protocols::Plans) {
         self.collect_classes(unit);
         self.validate_class_contracts(unit);
         self.collect_functions(unit);
@@ -894,11 +958,14 @@ impl Checker {
                 Declaration::Extension(extension) => self.check_extension(extension),
             }
         }
-        SemanticResult {
-            diagnostics: self.diagnostics,
-            functions: self.functions,
-            classes: self.classes,
-        }
+        (
+            SemanticResult {
+                diagnostics: self.diagnostics,
+                functions: self.functions,
+                classes: self.classes,
+            },
+            self.protocols,
+        )
     }
 
     }

@@ -298,7 +298,7 @@ fn file_method(
                 .read_to_end(&mut bytes)
                 .map_err(|e| io_runtime_error(&path, e))?;
             let text = decode_interpreter_text(bytes, encoding)?;
-            Ok(Value::List(
+            Ok(Value::list(
                 text.lines()
                     .map(|line| Value::String(line.trim_end_matches('\r').into()))
                     .collect(),
@@ -325,7 +325,7 @@ fn file_method(
                 handle.take(count as u64).read_to_end(&mut bytes)
             }
             .map_err(|e| io_runtime_error(&path, e))?;
-            Ok(Value::List(
+            Ok(Value::list(
                 bytes
                     .into_iter()
                     .map(|value| Value::Int(value as i64))
@@ -343,11 +343,11 @@ fn file_method(
                 return Err(RuntimeError::typed("IOException", "file is not writable"));
             }
             let values = match arguments.first() {
-                Some(Value::List(values)) => values,
+                Some(Value::List(values)) => values.borrow().clone(),
                 _ => return Err(RuntimeError::new("writeBytes requires List<int>")),
             };
             let mut bytes = Vec::with_capacity(values.len());
-            for value in values {
+            for value in &values {
                 match value {
                     Value::Int(value) if (0..=255).contains(value) => bytes.push(*value as u8),
                     _ => {
@@ -452,35 +452,6 @@ fn io_runtime_error(path: &str, error: std::io::Error) -> RuntimeError {
     RuntimeError::typed(class, format!("{path}: {error}"))
 }
 
-fn collect_completed_signals(block: &Block, completed: &mut std::collections::HashSet<String>) {
-    for statement in &block.statements {
-        if let Statement::Signal(signal) = statement {
-            completed.insert(signal.name.text.clone());
-        }
-    }
-}
-
-fn operator_method_name(operator: BinaryOperator) -> Option<&'static str> {
-    use BinaryOperator::*;
-    Some(match operator {
-        Add => "__add__",
-        Subtract => "__sub__",
-        Multiply => "__mul__",
-        Divide => "__div__",
-        Remainder => "__mod__",
-        Power => "__pow__",
-        FloorDivide => "__floordiv__",
-        Equal => "__eq__",
-        NotEqual => "__ne__",
-        Less => "__lt__",
-        LessEqual => "__le__",
-        Greater => "__gt__",
-        GreaterEqual => "__ge__",
-        LogicalAnd | LogicalOr | BitwiseAnd | BitwiseOr | BitwiseXor | ShiftLeft | ShiftRight
-        | UnsignedShiftRight => return None,
-    })
-}
-
 fn bitwise(left: Value, operator: BinaryOperator, right: Value) -> Result<Value, RuntimeError> {
     let (Value::Int(left), Value::Int(right)) = (left, right) else {
         return Err(RuntimeError::new("bitwise and shift operands must be int"));
@@ -497,6 +468,20 @@ fn bitwise(left: Value, operator: BinaryOperator, right: Value) -> Result<Value,
     }))
 }
 
+/// Values that format into a String when glued onto one with `+`.
+fn scalar_text(value: &Value) -> bool {
+    matches!(value, Value::Int(_) | Value::Double(_) | Value::Bool(_))
+}
+
+fn value_text(value: &Value) -> String {
+    match value {
+        Value::Int(number) => number.to_string(),
+        Value::Double(number) => number.to_string(),
+        Value::Bool(flag) => flag.to_string(),
+        other => other.to_string(),
+    }
+}
+
 fn arithmetic(left: Value, operator: BinaryOperator, right: Value) -> Result<Value, RuntimeError> {
     use BinaryOperator::*;
     match (left, right) {
@@ -510,6 +495,14 @@ fn arithmetic(left: Value, operator: BinaryOperator, right: Value) -> Result<Val
         }
         (Value::Char(left), Value::String(right)) if operator == Add => {
             Ok(Value::String(format!("{left}{right}")))
+        }
+        // `String + int/double/bool` (and the reverse): same concatenation rule
+        // the semantic checker and native backend apply.
+        (Value::String(left), value) if operator == Add && scalar_text(&value) => {
+            Ok(Value::String(format!("{left}{}", value_text(&value))))
+        }
+        (value, Value::String(right)) if operator == Add && scalar_text(&value) => {
+            Ok(Value::String(format!("{}{right}", value_text(&value))))
         }
         // `char` is numeric for arithmetic: its scalar value participates and
         // the result is an int, as in the native backend.
@@ -529,23 +522,21 @@ fn arithmetic(left: Value, operator: BinaryOperator, right: Value) -> Result<Val
                 Multiply => left.checked_mul(right),
                 Divide if right != 0 => left.checked_div(right),
                 Remainder if right != 0 => left.checked_rem(right),
-                FloorDivide if right != 0 => {
-                    let quotient = left / right;
+                FloorDivide if right != 0 => left.checked_div(right).map(|quotient| {
                     // Round toward negative infinity; truncated division is off
                     // by one exactly when the signs differ and a remainder exists.
-                    let rounded = if (left % right != 0) && ((left < 0) != (right < 0)) {
+                    if (left % right != 0) && ((left < 0) != (right < 0)) {
                         quotient - 1
                     } else {
                         quotient
-                    };
-                    Some(rounded)
-                }
+                    }
+                }),
                 Power if right >= 0 && right <= u32::MAX as i64 => {
                     left.checked_pow(right as u32)
                 }
                 Power => {
                     return Err(RuntimeError::typed(
-                        "IntegerOverflowError",
+                        "StateError",
                         "integer exponent must be in 0..=4294967295",
                     ));
                 }
@@ -569,9 +560,11 @@ fn arithmetic(left: Value, operator: BinaryOperator, right: Value) -> Result<Val
                 }
                 _ => None,
             };
-            value
-                .map(Value::Int)
-                .ok_or_else(|| RuntimeError::new("integer overflow"))
+            value.map(Value::Int).ok_or_else(|| match operator {
+                Divide | Remainder | FloorDivide | Power =>
+                    RuntimeError::typed("StateError", "integer overflow"),
+                _ => RuntimeError::new("integer overflow"),
+            })
         }
         (Value::Double(left), Value::Double(right)) => {
             Ok(Value::Double(float_arithmetic(left, operator, right)))
@@ -635,6 +628,14 @@ fn values_equal(left: &Value, right: &Value) -> bool {
     match (left, right) {
         (Value::Int(left), Value::Double(right)) => *left as f64 == *right,
         (Value::Double(left), Value::Int(right)) => *left == *right as f64,
+        // Containers are reference values: `==` compares identity, exactly like
+        // the native backend (pointer compare). The derived `PartialEq` on
+        // `Rc<RefCell<Vec<..>>>` would compare *contents*, which made the
+        // interpreter answer `[1,2] == [1,2]` → true while native says false.
+        (Value::List(left), Value::List(right)) => Rc::ptr_eq(left, right),
+        (Value::Set(left), Value::Set(right)) => Rc::ptr_eq(left, right),
+        (Value::Map(left), Value::Map(right)) => Rc::ptr_eq(left, right),
+        (Value::Iterator(left), Value::Iterator(right)) => Rc::ptr_eq(left, right),
         _ => left == right,
     }
 }

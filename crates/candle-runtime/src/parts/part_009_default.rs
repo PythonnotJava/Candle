@@ -10,9 +10,12 @@ impl Default for Heap {
             objects: Vec::new(),
             object_set: std::collections::HashSet::new(),
             roots: Vec::new(),
+            worker_roots: Vec::new(),
+            parallel_errors: Vec::new(),
             allocations: 0,
             collections: 0,
             next_collection: next_collection.max(1),
+            array_bytes_since_gc: 0,
             stress,
         }
     }

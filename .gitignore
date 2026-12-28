@@ -1,4 +1,9 @@
 /target/
+/bin/
+/.mypy_cache/
+__pycache__/
+*.pyc
+/gas_network_minlp.cip
 *.pdb
 *.obj
 *.exe
@@ -7,7 +12,22 @@
 # `candlec` build output (`candlec build <file>` writes build/<name>/*.ll, *.obj,
 # *.exe and the e2e scripts use build/e2e/ as scratch space).
 /build/
+/release/
 *.ll
+
+# WebView2 的运行时缓存（`<exe>.WebView2/EBWebView/...`）—— 机器相关的
+# 浏览器配置 / 缓存 / LevelDB，几百个文件，绝不能进仓库。曾误提交过 174 个。
+*.WebView2/
+*.WebView2
+EBWebView/
+
+# 编译器 / 程序写出来的诊断输出（trace / out / build_err）。
+# 曾误提交过 examples/grandeur/{out,trace,tf4_*}.txt 和 candle-cli/build_err*.txt。
+examples/grandeur/out*.txt
+examples/grandeur/trace*.txt
+examples/grandeur/tmp_tf*.txt
+examples/grandeur/tf4_*.txt
+crates/candle-cli/build_err*.txt
 
 # Bootstrap stage scratch output. These land next to the sources when a stage is
 # driven by hand; `bootstrap/**` is scanned as source by the parser tests, so
@@ -24,3 +44,8 @@ SCHEDULE.md
 .idea/
 
 .toolshell/
+
+# `toolshell/`（没有前导点）是探针/截图/构建临时目录；曾被误提交，已停止跟踪。
+/toolshell/
+
+/pkgs/

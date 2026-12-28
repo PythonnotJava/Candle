@@ -1,367 +1,345 @@
-/// Panum 线性代数模块（自举实现）
-///
-/// # 设计原则
-/// - **6 个底层原语**：BLAS 矩阵乘法、LAPACK 分解和求解器
-/// - **其余 100% Candle 实现**：向量范数、迹、行列式等算法
-/// - **高效调用 OpenBLAS/LAPACK**
-
-/// 线性代数工具类
+/// 行主序双精度线性代数。矩阵乘法、转置、点积和逐元素变换由
+/// Array<double> 按工作量调度，其余算法在 Candle 中实现。
 final class LinAlg inherit Object {
-    // ==================== 底层原语（6 个 @builtin）====================
-
-    /// [原语 1] 矩阵乘法（调用 BLAS GEMM）
-    @builtin
-    static Array<double> _blas_gemm(
-        Array<double> A,
-        Array<double> B,
-        {bool trans_a = false, bool trans_b = false}
-    ) {
-        unimplemented();
-    }
-
-    /// [原语 2] SVD 分解（调用 LAPACK）
-    @builtin
-    static Array<double> _lapack_svd(Array<double> A) {
-        unimplemented();
-    }
-
-    /// [原语 3] QR 分解（调用 LAPACK）
-    @builtin
-    static Array<double> _lapack_qr(Array<double> A) {
-        unimplemented();
-    }
-
-    /// [原语 4] Cholesky 分解（调用 LAPACK）
-    @builtin
-    static Array<double> _lapack_cholesky(Array<double> A) {
-        unimplemented();
-    }
-
-    /// [原语 5] 求解线性方程组（调用 LAPACK）
-    @builtin
-    static Array<double> _lapack_solve(Array<double> A, Array<double> b) {
-        unimplemented();
-    }
-
-    /// [原语 6] 特征值分解（调用 LAPACK）
-    @builtin
-    static Array<double> _lapack_eig(Array<double> A) {
-        unimplemented();
-    }
-
-    // ==================== 矩阵乘法（包装原语）====================
-
-    /// 矩阵乘法
-        static Array<double> matmul(Array<double> A, Array<double> B) {
-        return LinAlg._blas_gemm(A, B);
-    }
-
-    /// 矩阵乘法（转置选项）
-        static Array<double> matmul_ex(
-        Array<double> A,
-        Array<double> B,
-        {bool trans_a = false, bool trans_b = false}
-    ) {
-        return LinAlg._blas_gemm(A, B, trans_a: trans_a, trans_b: trans_b);
-    }
-
-    // ==================== 向量运算（纯 Candle 实现）====================
-
-    /// 向量点积（纯 Candle！）
-        static double dot(Array<double> a, Array<double> b) {
-        return a.mul(b).sum();
-    }
-
-    /// 向量外积（纯 Candle！）
-        static Array<double> outer(Array<double> a, Array<double> b) {
-        int m = a.size;
-        int n = b.size;
-
-        List<int> shape = List<int>();
-        shape.add(m);
-        shape.add(n);
-
-        Array<double> result = Array<double>._allocate(shape, DType.Float);
-
-        for (int i = 0; i < m; i = i + 1) {
-            double ai = a._get_flat(i);
-            for (int j = 0; j < n; j = j + 1) {
-                double bj = b._get_flat(j);
-                result._set_flat(i * n + j, ai * bj);
-            }
+    static int _square(Array<double> A) {
+        List<int> dims = A.shape;
+        if (dims.length != 2 || dims[0] != dims[1]) {
+            throw MathRangeError("expected a square matrix");
         }
-
-        return result;
+        return dims[0];
     }
 
-    /// 向量内积（同 dot）
-        static double inner(Array<double> a, Array<double> b) {
-        return LinAlg.dot(a, b);
+    static Array<double> matmul(Array<double> A, Array<double> B) {
+        return A.matmul(B);
     }
 
-    /// 向量叉积（3D）- 纯 Candle！
+    static Array<double> transpose(Array<double> A) {
+        return A.transpose();
+    }
+
+    static Array<double> matmul_ex(
+        Array<double> A, Array<double> B,
+        {bool trans_a = false, bool trans_b = false}
+    ) {
+        Array<double> left = A;
+        Array<double> right = B;
+        if (trans_a) { left = A.transpose(); }
+        if (trans_b) { right = B.transpose(); }
+        return left.matmul(right);
+    }
+
+    static double dot(Array<double> a, Array<double> b) {
+        return a.dot(b);
+    }
+
+    static double inner(Array<double> a, Array<double> b) {
+        return a.dot(b);
+    }
+
+    static Array<double> outer(Array<double> a, Array<double> b) {
+        return a.reshape([a.size, 1]).matmul(b.reshape([1, b.size]));
+    }
+
     static Array<double> cross(Array<double> a, Array<double> b) {
+        if (a.ndim != 1 || b.ndim != 1 || a.size != 3 || b.size != 3) {
+            throw MathRangeError("cross requires two 3D vectors");
+        }
         double a0 = a._get_flat(0);
         double a1 = a._get_flat(1);
         double a2 = a._get_flat(2);
         double b0 = b._get_flat(0);
         double b1 = b._get_flat(1);
         double b2 = b._get_flat(2);
-
-        List<double> result_list = List<double>();
-        result_list.add(a1 * b2 - a2 * b1);
-        result_list.add(a2 * b0 - a0 * b2);
-        result_list.add(a0 * b1 - a1 * b0);
-
-        return Array<double>.from_list(result_list);
+        return Array<double>.from_list([a1 * b2 - a2 * b1, a2 * b0 - a0 * b2, a0 * b1 - a1 * b0]);
     }
 
-    /// 向量范数（纯 Candle！）
-        static double vector_norm(Array<double> v, {double ord = 2.0}) {
+    static double vector_norm(Array<double> v, {double ord = 2.0}) {
+        if (!(ord > 0.0)) { throw MathRangeError("vector norm order must be positive"); }
+        if (v.size == 0) { return 0.0; }
         if (ord == 2.0) {
-            // L2 范数
-            Array<double> squared = v.mul(v);
-            return squared.sum().sqrt();
-        } else if (ord == 1.0) {
-            // L1 范数
-            Array<double> abs_v = v._parallel_map(lambda (double x) => x < 0.0 ? -x : x);
-            return abs_v.sum();
-        } else {
-            // Lp 范数
-            Array<double> powered = v._parallel_map(lambda (double x) => (x < 0.0 ? -x : x).pow(ord));
-            return powered.sum().pow(1.0 / ord);
+            // 常见情况直接归约，既不分配平方数组也不调用逐元素回调。
+            double squared = v.dot(v);
+            if (squared > 0.0 && squared.isFinite) { return squared.sqrt(); }
+            if (squared.isNaN) { return squared; }
         }
+        Array<double> magnitudes = v.parallelMap(lambda (double x) => x.abs());
+        if (ord == 1.0) { return magnitudes.sum(); }
+        // 先缩放，避免很大或很小的值在求幂时溢出或下溢。
+        double scale = magnitudes.max();
+        if (scale == 0.0 || !scale.isFinite || ord.isInfinite) { return scale; }
+        Array<double> powers = magnitudes.parallelMap(lambda (double x) => (x / scale).pow(ord));
+        return scale * powers.sum().pow(1.0 / ord);
     }
 
-    // ==================== 矩阵分解（包装原语）====================
-
-    /// SVD 分解
-        static Array<double> svd(Array<double> A) {
-        return LinAlg._lapack_svd(A);
+    static double norm(Array<double> A, {String ord = "fro"}) {
+        if (A.ndim != 2) { throw MathRangeError("norm requires a matrix"); }
+        if (ord == "fro") { return LinAlg.vector_norm(A); }
+        if (ord == "2") {
+            if (A.size == 0) { return 0.0; }
+            return LinAlg.singular_values(A).max();
+        }
+        if (ord != "1" && ord != "inf") {
+            throw MathRangeError("supported matrix norms are fro, 1, 2 and inf");
+        }
+        List<int> dims = A.shape;
+        int rows = dims[0];
+        int cols = dims[1];
+        bool byColumn = ord == "1";
+        int groups = byColumn ? cols : rows;
+        int length = byColumn ? rows : cols;
+        int stride = byColumn ? cols : 1;
+        double largest = 0.0;
+        for (int g = 0; g < groups; g++) {
+            int start = byColumn ? g : g * cols;
+            double total = 0.0;
+            for (int i = 0; i < length; i++) {
+                total = total + A._get_flat(start + i * stride).abs();
+            }
+            if (total.isNaN) { return total; }
+            if (total > largest) { largest = total; }
+        }
+        return largest;
     }
 
-    /// QR 分解
-        static Array<double> qr(Array<double> A) {
-        return LinAlg._lapack_qr(A);
-    }
-
-    /// Cholesky 分解
-        static Array<double> cholesky(Array<double> A) {
-        return LinAlg._lapack_cholesky(A);
-    }
-
-    /// 特征值分解
-        static Array<double> eig(Array<double> A) {
-        return LinAlg._lapack_eig(A);
-    }
-
-    // ==================== 线性方程组（包装原语 + Candle）====================
-
-    /// 求解 Ax = b
-        static Array<double> solve(Array<double> A, Array<double> b) {
-        return LinAlg._lapack_solve(A, b);
-    }
-
-    /// 最小二乘解（纯 Candle！）
-        static Array<double> lstsq(Array<double> A, Array<double> b) {
-        // 使用正规方程：x = (A^T A)^-1 A^T b
-        Array<double> At = A.transpose();
-        Array<double> AtA = LinAlg.matmul(At, A);
-        Array<double> Atb = LinAlg.matmul(At, b);
-        return LinAlg.solve(AtA, Atb);
-    }
-
-    // ==================== 矩阵性质（纯 Candle 实现）====================
-
-    /// 矩阵的迹（纯 Candle！）
     static double trace(Array<double> A) {
-        int n = A.shape.get(0);
-        int m = A.shape.get(1);
-
-        if (n != m) {
-            throw Exception("trace requires square matrix");
-        }
-
+        int n = LinAlg._square(A);
         double sum = 0.0;
-        for (int i = 0; i < n; i = i + 1) {
-            sum = sum + A._get_flat(i * n + i);
-        }
-
+        for (int i = 0; i < n; i++) { sum = sum + A._get_flat(i * n + i); }
         return sum;
     }
 
-    /// 行列式（纯 Candle！使用 LU 分解）
-    static double det(Array<double> A) {
-        // 简化版：使用特征值的乘积
-        Array<double> eigenvalues = LinAlg.eig(A);
-
-        double product = 1.0;
-        for (int i = 0; i < eigenvalues.size; i = i + 1) {
-            product = product * eigenvalues._get_flat(i);
+    static Array<double> cholesky(Array<double> A) {
+        int n = LinAlg._square(A);
+        Array<double> L = Array<double>.zeros([n, n]);
+        for (int i = 0; i < n; i++) {
+            for (int j = 0; j <= i; j++) {
+                double value = A._get_flat(i * n + j);
+                if (value != A._get_flat(j * n + i)) {
+                    throw MathRangeError("cholesky requires a symmetric matrix");
+                }
+                for (int k = 0; k < j; k++) {
+                    value = value - L._get_flat(i * n + k) * L._get_flat(j * n + k);
+                }
+                if (i == j) {
+                    if (!(value > 0.0)) {
+                        throw MathRangeError("cholesky requires a positive definite matrix");
+                    }
+                    L._set_flat(i * n + j, value.sqrt());
+                } else {
+                    L._set_flat(i * n + j, value / L._get_flat(j * n + j));
+                }
+            }
         }
+        return L;
+    }
 
+    static void _swap_rows(Array<double> A, int i, int j, int width) {
+        for (int k = 0; k < width; k++) {
+            double saved = A._get_flat(i * width + k);
+            A._set_flat(i * width + k, A._get_flat(j * width + k));
+            A._set_flat(j * width + k, saved);
+        }
+    }
+
+    /// 列主元高斯消元。对所有右端项同时应用行变换，返回换行符号，奇异时返回 0。
+    static int _eliminate(Array<double> U, Array<double> X, int n, int width) {
+        int sign = 1;
+        for (int k = 0; k < n; k++) {
+            int pivot = k;
+            double largest = U._get_flat(k * n + k).abs();
+            for (int i = k + 1; i < n; i++) {
+                double value = U._get_flat(i * n + k).abs();
+                if (value > largest) { largest = value; pivot = i; }
+            }
+            if (largest == 0.0) { return 0; }
+            if (pivot != k) {
+                LinAlg._swap_rows(U, k, pivot, n);
+                LinAlg._swap_rows(X, k, pivot, width);
+                sign = -sign;
+            }
+            double diagonal = U._get_flat(k * n + k);
+            for (int i = k + 1; i < n; i++) {
+                double factor = U._get_flat(i * n + k) / diagonal;
+                if (factor != 0.0) {
+                    for (int j = k + 1; j < n; j++) {
+                        U._set_flat(i * n + j, U._get_flat(i * n + j) - factor * U._get_flat(k * n + j));
+                    }
+                    for (int j = 0; j < width; j++) {
+                        X._set_flat(i * width + j, X._get_flat(i * width + j) - factor * X._get_flat(k * width + j));
+                    }
+                }
+            }
+        }
+        return sign;
+    }
+
+    static double det(Array<double> A) {
+        int n = LinAlg._square(A);
+        Array<double> U = A.copy();
+        int sign = LinAlg._eliminate(U, Array<double>.zeros([0]), n, 0);
+        if (sign == 0) { return 0.0; }
+        double product = sign * 1.0;
+        for (int i = 0; i < n; i++) { product = product * U._get_flat(i * n + i); }
         return product;
     }
 
-    /// 矩阵的秩（纯 Candle！使用 SVD）
-    static int rank(Array<double> A, {double tol = 0.0000000001}) {
-        Array<double> U = LinAlg.svd(A);
-
-        int rank_count = 0;
-        for (int i = 0; i < S.size; i = i + 1) {
-            if (S._get_flat(i) > tol) {
-                rank_count = rank_count + 1;
-            }
+    /// b 可以是向量或包含多个右端项的矩阵，解保持 b 的形状。
+    static Array<double> solve(Array<double> A, Array<double> b) {
+        int n = LinAlg._square(A);
+        List<int> shape = b.shape;
+        if ((b.ndim != 1 && b.ndim != 2) || shape[0] != n) {
+            throw MathRangeError("incompatible right-hand side");
         }
-
-        return rank_count;
-    }
-
-    /// 条件数（纯 Candle！）
-    static double cond(Array<double> A) {
-        Array<double> U = LinAlg.svd(A);
-
-        double sigma_max = S.max();
-        double sigma_min = S.min();
-
-        return sigma_max / sigma_min;
-    }
-
-    // ==================== 矩阵范数（纯 Candle 实现）====================
-
-    /// Frobenius 范数（纯 Candle！）
-        static double norm(Array<double> A, {double ord = "fro"}) {
-        if (ord == "fro") {
-            // Frobenius 范数
-            Array<double> squared = A.mul(A);
-            return squared.sum().sqrt();
-        } else if (ord == "2") {
-            // 2-范数（最大奇异值）
-            Array<double> U = LinAlg.svd(A);
-            return S.max();
-        } else if (ord == "1") {
-            // 1-范数（列和的最大值）
-            int rows = A.shape.get(0);
-            int cols = A.shape.get(1);
-
-            double max_col_sum = 0.0;
-            for (int j = 0; j < cols; j = j + 1) {
-                double col_sum = 0.0;
-                for (int i = 0; i < rows; i = i + 1) {
-                    double val = A._get_flat(i * cols + j);
-                    if (val < 0.0) {
-                        val = -val;
-                    }
-                    col_sum = col_sum + val;
+        int width = b.ndim == 1 ? 1 : shape[1];
+        Array<double> U = A.copy();
+        Array<double> X = b.copy();
+        if (LinAlg._eliminate(U, X, n, width) == 0) {
+            throw MathRangeError("singular matrix");
+        }
+        for (int i = n - 1; i >= 0; i = i - 1) {
+            for (int j = 0; j < width; j++) {
+                double value = X._get_flat(i * width + j);
+                for (int k = i + 1; k < n; k++) {
+                    value = value - U._get_flat(i * n + k) * X._get_flat(k * width + j);
                 }
-                if (col_sum > max_col_sum) {
-                    max_col_sum = col_sum;
-                }
-            }
-
-            return max_col_sum;
-        }
-
-        // 默认 Frobenius 范数
-        Array<double> squared = A.mul(A);
-        return squared.sum().sqrt();
-    }
-
-    // ==================== 矩阵求逆（纯 Candle！）====================
-
-    /// 矩阵求逆（纯 Candle！）
-        static Array<double> inv(Array<double> A) {
-        int n = A.shape.get(0);
-
-        // 求解 AX = I
-        Array<double> I = Array<double>.eye(n);
-
-        // 对每一列求解
-        List<int> shape = List<int>();
-        shape.add(n);
-        shape.add(n);
-
-        Array<double> X = Array<double>._allocate(shape, DType.Float);
-
-        for (int j = 0; j < n; j = j + 1) {
-            // 提取 I 的第 j 列
-            List<double> col_list = List<double>();
-            for (int i = 0; i < n; i = i + 1) {
-                col_list.add(I._get_flat(i * n + j));
-            }
-
-            Array<double> b = Array<double>.from_list(col_list);
-            Array<double> x_col = LinAlg.solve(A, b);
-
-            // 写入 X 的第 j 列
-            for (int i = 0; i < n; i = i + 1) {
-                X._set_flat(i * n + j, x_col._get_flat(i));
+                X._set_flat(i * width + j, value / U._get_flat(i * n + i));
             }
         }
-
         return X;
     }
 
-    // ==================== 矩阵幂（纯 Candle！）====================
+    static Array<double> inv(Array<double> A) {
+        return LinAlg.solve(A, Array<double>.eye(LinAlg._square(A)));
+    }
 
-    /// 矩阵幂（纯 Candle！）
+    /// 正规方程法，只适用于满列秩且条件良好的矩阵。
+    static Array<double> lstsq(Array<double> A, Array<double> b) {
+        Array<double> At = A.transpose();
+        Array<double> rhs = b;
+        if (b.ndim == 1) { rhs = b.reshape([b.size, 1]); }
+        Array<double> result = LinAlg.solve(At.matmul(A), At.matmul(rhs));
+        if (b.ndim == 1) { return result.flatten(); }
+        return result;
+    }
+
     static Array<double> matrix_power(Array<double> A, int n) {
-        if (n == 0) {
-            int size = A.shape.get(0);
-            return Array<double>.eye(size);
-        }
-
-        if (n == 1) {
-            return A.copy();
-        }
-
-        if (n < 0) {
-            A = LinAlg.inv(A);
-            n = -n;
-        }
-
-        // 快速幂算法
-        Array<double> result = Array<double>.eye(A.shape.get(0));
-        Array<double> base = A.copy();
-
-        when (n > 0) {
-            if (n % 2 == 1) {
-                result = LinAlg.matmul(result, base);
+        int size = LinAlg._square(A);
+        if (n == 0) { return Array<double>.eye(size); }
+        if (n == 1) { return A.copy(); }
+        Array<double> base = A;
+        if (n < 0) { base = LinAlg.inv(A); }
+        int exponent = n.abs();
+        Array<double> result = base;
+        bool first = true;
+        when (exponent > 0) {
+            if (exponent % 2 == 1) {
+                if (first) { result = base; first = false; }
+                else { result = result.matmul(base); }
             }
-            base = LinAlg.matmul(base, base);
-            n = n / 2;
+            exponent = exponent >> 1;
+            if (exponent > 0) { base = base.matmul(base); }
         }
-
         return result;
     }
 
-    // ==================== 矩阵指数（纯 Candle！）====================
-
-    /// 矩阵指数 exp(A)（纯 Candle！）
-    ///
-    /// 使用泰勒级数展开：exp(A) = I + A + A^2/2! + A^3/3! + ...
+    /// 按指定阶数截断 exp(A) 的泰勒展开，每步直接计算 A^k / k!。
     static Array<double> matrix_exp(Array<double> A, {int order = 10}) {
-        int n = A.shape.get(0);
+        int n = LinAlg._square(A);
+        if (order < 0) { throw MathRangeError("negative expansion order"); }
         Array<double> result = Array<double>.eye(n);
-        Array<double> term = Array<double>.eye(n);
-
-        double factorial = 1.0;
-
-        for (int k = 1; k <= order; k = k + 1) {
-            term = LinAlg.matmul(term, A);
-            factorial = factorial * k;
-
-            Array<double> scaled_term = term._parallel_map(lambda (double x) => x / factorial);
-            result = result.add(scaled_term);
+        Array<double> term = A;
+        for (int k = 1; k <= order; k++) {
+            if (k > 1) {
+                double divisor = k * 1.0;
+                term = term.matmul(A).parallelMap(lambda (double x) => x / divisor);
+            }
+            result = result.add(term);
         }
-
         return result;
     }
-}
 
-// ==================== 总结 ====================
-//
-// 原语数量：6 个（BLAS/LAPACK 调用）
-// Candle 实现：20+ 个算法
-//
-// 复杂的线性代数算法都用纯 Candle 实现，只有性能关键的调用 BLAS/LAPACK！
+    /// 单侧 Jacobi 旋转。只计算奇异值（未排序），不构造 U、V 或 A^T A。
+    /// 工作矩阵把较少的那一维作为行，按连续行对正交化。
+    static Array<double> singular_values(Array<double> A) {
+        if (A.ndim != 2) { throw MathRangeError("expected a matrix"); }
+        List<int> shape = A.shape;
+        Array<double> B = shape[0] > shape[1] ? A.transpose() : A.copy();
+        List<int> dims = B.shape;
+        int rows = dims[0];
+        int cols = dims[1];
+        Array<double> lengths = Array<double>.zeros([rows]);
+        for (int p = 0; p < rows; p++) {
+            double length = 0.0;
+            for (int i = 0; i < cols; i++) {
+                length = length.hypot(B._get_flat(p * cols + i));
+            }
+            if (!length.isFinite) { throw MathRangeError("row norm must be finite"); }
+            lengths._set_flat(p, length);
+        }
+        for (int sweep = 0; sweep < 64; sweep++) {
+            bool changed = false;
+            for (int p = 0; p < rows; p++) {
+                for (int q = p + 1; q < rows; q++) {
+                    double left = lengths._get_flat(p);
+                    double right = lengths._get_flat(q);
+                    if (left == 0.0 || right == 0.0) { continue; }
+                    double correlation = 0.0;
+                    for (int i = 0; i < cols; i++) {
+                        double a = B._get_flat(p * cols + i) / left;
+                        double b = B._get_flat(q * cols + i) / right;
+                        correlation = correlation + a * b;
+                    }
+                    if (correlation.abs() <= 0.00000000000001) { continue; }
+                    double tau = (right / left - left / right) / (2.0 * correlation);
+                    double t = (tau < 0.0 ? -1.0 : 1.0) / (tau.abs() + tau.hypot(1.0));
+                    if (t == 0.0) { continue; }
+                    double c = 1.0 / t.hypot(1.0);
+                    double s = c * t;
+                    double normP = 0.0;
+                    double normQ = 0.0;
+                    for (int i = 0; i < cols; i++) {
+                        double a = B._get_flat(p * cols + i);
+                        double b = B._get_flat(q * cols + i);
+                        double x = c * a - s * b;
+                        double y = s * a + c * b;
+                        B._set_flat(p * cols + i, x);
+                        B._set_flat(q * cols + i, y);
+                        normP = normP.hypot(x);
+                        normQ = normQ.hypot(y);
+                    }
+                    if (!normP.isFinite || !normQ.isFinite) {
+                        throw MathRangeError("singular value overflow");
+                    }
+                    lengths._set_flat(p, normP);
+                    lengths._set_flat(q, normQ);
+                    changed = true;
+                }
+            }
+            if (!changed) { return lengths; }
+        }
+        throw MathRangeError("Jacobi iteration did not converge");
+    }
+
+    static int rank(Array<double> A, {double tol = 0.0000000001}) {
+        if (!(tol >= 0.0)) { throw MathRangeError("invalid rank tolerance"); }
+        Array<double> values = LinAlg.singular_values(A);
+        int count = 0;
+        for (int i = 0; i < values.size; i++) {
+            if (values._get_flat(i) > tol) { count++; }
+        }
+        return count;
+    }
+
+    static double cond(Array<double> A) {
+        Array<double> values = LinAlg.singular_values(A);
+        if (values.size == 0) { throw MathRangeError("empty matrix"); }
+        double smallest = values.min();
+        if (smallest == 0.0) { return 1.0 / 0.0; }
+        return values.max() / smallest;
+    }
+
+    // 保留尚无数值后端的接口，明确报错，避免返回不正确的分解结果。
+    static Array<double> svd(Array<double> A) { throw MathRangeError("svd unavailable"); }
+    static Array<double> qr(Array<double> A) { throw MathRangeError("qr unavailable"); }
+    static Array<double> eig(Array<double> A) { throw MathRangeError("eig unavailable"); }
+}
