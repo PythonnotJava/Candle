@@ -497,8 +497,27 @@ fn emit_instruction(
             writeln!(output, "  unreachable").unwrap();
             writeln!(output, "parallel_continue_{id}:").unwrap();
         }
-        Instruction::ParallelForRun { id, function: target, start, end, reduction_local, reduction } => {
+        Instruction::ParallelForRun { id, function: target, closure, start, end, reduction_local, reduction } => {
             if let Some(local) = reduction_local {
+                let is_double = local_type(function, *local)? == CirType::Double;
+                if is_double || closure.is_some() {
+                    let ty = if is_double { "double" } else { "int" };
+                    let env = closure.map_or_else(|| "null".to_string(), |v| format!("%v{v}"));
+                    let code = match reduction {
+                        Some(ParallelReductionOp::Subtract) => 4,
+                        Some(ParallelReductionOp::Multiply) => 1,
+                        Some(ParallelReductionOp::Min) => 2,
+                        Some(ParallelReductionOp::Max) => 3,
+                        _ => 0,
+                    };
+                    writeln!(output, "  %parallel_for_ok_{id} = call i1 @candle_rt_parallel_fold_{ty}(ptr @{}, ptr {env}, i64 %v{start}, i64 %v{end}, ptr %local{local}, i64 {code})", llvm_symbol(native_function_name(target))).unwrap();
+                    writeln!(output, "  br i1 %parallel_for_ok_{id}, label %parallel_for_continue_{id}, label %parallel_for_failed_{id}").unwrap();
+                    writeln!(output, "parallel_for_failed_{id}:").unwrap();
+                    writeln!(output, "  call void @candle_rt_parallel_abort()").unwrap();
+                    writeln!(output, "  unreachable").unwrap();
+                    writeln!(output, "parallel_for_continue_{id}:").unwrap();
+                    return Ok(());
+                }
                 // `+=` keeps the original ABI symbol; the other associative ops
                 // go through the generic entry point with an op code.
                 let op = matches!(reduction, Some(ParallelReductionOp::Add) | None);

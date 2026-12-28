@@ -91,6 +91,11 @@ impl ArrayData {
 
     fn update(&self, f: impl FnOnce(&mut [f64])) {
         let mut handle = self.data.write().unwrap();
+        // Cached pages hold copies. Invalidate before modifying or detaching
+        // the buffer; refills take the read lock and observe the new data.
+        if self.read_tag.load(Ordering::Relaxed) != 0 {
+            self.read_tag.store(0, Ordering::Release);
+        }
         let copied = Arc::strong_count(&handle) > 1;
         f(Arc::make_mut(&mut handle).as_mut_slice());
         drop(handle);
@@ -104,6 +109,7 @@ impl ArrayData {
 fn panum_new(data: impl Into<Arc<Vec<f64>>>, shape: Vec<i64>) -> *mut CandleObject {
     let data = data.into();
     let array = ArrayData {
+        read_tag: std::sync::atomic::AtomicU64::new(0),
         size: data.len(),
         data: RwLock::new(data),
         shape,
@@ -179,7 +185,7 @@ pub unsafe extern "C" fn candle_array_get_flat(array: *mut CandleObject, index: 
     if index < 0 || index as usize >= a.size {
         return panum_error("Array index out of range");
     }
-    a.data.read().unwrap()[index as usize]
+    a.read_flat(index as usize)
 }
 
 #[unsafe(no_mangle)]

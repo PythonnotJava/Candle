@@ -7,6 +7,7 @@
 //! 逐条补 `unsafe {}` 只是噪音（22 条全是同一模式）。这个 crate 的契约就是
 //! “调用方保证指针有效”，所以整 crate 统一放开、集中在这一行说明。
 
+mod array_read;
 mod managed_string;
 mod panum_matrix;
 mod parallel_range;

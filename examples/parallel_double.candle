@@ -1,0 +1,41 @@
+/// Parallel reductions use the destination type, including when the input
+/// expression is an integer. The initial value participates exactly once.
+int main() {
+    Array<double> a = Array<double>.arange(1.0, 1026.0, 1.0);
+    double scale = 0.5;
+    double total = 0.25;
+    int bias = 1;
+    int count = 0;
+    parallel for (int i = 0; i < 1025; i++) {
+        total += a._get_flat(i) * scale;
+        count += bias;
+    }
+    if (total != 262912.75 || count != 1025) { return 1; }
+
+    double minus = 100.5;
+    double product = 2.0;
+    double minimum = 999.0;
+    double maximum = -999.0;
+    parallel for (int i = 1; i <= 4; i++) {
+        minus -= i;
+        product *= i * 0.5;
+        if (i * 0.5 < minimum) { minimum = i * 0.5; }
+        if (i * 0.5 > maximum) { maximum = i * 0.5; }
+    }
+    if (minus != 90.5 || product != 3.0 || minimum != 0.5 || maximum != 2.0) { return 2; }
+    double empty = 12.5;
+    parallel for (int i = 10; i < 10; i++) { empty += i * 0.5; }
+    if (empty != 12.5) { return 3; }
+    double answer = 0.0;
+    parallel for (int i = 0; i < 5; i++) { answer += a._get_flat(i); }
+    if (answer != 15.0) { return 4; }
+    bool caught = false;
+    try {
+        parallel for (int i = 0; i < 8; i++) { answer += a._get_flat(i + 1025); }
+    } catch (error) {
+        caught = true;
+    }
+    if (!caught || answer != 15.0) { return 5; }
+    print("double-reductions-ok");
+    return 0;
+}

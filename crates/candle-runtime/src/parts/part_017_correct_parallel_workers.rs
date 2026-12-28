@@ -350,7 +350,8 @@ fn parallel_for_reduce_with_workers(
     if task == 0 {
         return None;
     }
-    let function: unsafe extern "C" fn(i64) -> i64 = unsafe { std::mem::transmute(task) };
+    let callback: unsafe extern "C" fn(i64) -> i64 = unsafe { std::mem::transmute(task) };
+    let function = |index| unsafe { callback(index) };
     // Select the operation once, outside both hot loops.
     match op {
         1 => parallel_fold(function, start, end, workers, 1, i64::wrapping_mul),
@@ -360,25 +361,81 @@ fn parallel_for_reduce_with_workers(
     }
 }
 
-fn parallel_fold(
-    function: unsafe extern "C" fn(i64) -> i64,
+// The task and its GC-rooted environment stay live in the starter until
+// the synchronous join. Do not publish partial results after a throw.
+macro_rules! captured_reduction {
+    ($name:ident, $ty:ty, $add:expr, $sub:expr, $mul:expr, $upper:expr, $lower:expr) => {
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn $name(
+            task: *const c_void,
+            environment: *mut CandleObject,
+            start: i64,
+            end: i64,
+            target: *mut $ty,
+            op: i64,
+        ) -> bool {
+            if task.is_null() || target.is_null() { return false; }
+            if start >= end { return true; }
+            let workers = parallel_workers_for(parallel_range_len(start, end));
+            let callback: unsafe extern "C" fn(*mut CandleObject, i64) -> $ty =
+                unsafe { std::mem::transmute(task) };
+            let env = environment as usize;
+            let map = |i| unsafe { callback(env as *mut CandleObject, i) };
+            let min = |a: $ty, b: $ty| if b < a { b } else { a };
+            let max = |a: $ty, b: $ty| if b > a { b } else { a };
+            let initial = unsafe { target.read() };
+            let total = match op {
+                0 | 4 => parallel_fold(map, start, end, workers, 0 as $ty, $add)
+                    .map(|sum| if op == 4 { ($sub)(initial, sum) } else { ($add)(initial, sum) }),
+                1 => parallel_fold(map, start, end, workers, 1 as $ty, $mul)
+                    .map(|prod| ($mul)(initial, prod)),
+                2 => parallel_fold(map, start, end, workers, $upper, min)
+                    .map(|best| min(initial, best)),
+                3 => parallel_fold(map, start, end, workers, $lower, max)
+                    .map(|best| max(initial, best)),
+                _ => return false,
+            };
+            let Some(total) = total else { return false; };
+            if !candle_rt_exception_has() {
+                unsafe { target.write(total) };
+            }
+            true
+        }
+    };
+}
+
+captured_reduction!(candle_rt_parallel_fold_double, f64,
+    |a, b| a + b, |a, b| a - b, |a, b| a * b, f64::INFINITY, f64::NEG_INFINITY);
+captured_reduction!(candle_rt_parallel_fold_int, i64,
+    i64::wrapping_add, i64::wrapping_sub, i64::wrapping_mul, i64::MAX, i64::MIN);
+
+fn parallel_fold<T: Send + Copy + Sync>(
+    function: impl Fn(i64) -> T + Sync,
     start: i64,
     end: i64,
     workers: usize,
-    identity: i64,
-    combine: impl Fn(i64, i64) -> i64 + Sync,
-) -> Option<i64> {
+    identity: T,
+    combine: impl Fn(T, T) -> T + Sync,
+) -> Option<T> {
     if start >= end {
         return Some(identity);
     }
     let workers = workers.min(parallel_range_len(start, end)).max(1);
     let subtotals = run_parallel_team(workers, |worker, failure| {
+        // Contiguous partitions keep each array page on one worker. Avoid
+        // overflowing signed subtraction even for a range crossing zero.
+        let len = start.abs_diff(end);
+        let span = len / workers as u64;
+        let extra = len % workers as u64;
+        let rank = worker as u64;
+        let lo = start.saturating_add_unsigned(rank * span + rank.min(extra));
+        let hi = lo.saturating_add_unsigned(span + u64::from(rank < extra));
         let mut subtotal = identity;
-        for index in (start + worker as i64..end).step_by(workers) {
+        for index in lo..hi {
             if failure.is_cancelled() {
                 break;
             }
-            let contribution = unsafe { function(index) };
+            let contribution = function(index);
             if candle_rt_exception_has() {
                 failure.record();
                 break;

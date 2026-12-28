@@ -27,7 +27,7 @@ impl RootPlan {
         }
         let instructions = || function.blocks.iter().flat_map(|block| &block.instructions);
         let mut written = vec![false; function.locals.len()];
-        if cannot_collect(function, math_wrappers) {
+        if no_live_roots_needed(function, math_wrappers, true) {
             values.fill(false);
             return Self {
                 values,
@@ -70,15 +70,21 @@ pub(super) fn verified_wrappers(functions: &[Function]) -> HashSet<&str> {
     let none = HashSet::new();
     functions
         .iter()
-        .filter(|f| f.name.starts_with("__reflect_") && cannot_collect(f, &none))
+        .filter(|f| f.name.starts_with("__reflect_") && no_live_roots_needed(f, &none, false))
         .map(|f| f.name.as_str())
         .collect()
 }
 
-/// Collection is cooperative. Only whitelist instructions that neither
-/// allocate Candle objects (including exceptions) nor call out to user code
-/// or reach a safepoint. Future instructions default to requiring roots.
-fn cannot_collect(function: &Function, math_wrappers: &HashSet<&str>) -> bool {
+/// A checked scalar array read does not allocate on success. On a bounds
+/// error the runtime may collect while building the exception, but has
+/// finished using the array. Elide roots only when that path immediately
+/// exits this frame. Never propagate this exemption to callers or wrappers:
+/// they can still have live references on the exceptional edge.
+fn no_live_roots_needed(
+    function: &Function,
+    math_wrappers: &HashSet<&str>,
+    allow_terminal_read: bool,
+) -> bool {
     if function.is_external
         || function.generator_resume
         || function.generator_close
@@ -98,17 +104,31 @@ fn cannot_collect(function: &Function, math_wrappers: &HashSet<&str>) -> bool {
         }
     }
     function.blocks.iter().all(|block| {
-        matches!(
+        if !matches!(
             block.terminator,
             Terminator::Return(_)
                 | Terminator::Jump(_)
                 | Terminator::Branch { .. }
                 | Terminator::ExceptionReturn
                 | Terminator::Unreachable
-        ) && block
-            .instructions
-            .iter()
-            .all(|op| safe_instruction(op, function, math_wrappers, &safe_divisors))
+        ) {
+            return false;
+        }
+        let mut instructions = block.instructions.as_slice();
+        if allow_terminal_read {
+            if let (
+                [prefix @ .., Instruction::ArrayGetFlat { .. }, Instruction::ExceptionHas { result }],
+                Terminator::Branch { condition, then_block, .. },
+            ) = (instructions, &block.terminator) {
+                if condition == result && function.blocks.get(*then_block as usize).is_some_and(|exit| {
+                    exit.id == *then_block && exit.instructions.is_empty()
+                        && matches!(exit.terminator, Terminator::ExceptionReturn)
+                }) {
+                    instructions = prefix;
+                }
+            }
+        }
+        instructions.iter().all(|op| safe_instruction(op, function, math_wrappers, &safe_divisors))
     })
 }
 

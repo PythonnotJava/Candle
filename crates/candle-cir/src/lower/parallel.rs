@@ -19,7 +19,8 @@ pub(super) struct ParallelForPlan {
 
 #[derive(Clone)]
 pub(super) struct ParallelForRun {
-    pub(super) function: String,
+    pub(super) task: ParallelTask,
+    pub(super) is_double: bool,
     pub(super) reduction: Option<String>,
     pub(super) reduction_op: Option<crate::ParallelReductionOp>,
 }
@@ -46,9 +47,8 @@ pub(super) struct SectionPlan {
 /// from the enclosing frame still becomes a closure, with zero captures — the
 /// runtime calls every task through the same `void f(env)` shape.
 ///
-/// (`parallel for` bodies stay capture-free: they are plain `void f(i)`
-/// functions because the runtime passes the loop index as their only
-/// argument.)
+/// A reduction with read-only captures also takes an environment, followed
+/// by the loop index. Plain loops retain their index-only calling convention.
 #[derive(Clone)]
 pub(super) struct ParallelTask {
     pub(super) function: String,
@@ -103,6 +103,7 @@ fn same_reduction_value(a: &Expression, b: &Expression) -> bool {
         }
         (Name(a), Name(b)) => a.text == b.text,
         (Integer { value: x, .. }, Integer { value: y, .. }) => x == y,
+        (Float { value: x, .. }, Float { value: y, .. }) => x == y,
         (Unary { operator: x, operand: a, .. }, Unary { operator: y, operand: b, .. }) => {
             x == y && !matches!(x, UnaryOperator::PreIncrement | UnaryOperator::PreDecrement)
                 && same_reduction_value(a, b)
@@ -298,21 +299,29 @@ pub(super) fn extract_parallel_tasks(
                     // Several reducible statements fan out into several runs
                     // (loop fission): each one gets its own worker-local fold.
                     let reductions = detect_reductions(&value.body, &variable.name.text);
+                    let targets: Vec<&str> = reductions.iter().flatten()
+                        .map(|(target, _, _)| target.as_str()).collect();
                     let mut runs = Vec::new();
-                    let mut push_run = |return_type_name: &str,
-                                        body: Block,
+                    let push_run = |return_type_name: &str,
+                                        mut body: Block,
                                         reduction_name: Option<String>,
                                         reduction_op: Option<crate::ParallelReductionOp>,
                                         next_id: &mut usize,
                                         generated: &mut Vec<Declaration>,
-                                        runs: &mut Vec<ParallelForRun>| {
+                                        runs: &mut Vec<ParallelForRun>| -> Result<(), LowerError> {
+                        let is_double = return_type_name == "double";
+                        let (captures, capture_types) = if reduction_name.is_some() {
+                            bind_parallel_captures(&mut body, &scope, Some(&variable.name.text), &targets, value.span)?
+                        } else {
+                            (Vec::new(), Vec::new())
+                        };
                         let name = format!("__parallel_for_task_{}", *next_id);
                         *next_id += 1;
                         generated.push(Declaration::Function(FunctionDeclaration {
                             annotations: Vec::new(),
-                            is_closure: false,
+                            is_closure: is_double || !captures.is_empty(),
                             is_external: false,
-                            closure_capture_types: vec![],
+                            closure_capture_types: capture_types.clone(),
                             mode: FunctionMode::Sync,
                             return_type: TypeRef {
                                 name: Name {
@@ -348,29 +357,32 @@ pub(super) fn extract_parallel_tasks(
                             span: value.span,
                         }));
                         runs.push(ParallelForRun {
-                            function: name,
+                            task: ParallelTask { function: name, captures, capture_types },
+                            is_double,
                             reduction: reduction_name,
                             reduction_op,
                         });
+                        Ok(())
                     };
-                    if let Some(reductions) = reductions {
+                    if let Some(reductions) = &reductions {
                         for (target, contribution, op) in reductions {
                             let body = Block {
                                 statements: vec![Statement::Return(ReturnStatement {
-                                    value: Some(contribution),
+                                    value: Some(contribution.clone()),
                                     span: value.body.span,
                                 })],
                                 span: value.body.span,
                             };
+                            let ty = scope.get(target).map(|ty| ty.name.text.as_str());
                             push_run(
-                                "int",
+                                if ty == Some("double") { "double" } else { "int" },
                                 body,
-                                Some(target),
-                                op,
+                                Some(target.clone()),
+                                *op,
                                 next_id,
                                 generated,
                                 &mut runs,
-                            );
+                            )?;
                         }
                     } else {
                         push_run(
@@ -381,7 +393,7 @@ pub(super) fn extract_parallel_tasks(
                             next_id,
                             generated,
                             &mut runs,
-                        );
+                        )?;
                     }
                     plans
                         .loops
@@ -578,27 +590,30 @@ fn describe_type(expression: &Expression, env: &HashMap<String, TypeRef>) -> Opt
     }
 }
 
-/// Builds the closure task for one section: collects the outer names the body
-/// reads, rewrites them to `ClosureCapture`, and emits the lifted function
-/// (`is_closure = true`, so its CIR signature starts with the hidden
-/// `__closure` pointer parameter).
-fn build_task(
-    section: &ParallelSection,
+fn bind_parallel_captures(
+    body: &mut Block,
     env: &HashMap<String, TypeRef>,
-    generated: &mut Vec<Declaration>,
-    next_id: &mut usize,
-) -> Result<ParallelTask, LowerError> {
-    let mut body = section.body.clone();
-    let locals = declared_names(&body);
+    loop_variable: Option<&str>,
+    targets: &[&str],
+    span: Span,
+) -> Result<(Vec<Expression>, Vec<TypeRef>), LowerError> {
+    let mut locals = declared_names(body);
+    if let Some(index) = loop_variable {
+        locals.insert(index.to_owned());
+    }
     let mut names = Vec::new();
-    collect_outer_names_block(&body, &mut names);
+    collect_outer_names_block(body, &mut names);
     let mut seen = HashSet::new();
     names.retain(|name| !locals.contains(name) && env.contains_key(name) && seen.insert(name.clone()));
+
+    if let Some(name) = names.iter().find(|n| targets.contains(&n.as_str())) {
+        return Err(error(format!("parallel reduction cannot read its own or another reduction target `{name}`")));
+    }
 
     // Writing an outer local from a section would be a data race: sections
     // really run concurrently. Reject it with a message that names the fix.
     let mut written = Vec::new();
-    collect_written_outer_names_block(&body, &locals, &mut written);
+    collect_written_outer_names_block(body, &locals, &mut written);
     if let Some(name) = written
         .iter()
         .find(|name| env.contains_key(*name))
@@ -617,7 +632,7 @@ fn build_task(
         .map(|name| {
             Expression::Name(Name {
                 text: name.clone(),
-                span: section.span,
+                span,
             })
         })
         .collect();
@@ -627,9 +642,26 @@ fn build_task(
             .enumerate()
             .map(|(index, name)| (name.clone(), (index, env[name].clone())))
             .collect();
-        rewrite_captures_block(&mut body, &slots);
+        rewrite_captures_block(body, &slots);
     }
 
+    Ok((captures, capture_types))
+}
+
+/// Builds the closure task for one section: collects the outer names the body
+/// reads, rewrites them to `ClosureCapture`, and emits the lifted function
+/// (`is_closure = true`, so its CIR signature starts with the hidden
+/// `__closure` pointer parameter).
+fn build_task(
+    section: &ParallelSection,
+    env: &HashMap<String, TypeRef>,
+    generated: &mut Vec<Declaration>,
+    next_id: &mut usize,
+) -> Result<ParallelTask, LowerError> {
+    let mut body = section.body.clone();
+    let (captures, capture_types) = bind_parallel_captures(
+        &mut body, env, None, &[], section.span,
+    )?;
     let name = format!("__parallel_task_{}", *next_id);
     *next_id += 1;
     generated.push(Declaration::Function(FunctionDeclaration {

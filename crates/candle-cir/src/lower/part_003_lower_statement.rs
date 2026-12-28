@@ -217,51 +217,55 @@ impl<'a> FunctionBuilder<'a> {fn lower_statement(&mut self, statement: &Statemen
         }
     }
 
+    fn parallel_environment(&mut self, task: &parallel::ParallelTask) -> Result<Option<ValueId>, LowerError> {
+        Ok(if task.captures.is_empty() {
+            None
+        } else {
+            let mut values = Vec::new();
+            let mut reference_mask = 0u64;
+            for (index, (capture, ty)) in task
+                .captures
+                .iter()
+                .zip(task.capture_types.iter())
+                .enumerate()
+            {
+                let capture_type = lower_type_with_classes(ty, self.class_ids)?;
+                if is_gc_reference(capture_type) && index < 64 {
+                    reference_mask |= 1u64 << index;
+                }
+                // Nested task plans were extracted before the outer body
+                // was rewritten. Resolve an inherited capture in its parent.
+                let forwarded = match capture {
+                    Expression::Name(name) => self.parallel_plans.capture_slots
+                        .get(&self.source.name.text)
+                        .and_then(|slots| slots.get(&name.text))
+                        .map(|&index| Expression::ClosureCapture {
+                            index, ty: ty.clone(), span: name.span,
+                        }),
+                    _ => None,
+                };
+                values.push(self.lower_expression_as(
+                    forwarded.as_ref().unwrap_or(capture), capture_type,
+                )?);
+            }
+            let result = self.value(CirType::Function);
+            self.emit(Instruction::ClosureNew {
+                result,
+                function: task.function.clone(),
+                captures: values,
+                reference_mask,
+            });
+            Some(result)
+        })
+    }
+
     fn lower_parallel(&mut self, statement: &ParallelStatement) -> Result<(), LowerError> {
         let plan = self.parallel_plans.sections.get(&parallel_plan_key(statement.span))
             .ok_or_else(|| error("parallel task plan missing"))?;
         // Capture inputs once, before any worker can publish a signal.
         let mut tasks = Vec::with_capacity(plan.tasks.len());
         for task in &plan.tasks {
-            let closure = if task.captures.is_empty() {
-                None
-            } else {
-                let mut values = Vec::new();
-                let mut reference_mask = 0u64;
-                for (index, (capture, ty)) in task
-                    .captures
-                    .iter()
-                    .zip(task.capture_types.iter())
-                    .enumerate()
-                {
-                    let capture_type = lower_type_with_classes(ty, self.class_ids)?;
-                    if is_gc_reference(capture_type) && index < 64 {
-                        reference_mask |= 1u64 << index;
-                    }
-                    // Nested task plans were extracted before the outer body
-                    // was rewritten. Resolve an inherited capture in its parent.
-                    let forwarded = match capture {
-                        Expression::Name(name) => self.parallel_plans.capture_slots
-                            .get(&self.source.name.text)
-                            .and_then(|slots| slots.get(&name.text))
-                            .map(|&index| Expression::ClosureCapture {
-                                index, ty: ty.clone(), span: name.span,
-                            }),
-                        _ => None,
-                    };
-                    values.push(self.lower_expression_as(
-                        forwarded.as_ref().unwrap_or(capture), capture_type,
-                    )?);
-                }
-                let result = self.value(CirType::Function);
-                self.emit(Instruction::ClosureNew {
-                    result,
-                    function: task.function.clone(),
-                    captures: values,
-                    reference_mask,
-                });
-                Some(result)
-            };
+            let closure = self.parallel_environment(task)?;
             tasks.push(crate::ParallelTaskCall {
                 function: task.function.clone(),
                 closure,
@@ -348,19 +352,23 @@ impl<'a> FunctionBuilder<'a> {fn lower_statement(&mut self, statement: &Statemen
                 .map(|name| self.lookup(name))
                 .transpose()?
                 .map(|local| {
-                    if self.local_type(local)? != CirType::Int {
-                        return Err(error(
-                            "parallel reduction currently requires an int target",
-                        ));
+                    let ty = self.local_type(local)?;
+                    if !matches!(ty, CirType::Int | CirType::Double) {
+                        return Err(error("parallel reduction requires an int or double target"));
+                    }
+                    if run.is_double != (ty == CirType::Double) {
+                        return Err(error("use an explicit int or double type for this parallel reduction"));
                     }
                     Ok(local)
                 })
                 .transpose()?;
             let id = self.next_parallel_run_id;
             self.next_parallel_run_id += 1;
+            let closure = self.parallel_environment(&run.task)?;
             self.emit(Instruction::ParallelForRun {
                 id,
-                function: run.function.clone(),
+                function: run.task.function.clone(),
+                closure,
                 start,
                 end,
                 reduction_local,

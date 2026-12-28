@@ -310,6 +310,9 @@ fn emit_module(module: &Module, module_name: &str, linkage: &str) -> Result<Stri
     writeln!(output, "declare i1 @candle_rt_parallel_run_deps(ptr, ptr, i64, ptr, i64)").unwrap();
     writeln!(output, "declare void @candle_rt_parallel_signal(i32)").unwrap();
     writeln!(output, "declare i1 @candle_rt_parallel_for(ptr, i64, i64)").unwrap();
+    for ty in ["double", "int"] {
+        writeln!(output, "declare i1 @candle_rt_parallel_fold_{ty}(ptr, ptr, i64, i64, ptr, i64)").unwrap();
+    }
     writeln!(
         output,
         "declare i1 @candle_rt_parallel_for_reduce_add(ptr, i64, i64, ptr)"
@@ -805,7 +808,8 @@ fn emit_function(
                 writeln!(output, "  %parallel_tasks_{id} = alloca [{count} x ptr], align 8").unwrap();
                 writeln!(output, "  %parallel_envs_{id} = alloca [{count} x ptr], align 8").unwrap();
             }
-            Instruction::ParallelForRun { id, reduction_local: Some(_), .. } => {
+            Instruction::ParallelForRun { id, closure: None, reduction_local: Some(local), .. }
+                if local_type(function, *local)? == CirType::Int => {
                 writeln!(output, "  %parallel_reduce_slot_{id} = alloca i64, align 8").unwrap();
             }
             _ => {}

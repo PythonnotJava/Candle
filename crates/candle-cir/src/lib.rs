@@ -733,6 +733,8 @@ pub enum Instruction {
     ParallelForRun {
         id: u32,
         function: String,
+        /// Environment for a reduction that captures read-only locals.
+        closure: Option<ValueId>,
         start: ValueId,
         end: ValueId,
         reduction_local: Option<LocalId>,

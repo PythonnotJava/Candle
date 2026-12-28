@@ -446,9 +446,12 @@ impl Instruction {
             | Unary { operand, .. } => {
                 visit(operand);
             }
-            ParallelForRun { start, end, .. } => {
+            ParallelForRun { start, end, closure, .. } => {
                 visit(start);
                 visit(end);
+                if let Some(env) = closure {
+                    visit(env);
+                }
             }
             VirtualCall {
                 object, arguments, ..

@@ -25,6 +25,26 @@ mod tests {
     }
 
     #[test]
+    fn only_terminal_array_errors_can_skip_local_roots() {
+        let mut f = int_function("__reflect_read", vec![
+            Instruction::Load { local: 0, result: 0 },
+            Instruction::ConstInt { result: 1, value: 0 },
+            Instruction::ArrayGetFlat { result: 2, array: 0, index: 1 },
+            Instruction::ExceptionHas { result: 3 },
+        ]);
+        f.value_types = vec![CirType::Object(42), CirType::Int, CirType::Double, CirType::Bool];
+        f.locals.push(Local { name: "array".into(), ty: CirType::Object(42), id: 0, mutable: false });
+        f.return_type = CirType::Double;
+        f.blocks[0].terminator = Terminator::Branch { condition: 3, then_block: 2, else_block: 1 };
+        f.blocks.push(BasicBlock { id: 1, instructions: vec![], terminator: Terminator::Return(Some(2)) });
+        f.blocks.push(BasicBlock { id: 2, instructions: vec![], terminator: Terminator::ExceptionReturn });
+        assert!(!RootPlan::new(&f, &Default::default()).locals);
+        assert!(roots::verified_wrappers(std::slice::from_ref(&f)).is_empty());
+        f.blocks[2].terminator = Terminator::Jump(1);
+        assert!(RootPlan::new(&f, &Default::default()).locals);
+    }
+
+    #[test]
     fn panum_reduction_passes_closure_and_initial_value() {
         let mut f = int_function("main", vec![
             Instruction::ConstInt { result: 0, value: 0 },
@@ -377,6 +397,7 @@ mod tests {
                             ],
                         },
                         Instruction::ParallelForRun {
+                            closure: None,
                             id: 1,
                             function: "loop_task".into(),
                             start: 0,
@@ -441,6 +462,7 @@ mod tests {
                             value: 100,
                         },
                         Instruction::ParallelForRun {
+                            closure: None,
                             id: 2,
                             function: "sum_task".into(),
                             start: 0,

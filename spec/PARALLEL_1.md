@@ -77,17 +77,22 @@ parallel for (int i = start; i < end; i++) {
 循环体提升为隐藏的 `void(int)` 任务函数。Runtime 使用固定 worker 团队进行 cyclic scheduling：
 worker `n` 从 `start + n` 开始，并以 worker 总数为步长继续领取迭代。
 
-循环体可以使用迭代变量。第一版已自动识别最常见的整数加法归约：
+循环体可以使用迭代变量。原生后端会识别 `int` 和 `double` 归约，按目标变量的类型计算和合并结果。下面的循环读取外层数组和缩放系数，最终得到 `5.25`。
 
 ```candle
-int total = 0;
-parallel for (int i = start; i < end; i++) {
-    total += contribution(i);
+Array<double> a = Array<double>.arange(1.0, 5.0, 1.0);
+double scale = 0.5;
+double total = 0.25;
+parallel for (int i = 0; i < 4; i++) {
+    total += a._get_flat(i) * scale;
 }
 ```
 
-编译器将贡献表达式提升为 `int(int)` 任务，Runtime 在每个 worker 内使用局部 subtotal，join 后再一次性合并回主线程的 `total`，避免共享原子热点。
-当前自动归约支持 `+=` / `-=` / `*=` / min / max，并支持**多变量归约**（循环体里多条可归约语句各生成一个任务，见 loop fission）。其他外层局部捕获仍然拒绝（任务必须是 capture-free 的）；共享计数器请用 `Class.staticAtomic.add(...)`。
+- 支持 `+=`、`-=`、`*=`，以及形如 `if (v < minimum) { minimum = v; }` 和 `if (v > maximum) { maximum = v; }` 的最小值和最大值归约。
+- 归约表达式可以只读捕获外层局部变量。不要在求值期间修改共享数据，也不能读取本轮或其他归约的目标变量。普通的非归约 `parallel for` 仍使用只接收下标的任务函数。
+- 每个 worker 处理连续区间并持有局部结果。合并时初值只参与一次，空区间保留初值。浮点加法和乘法的分组随线程数变化，末位可能与串行计算不同。
+- 同一个循环中的多个独立归约会分开执行，每条归约语句各遍历一次区间。参见[整数归约](../examples/parallel_reduction_ops.candle)和[混合类型归约](../examples/parallel_double.candle)。
+- 只要求整个数组之和时，直接使用 `a.sum()` 可以省去逐元素调用。可用 `python benchmarks/native/parallel_array.py --workers 12` 在同一份数据上比较五种求和方式。
 
 ## Join、异常与 GC 边界
 
@@ -102,7 +107,7 @@ parallel for (int i = start; i < end; i++) {
 
 - ~~更多 reduction 操作（乘法、min/max）~~ 已实现（乘法 / 减法 / min / max；见 `examples/parallel_reduction_ops.candle`）
 - ~~多变量归约~~ 已实现（loop fission，每条可归约语句一个 worker 任务）
-- ~~`atomic` 共享计数~~ 已实现（`Class.staticAtomic.add(1)`；局部变量持有的 AtomicInt 仍被 capture-free 规则拒绝）
+- ~~`atomic` 共享计数~~ 已实现（`Class.staticAtomic.add(1)`；非归约 parallel for 仍不支持捕获局部 AtomicInt）
 - ~~任务失败的 Candle 异常传播与组取消~~ 已实现（worker 记录异常 + `cancelled` 标志，join 后在发起线程重抛，可被 `try/catch` 捕获）
 - ~~跨线程 GC roots、safepoint 与 stop-the-world~~ 已实现（线程局部 pending-exception 槽注册为 GC root；safepoint 屏障由最后一个到达者执行 collect）
 

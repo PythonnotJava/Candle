@@ -50,6 +50,7 @@ struct FutureData {
 }
 
 struct ArrayData {
+    read_tag: std::sync::atomic::AtomicU64,
     // Each independently writable view owns a handle. A reader keeps an
     // immutable snapshot, without holding a lock across Candle callbacks.
     data: std::sync::RwLock<std::sync::Arc<Vec<f64>>>,
