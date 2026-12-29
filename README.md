@@ -1,4 +1,4 @@
-# Candle 0.1.0
+# Candle
 
 ---
 

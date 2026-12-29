@@ -91,14 +91,14 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 
 [[package]]
 name = "candle-ast"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "candle-source",
 ]
 
 [[package]]
 name = "candle-bind"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "candle-ast",
  "candle-source",
@@ -106,7 +106,7 @@ dependencies = [
 
 [[package]]
 name = "candle-cir"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "candle-ast",
  "candle-bind",
@@ -121,7 +121,7 @@ dependencies = [
 
 [[package]]
 name = "candle-cli"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "candle-ast",
  "candle-bind",
@@ -144,7 +144,7 @@ dependencies = [
 
 [[package]]
 name = "candle-codegen-llvm"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "candle-ast",
  "candle-cir",
@@ -153,7 +153,7 @@ dependencies = [
 
 [[package]]
 name = "candle-codegen-wasm"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "candle-ast",
  "candle-cir",
@@ -163,14 +163,14 @@ dependencies = [
 
 [[package]]
 name = "candle-diagnostics"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "candle-source",
 ]
 
 [[package]]
 name = "candle-generics"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "candle-ast",
  "candle-lexer",
@@ -180,7 +180,7 @@ dependencies = [
 
 [[package]]
 name = "candle-interpreter"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "candle-ast",
  "candle-lambda",
@@ -198,7 +198,7 @@ dependencies = [
 
 [[package]]
 name = "candle-lambda"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "candle-ast",
  "candle-source",
@@ -206,7 +206,7 @@ dependencies = [
 
 [[package]]
 name = "candle-lexer"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "candle-diagnostics",
  "candle-source",
@@ -214,7 +214,7 @@ dependencies = [
 
 [[package]]
 name = "candle-modules"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "candle-ast",
  "candle-bind",
@@ -226,7 +226,7 @@ dependencies = [
 
 [[package]]
 name = "candle-parser"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "candle-ast",
  "candle-diagnostics",
@@ -236,7 +236,7 @@ dependencies = [
 
 [[package]]
 name = "candle-runtime"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "candle-stdlib",
  "candle-typed-data",
@@ -249,7 +249,7 @@ dependencies = [
 
 [[package]]
 name = "candle-runtime-wasm"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "candle-runtime",
  "candle-wasm",
@@ -257,7 +257,7 @@ dependencies = [
 
 [[package]]
 name = "candle-semantic"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "candle-ast",
  "candle-diagnostics",
@@ -269,11 +269,11 @@ dependencies = [
 
 [[package]]
 name = "candle-source"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "candle-stdlib"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64",
  "candle-zlib",
@@ -289,15 +289,15 @@ dependencies = [
 
 [[package]]
 name = "candle-toolchain"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "candle-typed-data"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "candle-types"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "candle-ast",
  "candle-source",
@@ -305,7 +305,7 @@ dependencies = [
 
 [[package]]
 name = "candle-wasm"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "candle-typed-data",
@@ -315,7 +315,7 @@ dependencies = [
 
 [[package]]
 name = "candle-xml"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "encoding_rs",
  "serde_json",
@@ -324,7 +324,7 @@ dependencies = [
 
 [[package]]
 name = "candle-zlib"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "candle-typed-data",
  "zlib-rs",
