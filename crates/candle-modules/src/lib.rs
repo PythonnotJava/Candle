@@ -762,17 +762,55 @@ pub fn load_web_with_sdk(entry: impl AsRef<Path>, sdk: &Path) -> Result<ModuleGr
     loader.load(entry.as_ref())
 }
 
+/// Load a browser project and its SDK from a closed, read-only file map.
+/// Paths are relative to the virtual root, e.g. "project/main.candle" and
+/// "sdk/lib/core/bytes.candle". Never fall back to the host filesystem.
+pub fn load_web_sources(
+    entry: &Path,
+    files: &HashMap<PathBuf, String>,
+) -> Result<ModuleGraph, String> {
+    let mut loader = Loader::new(Some(Path::new("sdk")), None);
+    loader.files = Files(Some(files));
+    loader.web = true;
+    loader.load(entry)
+}
+
+#[derive(Clone, Copy, Default)]
+struct Files<'a>(Option<&'a HashMap<PathBuf, String>>);
+
+impl Files<'_> {
+    fn contains(self, path: &Path) -> bool {
+        self.0.map_or_else(|| path.is_file(), |map| map.contains_key(path))
+    }
+
+    fn resolve(self, path: &Path) -> Result<PathBuf, String> {
+        if self.0.is_none() {
+            return normalize(path);
+        }
+        self.contains(path).then(|| path.to_owned())
+            .ok_or_else(|| format!("missing module {}", path.display()))
+    }
+
+    fn read(self, path: &Path) -> Result<String, String> {
+        if let Some(map) = self.0 {
+            return map.get(path).cloned().ok_or_else(|| format!("missing module {}", path.display()));
+        }
+        fs::read_to_string(path)
+            .map_err(|error| format!("cannot read module {}: {error}", path.display()))
+    }
+}
+
 /// Use the same SDK as explicit standard imports, even when the entry file
 /// lives under another checkout. Standalone loaders can discover a local SDK.
-fn prelude_paths<'a>(entry: &'a Path, sdk: Option<&'a Path>) -> Vec<PathBuf> {
+fn prelude_paths(entry: &Path, sdk: Option<&Path>, files: Files<'_>) -> Vec<PathBuf> {
     let mut found = Vec::new();
     for directory in sdk.into_iter().chain(entry.ancestors().skip(1)) {
         let lib = directory.join("lib");
-        if lib.join(PRELUDE_FILES[0]).exists() {
+        if files.contains(&lib.join(PRELUDE_FILES[0])) {
             for relative in PRELUDE_FILES {
                 let candidate = lib.join(relative);
-                if candidate.exists() {
-                    if let Ok(normalized) = normalize(&candidate) {
+                if files.contains(&candidate) {
+                    if let Ok(normalized) = files.resolve(&candidate) {
                         found.push(normalized);
                     }
                 }
@@ -783,7 +821,8 @@ fn prelude_paths<'a>(entry: &'a Path, sdk: Option<&'a Path>) -> Vec<PathBuf> {
     found
 }
 
-struct Loader {
+struct Loader<'a> {
+    files: Files<'a>,
     web: bool,
     sdk: Option<PathBuf>,
     package_roots: Vec<PathBuf>,
@@ -794,7 +833,7 @@ struct Loader {
     next_file: u32,
 }
 
-impl Loader {
+impl Loader<'_> {
     fn new(sdk: Option<&Path>, candle_lib: Option<&OsStr>) -> Self {
         // All imports, including transitive dependencies, use the same roots.
         // An explicitly configured but missing directory must not select a
@@ -810,6 +849,7 @@ impl Loader {
             }
         }
         Self {
+            files: Files::default(),
             web: false,
             sdk: sdk.map(Path::to_path_buf),
             package_roots,
@@ -822,11 +862,11 @@ impl Loader {
     }
 
     fn load(mut self, entry: &Path) -> Result<ModuleGraph, String> {
-        let path = normalize(entry)?;
+        let path = self.files.resolve(entry)?;
         let entry = self.load_module(&path)?;
         // Prelude modules are loaded after the entry so the entry keeps its
         // own un-mangled top-level names.
-        for prelude in prelude_paths(&path, self.sdk.as_deref()) {
+        for prelude in prelude_paths(&path, self.sdk.as_deref(), self.files) {
             match self.load_module(&prelude) {
                 Ok(id) => {
                     if let Some(module) = self.modules.iter_mut().find(|item| item.id == id) {
@@ -843,7 +883,7 @@ impl Loader {
                 }
             }
         }
-        if std::env::var_os("CANDLE_TRACE_PRELUDE").is_some() {
+        if self.files.0.is_none() && std::env::var_os("CANDLE_TRACE_PRELUDE").is_some() {
             for module in &self.modules {
                 if module.prelude {
                     eprintln!(
@@ -866,12 +906,11 @@ impl Loader {
         if let Some(id) = self.by_path.get(path) {
             return Ok(id.clone());
         }
-        let path = normalize(path)?;
+        let path = self.files.resolve(path)?;
         if let Some(id) = self.by_path.get(&path) {
             return Ok(id.clone());
         }
-        let text = fs::read_to_string(&path)
-            .map_err(|error| format!("cannot read module `{}`: {error}", path.display()))?;
+        let text = self.files.read(&path)?;
         let file_id = FileId(self.next_file);
         self.next_file += 1;
         let source = SourceFile::new(file_id, path.to_string_lossy().into_owned(), text);
@@ -899,10 +938,11 @@ impl Loader {
                 import.path.iter().map(|part| part.text.as_str()),
                 &self.package_roots,
                 self.sdk.as_deref(),
+                self.files,
             )?;
             let dependency = if self.web {
                 let adapter = dependency.with_extension("web.candle");
-                if adapter.is_file() {
+                if self.files.contains(&adapter) {
                     adapter
                 } else {
                     dependency
@@ -938,6 +978,7 @@ fn resolve_import<'a>(
     parts: impl Iterator<Item = &'a str>,
     package_roots: &[PathBuf],
     sdk: Option<&Path>,
+    files: Files<'_>,
 ) -> Result<PathBuf, String> {
     let parts: Vec<_> = parts.collect();
     let package = parts.first().ok_or("empty import path")?;
@@ -945,7 +986,7 @@ fn resolve_import<'a>(
     let mut local = base.to_path_buf();
     local.extend(&parts[..parts.len() - 1]);
     local.push(&filename);
-    if local.is_file() {
+    if files.contains(&local) {
         return Ok(local);
     }
 
@@ -960,9 +1001,9 @@ fn resolve_import<'a>(
     // Stale CANDLE_LIB copies must not replace individual parts of the library.
     if let Some(root) = sdk {
         let directory = root.join("lib").join(package);
-        if directory.join(format!("{package}.candle")).is_file() {
+        if files.contains(&directory.join(format!("{package}.candle"))) {
             let file = directory.join(&member);
-            if file.is_file() {
+            if files.contains(&file) {
                 return Ok(file);
             }
             return Err(format!("cannot resolve SDK module `{}` at {}", parts.join("."), file.display()));
@@ -970,7 +1011,7 @@ fn resolve_import<'a>(
     }
     for root in package_roots {
         let file = root.join(package).join("lib").join(&member);
-        if file.is_file() {
+        if files.contains(&file) {
             return Ok(file);
         }
     }
@@ -978,10 +1019,10 @@ fn resolve_import<'a>(
     let local_std = base
         .ancestors()
         .map(|p| p.join("lib"))
-        .find(|p| p.join(PRELUDE_FILES[0]).is_file());
+        .find(|p| files.contains(&p.join(PRELUDE_FILES[0])));
     for lib in sdk.map(|root| root.join("lib")).into_iter().chain(local_std) {
         let file = lib.join(package).join(&member);
-        if file.is_file() {
+        if files.contains(&file) {
             return Ok(file);
         }
     }
@@ -1024,6 +1065,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn virtual_web_projects_resolve_siblings_adapters_and_sdk_without_disk_fallback() {
+        let entry = Path::new("project/main.candle");
+        let mut files = HashMap::from([
+            (entry.to_owned(), "import helper; import util; int main() {return 0;}".to_owned()),
+            (PathBuf::from("project/helper.candle"), "int a() => 1;".into()),
+            (PathBuf::from("project/helper.web.candle"), "int a() => 2;".into()),
+            (PathBuf::from("sdk/lib/util/util.candle"), "int b() => 3;".into()),
+            (PathBuf::from("sdk/lib/core/tostring.candle"), String::new()),
+        ]);
+        let graph = load_web_sources(entry, &files).unwrap();
+        assert!(graph.diagnostics.is_empty());
+        assert_eq!(graph.modules.len(), 4);
+        assert!(graph.modules.iter().any(|m| m.path.ends_with("helper.web.candle")));
+        assert!(graph.modules.iter().any(|m| m.prelude));
+        files.remove(Path::new("project/helper.candle"));
+        assert!(load_web_sources(entry, &files).is_err());
+        assert!(load_web_sources(Path::new("Cargo.toml"), &files).is_err());
+    }
+
+    #[test]
     fn module_ids_use_file_stems() {
         assert_eq!(module_name(Path::new("src/math.candle")), "math");
     }
@@ -1041,11 +1102,11 @@ mod tests {
             }
         }
         let imported = resolve_import(
-            entry.parent().unwrap(), ["panum", "array_bootstrap"].into_iter(), &[], Some(&sdk),
+            entry.parent().unwrap(), ["panum", "array_bootstrap"].into_iter(), &[], Some(&sdk), Files::default(),
         ).unwrap();
         let imported = normalize(&imported).unwrap();
-        assert!(prelude_paths(&entry, Some(&sdk)).contains(&imported));
-        assert!(!prelude_paths(&entry, None).contains(&imported));
+        assert!(prelude_paths(&entry, Some(&sdk), Files::default()).contains(&imported));
+        assert!(!prelude_paths(&entry, None, Files::default()).contains(&imported));
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -1064,7 +1125,7 @@ mod tests {
                     fs::write(candidate, "").unwrap();
                 }
                 let parts = std::iter::once(name).chain((name != member).then_some(member));
-                let result = resolve_import(&root, parts, std::slice::from_ref(&packages), Some(&sdk));
+                let result = resolve_import(&root, parts, std::slice::from_ref(&packages), Some(&sdk), Files::default());
                 assert_eq!(result.unwrap(), standard);
             }
         }
@@ -1183,7 +1244,7 @@ mod tests {
         let module_dir = scratch.join("pkgs/mini");
         fs::create_dir_all(&module_dir).unwrap();
         fs::write(module_dir.join("util.candle"), "// util").unwrap();
-        let result = resolve_import(&scratch, ["mini", "util"].into_iter(), &[scratch.join("pkgs")], None);
+        let result = resolve_import(&scratch, ["mini", "util"].into_iter(), &[scratch.join("pkgs")], None, Files::default());
         assert!(result.unwrap_err().contains("mini.util"));
         let _ = fs::remove_dir_all(&scratch);
     }

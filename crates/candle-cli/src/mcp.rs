@@ -27,6 +27,17 @@ pub fn prepare(
     unit: &mut CompilationUnit,
     serve: bool,
 ) -> Result<Option<SourceFile>, String> {
+    prepare_with_call(graph, unit, serve, None)
+}
+
+/// A local invocation uses the same declaration checks, generated argument
+/// codecs and result serialization as the native MCP dispatch loop.
+pub(crate) fn prepare_with_call(
+    graph: &ModuleGraph,
+    unit: &mut CompilationUnit,
+    serve: bool,
+    call: Option<&Value>,
+) -> Result<Option<SourceFile>, String> {
     let entry = unit.span.file;
     let mut functions = HashMap::new();
     let mut classes = HashMap::new();
@@ -119,6 +130,34 @@ pub fn prepare(
     if !serve {
         return Ok(None);
     }
+    if let Some(call) = call {
+        let tool = call["name"].as_str().ok_or("missing tool name")?;
+        let info = catalog.get(tool).ok_or_else(|| format!("unknown MCP tool: {tool}"))?;
+        let schema = &info["tool"]["inputSchema"];
+        let mut args = call["arguments"].clone();
+        if let Some(obj) = args.as_object_mut() {
+            for (key, val) in info["defaults"].as_object().into_iter().flatten() {
+                obj.entry(key).or_insert_with(|| val.clone());
+            }
+        }
+        candle_stdlib::mcp_schema::validate(&args, schema, "arguments")?;
+        let doc = json!({"args": args}).to_string();
+        let input = json!(doc);
+        let index = &info["index"];
+        let source = format!(r#"
+            {}
+            int main() {{
+                JsonDoc doc = Json.parse({input});
+                try {{
+                    print(__cmTool{index}(doc.get("args")));
+                }} final {{
+                    doc.release();
+                }}
+                return 0;
+            }}
+        "#, builder.helpers);
+        return install_adapter(unit, source);
+    }
     let name = graph
         .source(entry)
         .and_then(|source| std::path::Path::new(source.name()).file_stem())
@@ -160,6 +199,10 @@ pub fn prepare(
     "#,
         builder.helpers, builder.cleanup, dispatch
     );
+    install_adapter(unit, source)
+}
+
+fn install_adapter(unit: &mut CompilationUnit, source: String) -> Result<Option<SourceFile>, String> {
     let file = SourceFile::new(FileId(u32::MAX - 1), "<MCP adapter>", source);
     let tokens = candle_lexer::lex(file.id(), file.text());
     let parsed = candle_parser::parse(file.text(), &tokens.tokens);

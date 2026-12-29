@@ -137,6 +137,7 @@ dependencies = [
  "candle-parser",
  "candle-semantic",
  "candle-source",
+ "candle-stdlib",
  "candle-toolchain",
  "candle-types",
  "serde_json",

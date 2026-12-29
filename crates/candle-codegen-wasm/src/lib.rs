@@ -7,6 +7,10 @@ use std::collections::{HashMap, HashSet};
 use wasm_encoder::{BlockType, Encode, Instruction as W, MemArg, ValType as V};
 
 mod browser;
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+mod preview;
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+pub use preview::preview;
 pub use browser::browser_script;
 mod flow;
 mod linker;
