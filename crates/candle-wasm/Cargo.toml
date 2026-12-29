@@ -1,0 +1,12 @@
+[package]
+name = "candle-wasm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version = "1.88"
+
+[dependencies]
+candle-typed-data.workspace = true
+anyhow = "1"
+scoped-tls-hkt = "0.1.5"
+wasmtime = { version = "36.0.25", default-features = false, features = ["runtime", "std", "cranelift", "wat"] }

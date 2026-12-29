@@ -1,0 +1,121 @@
+import wasm.native;
+
+/// A validation failure, linking error, guest trap or invalid host operation.
+class WasmError inherit Exception {
+    /// Keep the underlying diagnostic in the inherited message field.
+    WasmError(String message) : super(message);
+}
+
+/// Internal helpers for synchronous, per-operation errors.
+final class WasmResult {
+    /// Pass through a successful handle or raise the operation's own error.
+    static Object check(Object value) {
+        String message = cw_error(value);
+        if (message != "") { throw WasmError(message); }
+        return value;
+    }
+
+    /// Read a checked integer metadata result.
+    static int number(Object value) => cw_value(WasmResult.check(value), 0, false);
+
+    /// Read a checked text result.
+    static String text(Object value) => cw_text(WasmResult.check(value));
+}
+
+/// Per-instance limits. A new budget is granted for each call and for startup.
+final class WasmConfig {
+    /// Maximum bytes in the guest memory. The default is 64 MiB.
+    int maxMemory = 67108864;
+    /// Maximum number of elements in each guest table.
+    int maxTableElements = 100000;
+    /// Positive instruction budget in Wasmtime fuel units.
+    int fuel = 50000000;
+    /// Optional approximate time limit in milliseconds. Zero disables the clock.
+    int timeoutMs = 0;
+}
+
+/// Explicit opt-in to the bounded WASI Preview 1 console and argument subset.
+final class WasiConfig {
+    /// Allow WASI realtime and monotonic clock reads, including guest timers.
+    bool clocks = false;
+    /// Command line arguments, including the program name if required.
+    List<String> args;
+    /// Construct a console without filesystem, networking or inherited environment.
+    WasiConfig() { this.args = List<String>(); }
+
+    /// Encode one argument per line without silently splitting user strings.
+    String encode() {
+        StringBuffer text = StringBuffer();
+        for (String item in this.args) {
+            if (item.contains("\n") || item.contains("\r") || item.contains("" + chr(0))) {
+                throw WasmError("WASI arguments cannot contain NUL or line breaks");
+            }
+            text.write(item);
+            text.write("\n");
+        }
+        return text.toString();
+    }
+}
+
+/// Scalar WebAssembly types supported by the Candle calling convention.
+final class WasmType {
+    /// Signed 32-bit integer.
+    static final int i32 = 1;
+    /// Signed 64-bit integer.
+    static final int i64 = 2;
+    /// Single precision floating point.
+    static final int f32 = 3;
+    /// Double precision floating point.
+    static final int f64 = 4;
+}
+
+/// A typed numeric input, output or global value with an exact bit representation.
+final class WasmValue {
+    /// Type code from WasmType.
+    final int kind;
+    /// Raw payload, with signed extension for i32 values.
+    final int bits;
+    /// Bind an explicit tag and payload.
+    WasmValue(this.kind, this.bits);
+
+    /// Pack a signed i32 and reject accidental truncation.
+    static WasmValue i32(int value) {
+        if (value < -2147483648 || value > 2147483647) { throw WasmError("i32 value out of range"); }
+        return WasmValue(1, value);
+    }
+    /// Pack a signed i64 with no floating-point conversion.
+    static WasmValue i64(int value) => WasmValue(2, value);
+    /// Round to IEEE binary32.
+    static WasmValue f32(double value) => WasmValue(3, cw_bits(value, true));
+    /// Preserve the binary64 payload.
+    static WasmValue f64(double value) => WasmValue(4, cw_bits(value, false));
+    /// Require an integer result.
+    int asInt() {
+        if (this.kind != 1 && this.kind != 2) { throw WasmError("expected an integer result"); }
+        return this.bits;
+    }
+    /// Require a floating-point result.
+    double asDouble() {
+        if (this.kind != 3 && this.kind != 4) { throw WasmError("expected a floating-point result"); }
+        return cw_float(this.bits, this.kind == 3);
+    }
+    /// Read one scalar from the managed result of a call.
+    static WasmValue at(Object result, int index) {
+        if (index < 0 || index >= cw_count(result)) { throw WasmError("result index out of bounds"); }
+        return WasmValue(cw_value(result, index, true), cw_value(result, index, false));
+    }
+}
+
+/// Public import and export metadata.
+final class WasmSymbol {
+    /// Name of the importing namespace, empty for exports.
+    final String moduleName;
+    /// Name of the function, global, memory or table.
+    final String name;
+    /// Category of this symbol.
+    final String kind;
+    /// Parameter and result types for functions, scalar type for globals.
+    final String signature;
+    /// Construct immutable metadata from the compiled module.
+    WasmSymbol(this.moduleName, this.name, this.kind, this.signature);
+}

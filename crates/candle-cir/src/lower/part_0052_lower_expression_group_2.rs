@@ -605,7 +605,7 @@ impl<'a> FunctionBuilder<'a> {
                     } else {
                         self.emit(Instruction::FileLastModified { result, path });
                     }
-                    self.check_pending_exception_now();
+                    self.propagate_pending_exception_now()?;
                     return Ok(result);
                 }
                 if member.text == "hashCode" {
@@ -791,7 +791,7 @@ impl<'a> FunctionBuilder<'a> {
                         object,
                         index,
                     });
-                    self.check_pending_exception_now();
+                    self.propagate_pending_exception_now()?;
                     return Ok(result);
                 }
                 let CirType::Object(class_id) = self.expression_type(object)? else {
@@ -824,7 +824,7 @@ impl<'a> FunctionBuilder<'a> {
                         object,
                         key,
                     });
-                    self.check_pending_exception_now();
+                    self.propagate_pending_exception_now()?;
                     return Ok(result);
                 }
                 let element = class
@@ -838,7 +838,7 @@ impl<'a> FunctionBuilder<'a> {
                     object,
                     index,
                 });
-                self.check_pending_exception_now();
+                self.propagate_pending_exception_now()?;
                 Ok(result)
             }
             Expression::TypeAssert {

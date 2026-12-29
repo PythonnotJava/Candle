@@ -1,0 +1,263 @@
+/// YAML regression tests for both execution backends.
+import yaml.yaml;
+
+/// Fail a YAML assertion with a short label.
+void verifyYaml(bool ok, String label) {
+    if (!ok) {
+        throw YamlError("yaml regression: " + label, 0, 0);
+    }
+}
+
+/// Make line breaks visible in comparisons.
+String esc(String text) => text.replaceAll("\n", "\\n");
+
+/// Check scalar type inference.
+void scalarKinds() {
+    YValue doc = Yaml.parse("a: null\nb: ~\nc: true\nd: false\ne: 42\nf: 3.5\n"
+        + "g: hello\nh: \"42\"\ni: 'quoted'\nj: 0x1F\nk: 0o17\nl: -7\n");
+    verifyYaml(doc.get("a").isNull() && doc.get("b").isNull(), "null");
+    verifyYaml(doc.get("c").asBool() && !doc.get("d").asBool(), "bool");
+    verifyYaml(doc.get("e").isInt() && doc.get("e").asInt() == 42, "int");
+    verifyYaml(doc.get("f").isFloat() && doc.get("f").asDouble() > 3.4, "float");
+    verifyYaml(doc.get("g").isStr() && doc.get("g").asStr() == "hello", "string");
+    verifyYaml(doc.get("h").isStr() && doc.get("h").asStr() == "42", "quoted number stays string");
+    verifyYaml(doc.get("i").asStr() == "quoted", "single quote");
+    verifyYaml(doc.get("j").asInt() == 31, "hex");
+    verifyYaml(doc.get("k").asInt() == 15, "octal");
+    verifyYaml(doc.get("l").asInt() == -7, "negative");
+    verifyYaml(doc.get("missing").isNull(), "missing key is null");
+    verifyYaml(doc.has("a") && !doc.has("zzz"), "has");
+    verifyYaml(doc.keys()[0] == "a", "key order preserved");
+}
+
+/// Exercise nested mappings.
+void nesting() {
+    YValue doc = Yaml.parse("server:\n  host: localhost\n  port: 8080\n  tls: false\n");
+    verifyYaml(doc.path("server.host").asStr() == "localhost", "nested host");
+    verifyYaml(doc.path("server.port").asInt() == 8080, "nested port");
+    verifyYaml(doc.path("server.tls").asBool() == false, "nested bool");
+    verifyYaml(doc.path("server.missing").isNull(), "missing path");
+
+    String deep = "a:\n  b:\n    c:\n      d: 1\n      e: 2\n    f: 3\n  g: 4\n";
+    YValue d = Yaml.parse(deep);
+    verifyYaml(d.path("a.b.c.d").asInt() == 1 && d.path("a.b.c.e").asInt() == 2, "deep");
+    verifyYaml(d.path("a.b.f").asInt() == 3 && d.path("a.g").asInt() == 4, "deep sibling");
+}
+
+/// Read scalar and mapping sequences.
+void sequences() {
+    YValue seq = Yaml.parse("items:\n  - one\n  - two\n  - three\n");
+    verifyYaml(seq.get("items").isSeq() && seq.get("items").size() == 3, "seq size");
+    verifyYaml(seq.path("items.1").asStr() == "two", "seq index");
+    verifyYaml(seq.path("items.9").isNull(), "seq out of range");
+
+    YValue top = Yaml.parse("- a\n- b\n- c\n");
+    verifyYaml(top.isSeq() && top.size() == 3 && top.items[2].asStr() == "c", "top-level seq");
+
+    YValue users = Yaml.parse("users:\n  - name: alice\n    age: 30\n  - name: bob\n    age: 25\n");
+    verifyYaml(users.path("users.0.name").asStr() == "alice", "seq of maps 0");
+    verifyYaml(users.path("users.1.age").asInt() == 25, "seq of maps 1");
+
+    YValue matrix = Yaml.parse("m:\n  - [1, 2]\n  - [3, 4]\n");
+    verifyYaml(matrix.path("m.0.0").asInt() == 1 && matrix.path("m.1.1").asInt() == 4, "nested seq");
+
+    YValue empty = Yaml.parse("l: []\nm: {}\n");
+    verifyYaml(empty.get("l").isSeq() && empty.get("l").size() == 0, "empty seq");
+    verifyYaml(empty.get("m").isMap() && empty.get("m").size() == 0, "empty map");
+}
+
+/// Read inline and multiline collections.
+void flowStyle() {
+    YValue f = Yaml.parse("point: [1, 2, 3]\nobj: {a: 1, b: two}\n");
+    verifyYaml(f.get("point").isSeq() && f.get("point").size() == 3, "flow seq");
+    verifyYaml(f.get("point").items[1].asInt() == 2, "flow seq item");
+    verifyYaml(f.get("obj").isMap() && f.get("obj").get("a").asInt() == 1, "flow map");
+    verifyYaml(f.get("obj").get("b").asStr() == "two", "flow map string");
+
+    // Continue a flow collection across lines.
+    YValue multi = Yaml.parse("list: [\n  1,\n  2,\n  3\n]\n");
+    verifyYaml(multi.get("list").size() == 3, "multi-line flow");
+}
+
+/// Check literal and folded blocks.
+void blockScalars() {
+    YValue literal = Yaml.parse("text: |\n  line one\n  line two\n");
+    verifyYaml(esc(literal.get("text").asStr()) == "line one\\nline two\\n", "literal block");
+
+    YValue strip = Yaml.parse("text: |-\n  a\n  b\n");
+    verifyYaml(esc(strip.get("text").asStr()) == "a\\nb", "literal strip");
+
+    YValue folded = Yaml.parse("text: >\n  hello\n  world\n");
+    verifyYaml(esc(folded.get("text").asStr()) == "hello world\\n", "folded block");
+}
+
+/// Distinguish comments from quoted text.
+void quotesAndComments() {
+    YValue doc = Yaml.parse("# leading comment\nkey: \"quoted # not comment\"\n"
+        + "other: 1  # trailing\n\n# another\nlast: x\n");
+    verifyYaml(doc.get("key").asStr() == "quoted # not comment", "comment in quotes");
+    verifyYaml(doc.get("other").asInt() == 1, "trailing comment");
+    verifyYaml(doc.get("last").asStr() == "x", "after blank+comment");
+
+    YValue esc2 = Yaml.parse("a: \"line\\nbreak\"\nb: 'it''s'\nc: \"tab\\there\"\n");
+    verifyYaml(esc(esc2.get("a").asStr()) == "line\\nbreak", "double quote escape");
+    verifyYaml(esc2.get("b").asStr() == "it's", "single quote escape");
+
+    YValue quotedKeys = Yaml.parse("\"my key\": 1\n'two': 2\n");
+    verifyYaml(quotedKeys.get("my key").asInt() == 1 && quotedKeys.get("two").asInt() == 2, "quoted keys");
+}
+
+/// Resolve aliases to earlier anchors.
+void anchors() {
+    YValue doc = Yaml.parse("base: &b\n  x: 1\nref: *b\n");
+    verifyYaml(doc.path("base.x").asInt() == 1, "anchor value");
+    verifyYaml(doc.path("ref.x").asInt() == 1, "alias resolves");
+}
+
+/// Check serialization and reparsing.
+void writing() {
+    YValue doc = Yaml.parse("a:\n  b: [1, 2]\nlist:\n  - x\n  - y\nnote: |\n  line a\n  line b\n");
+    String text = Yaml.dump(doc);
+    verifyYaml(text.indexOf("a:") >= 0, "dump has key");
+    verifyYaml(text.indexOf("- x") >= 0, "dump has seq item");
+    verifyYaml(text.indexOf("b:") >= 0, "dump nested");
+
+    YValue back = Yaml.parse(text);
+    verifyYaml(back.path("a.b.0").asInt() == 1, "round trip int");
+    verifyYaml(back.path("list.1").asStr() == "y", "round trip seq");
+    verifyYaml(esc(back.get("note").asStr()) == "line a\\nline b\\n", "round trip block");
+
+    // Keep ambiguous strings quoted.
+    verifyYaml(Yaml.dump(YValue.ofStr("true")).indexOf("\"") >= 0, "quotes bool-like string");
+    verifyYaml(Yaml.dump(YValue.ofStr("42")).indexOf("\"") >= 0, "quotes number-like string");
+    verifyYaml(Yaml.dump(YValue.ofFloat(3.0)).indexOf("3.0") >= 0, "float keeps decimal");
+
+    // Construct values programmatically.
+    YValue built = YValue.ofMap();
+    built.put("name", YValue.ofStr("candle"));
+    built.put("count", YValue.ofInt(3));
+    built.put("ok", YValue.ofBool(true));
+    YValue list = YValue.ofSeq();
+    list.add(YValue.ofInt(1));
+    list.add(YValue.ofInt(2));
+    built.put("nums", list);
+    String builtText = Yaml.dump(built);
+    YValue reparsed = Yaml.parse(builtText);
+    verifyYaml(reparsed.get("name").asStr() == "candle", "built name");
+    verifyYaml(reparsed.get("count").asInt() == 3, "built count");
+    verifyYaml(reparsed.get("nums").size() == 2, "built seq");
+}
+
+/// Verify edits and insertion order.
+void editing() {
+    YValue doc = Yaml.parse("count: 1\ntags: [a]\nserver:\n  port: 80\n");
+    doc.put("count", YValue.ofInt(5));
+    doc.path("server").put("port", YValue.ofInt(443));
+    doc.get("tags").add(YValue.ofStr("b"));
+    verifyYaml(doc.get("count").asInt() == 5, "edit int");
+    verifyYaml(doc.path("server.port").asInt() == 443, "edit nested");
+    verifyYaml(doc.get("tags").size() == 2, "edit append");
+    // Replacing a value must retain its original position.
+    doc.put("count", YValue.ofInt(9));
+    verifyYaml(doc.keys().length == 3 && doc.keys()[0] == "count", "overwrite keeps order");
+}
+
+/// Read streams of documents.
+void multiDocument() {
+    List<YValue> docs = Yaml.parseAll("---\na: 1\n---\nb: 2\n");
+    verifyYaml(docs.length == 2, "two documents");
+    verifyYaml(docs[0].get("a").asInt() == 1, "first document");
+    verifyYaml(docs[1].get("b").asInt() == 2, "second document");
+
+    List<YValue> single = Yaml.parseAll("x: 1\n");
+    verifyYaml(single.length == 1, "single document");
+}
+
+/// Check malformed input and error reporting.
+void errorPath() {
+    YamlParseResult bad = Yaml.tryParse("a: [1, 2\n");
+    verifyYaml(!bad.valid() && bad.error != null, "unterminated flow");
+    verifyYaml(bad.error.message.length > 0, "error message");
+    verifyYaml(bad.error.line >= 1, "error line");
+
+    YamlParseResult good = Yaml.tryParse("a: 1\n");
+    verifyYaml(good.valid() && good.value.get("a").asInt() == 1, "tryParse ok");
+
+    YamlParseResult unknownAlias = Yaml.tryParse("a: *nope\n");
+    verifyYaml(!unknownAlias.valid(), "unknown alias");
+}
+
+/// Exercise scalar conversions.
+void conversions() {
+    verifyYaml(YValue.ofStr("123").asInt() == 123, "str to int");
+    verifyYaml(YValue.ofStr("-45").asInt() == -45, "neg str to int");
+    verifyYaml(YValue.ofStr("3.5").asDouble() > 3.4, "str to double");
+    verifyYaml(YValue.ofStr("true").asBool(), "str to bool");
+    verifyYaml(YValue.ofStr("yes").asBool(), "yes is bool-ish");
+    verifyYaml(YValue.ofInt(7).asStr() == "7", "int to str");
+    verifyYaml(YValue.ofBool(true).asStr() == "true", "bool to str");
+    verifyYaml(YValue.ofInt(5).asDouble() == 5.0, "int to double");
+    verifyYaml(YValue.ofFloat(3.9).asInt() == 3, "float to int truncates");
+    verifyYaml(YValue.ofStr("notanumber").asInt() == 0, "bad int is 0");
+    verifyYaml(YValue.nullValue().asStr() == "", "null to str");
+}
+
+/// Verify progress on malformed input and lossless handling of tricky scalar forms.
+void roundTripEdges() {
+    for (String bad in ["v: [1}", "v: {a: 1]", "v: [1,,3]", "v: [1] x", "v: 'open", "a: 1\na: 2", "x: 1\n  b: 2", "n: \"\\uGGGG\""]) {
+        verifyYaml(!Yaml.tryParse(bad).valid(), "reject " + bad);
+    }
+    verifyYaml(!Yaml.tryParse("v: \"\\u12\"").valid(), "short Unicode escape");
+    verifyYaml(!Yaml.tryParse("v: \"\\U00110000\"").valid(), "invalid scalar");
+    verifyYaml(Yaml.parse("\"\\x41\\U0001f600\"").asStr() == "A" + chr(128512), "escape widths");
+    verifyYaml(Yaml.parse("[1]").path("oops").isNull(), "invalid index cannot alias zero");
+    YValue flow = Yaml.parse("v: ['it''s', \t 2, # ignored\n  3]\n");
+    verifyYaml(flow.path("v.0").asStr() == "it's" && flow.path("v.2").asInt() == 3, "flow quotes");
+    YValue v = Yaml.parse("v:\n- |+\n  a\n\n- |-\n  b\n");
+    verifyYaml(v.path("v.0").asStr() == "a\n\n" && v.path("v.1").asStr() == "b", "block in sequence");
+    YValue data = YValue.ofSeq();
+    for (String text in ["a\nb", "a\nb\n", "a\n\n", " a\n b\n", ".inf", "-2147483647", "a\r\nb", "a" + chr(1)]) {
+        data.add(YValue.ofStr(text));
+    }
+    YValue output = Yaml.parse(Yaml.dump(data));
+    for (int i=0; i<data.size(); i++) {
+        verifyYaml(output.items[i].isStr() && output.items[i].text == data.items[i].text, "preserve scalar " + i.toString());
+    }
+    verifyYaml(Yaml.parse("-2147483647").isInt() && Yaml.parse("2147483647").isInt(), "sentinel collision");
+    verifyYaml(Yaml.parse("-9223372036854775808").asInt() == -9223372036854775807 - 1, "signed minimum");
+    verifyYaml(Yaml.parse("9223372036854775808").isStr(), "no integer wrap");
+    verifyYaml(Yaml.parse("1e-1000000000").asDouble() == 0.0 && Yaml.parse(".inf").asInt() == 0, "bounded conversion");
+    verifyYaml(Yaml.parse("3000000000.5").asInt() == 3000000000, "large double");
+    verifyYaml(Yaml.parse(Yaml.dump(Yaml.parse(".nan"))).asDouble().isNaN, "NaN round trip");
+    verifyYaml(Yaml.parse("--- [x, y]\n").size() == 2, "inline document");
+    List<YValue> many = Yaml.parseAll("---\n--- x\n---\n");
+    verifyYaml(many.length == 3 && many[0].isNull() && many[2].isNull(), "empty documents");
+    bool scoped = false;
+    try { Yaml.parseAll("---\na: &v 1\n---\nb: *v\n"); } catch (YamlError e) { scoped = true; }
+    verifyYaml(scoped, "anchor scope");
+    verifyYaml(!Yaml.tryParse("x: |+-\n  value\n").valid(), "invalid block header");
+}
+
+/// Run all YAML regression cases.
+int main() {
+    bool directoryRejected = false;
+    try { Yaml.parseFile("lib/yaml"); } catch (YamlError error) {
+        directoryRejected = true;
+    }
+    if (!directoryRejected) { return 1; }
+    roundTripEdges();
+    scalarKinds();
+    nesting();
+    sequences();
+    flowStyle();
+    blockScalars();
+    quotesAndComments();
+    anchors();
+    writing();
+    editing();
+    multiDocument();
+    errorPath();
+    conversions();
+    print("yaml regression: all checks passed");
+    return 0;
+}

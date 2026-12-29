@@ -1,0 +1,80 @@
+/// Exposes the XML DOM, reader, shared types and UTF-8 writer.
+/// XML 1.0 的文档和流式接口。只做事件处理也可以单独 import xml.reader。
+import xml.types;
+import xml.reader;
+import xml.dom.document;
+import xml.dom.node;
+import xml.writer export XmlWriter;
+
+/// Holds either a parsed document or the location-aware error captured by tryParse.
+final class XmlParseResult {
+    /// Successfully assembled document, or null on failure.
+    XmlDocument document = null;
+    /// Parser diagnostic on failure, or null on success.
+    XmlParseError error = null;
+
+    /// Reports whether the parse produced a document.
+    bool valid() => this.document != null;
+}
+
+/// Provides bounded parsing and serialization entry points for XML 1.0 documents.
+final class Xml {
+    /// Builds the document from events and closes the reader even if construction fails.
+    private static XmlDocument consume(XmlReader reader) {
+        XmlDocument doc = XmlDocument();
+        try {
+            when (reader.moveNext()) {
+                doc.accept(reader.current);
+            }
+        } final {
+            reader.close();
+        }
+        if (doc.root == null) { throw XmlParseError("expected an XML document element", 1, 1); }
+        return doc;
+    }
+
+    /// Parses decoded XML text subject to the configured depth, node and byte limits.
+    static XmlDocument parse(String text, {int maxDepth = 256, int maxNodes = 1000000,
+                                           int maxBytes = 67108864}) {
+        return Xml.consume(XmlReader(text, maxDepth: maxDepth, maxNodes: maxNodes, maxBytes: maxBytes));
+    }
+
+    /// Opens and parses a local XML file, applying the same limits as the event reader.
+    static XmlDocument parseFile(String path, {int maxDepth = 256, int maxNodes = 1000000,
+                                               int maxBytes = 67108864}) {
+        return Xml.consume(XmlReader.fromFile(path, maxDepth: maxDepth, maxNodes: maxNodes, maxBytes: maxBytes));
+    }
+
+    /// Parses an encoded byte list after checking that each entry is within the byte range.
+    static XmlDocument parseBytes(List<int> bytes, {int maxDepth = 256, int maxNodes = 1000000,
+                                                   int maxBytes = 67108864}) {
+        return Xml.consume(XmlReader.fromBytes(bytes, maxDepth: maxDepth, maxNodes: maxNodes, maxBytes: maxBytes));
+    }
+
+    /// Converts XmlParseError into a result object so callers can inspect the failing source location.
+    static XmlParseResult tryParse(String text, {int maxDepth = 256, int maxNodes = 1000000,
+                                                int maxBytes = 67108864}) {
+        XmlParseResult result = XmlParseResult();
+        try {
+            result.document = Xml.parse(text, maxDepth: maxDepth, maxNodes: maxNodes, maxBytes: maxBytes);
+        } catch (XmlParseError e) {
+            result.error = e;
+        }
+        return result;
+    }
+
+    /// Validates the document and returns XML with optional indentation.
+    static String stringify(XmlDocument document, {bool pretty = false}) {
+        return XmlWriter.stringify(document, pretty: pretty);
+    }
+
+    /// Serializes before writing UTF-8. Invalid nodes raise XmlError and file failures return false.
+    /// 写入 UTF-8，文件操作失败时返回 false。非法节点在开始写文件前抛出 XmlError。
+    static bool save(XmlDocument document, String path, {bool pretty = false}) {
+        String text = Xml.stringify(document, pretty: pretty);
+        return Fs.writeText(path, text);
+    }
+}
+
+export { Xml, XmlDocument, XmlNode, XmlAttribute, XmlReader, XmlEvent, XmlWriter,
+         XmlParseResult, XmlError, XmlParseError, XmlNames };

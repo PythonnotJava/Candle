@@ -1,0 +1,48 @@
+/// HTML fragment node. Text nodes use "#text", the synthetic root "#document".
+class HtmlNode {
+    /// Lowercase element name, or one of the special node names.
+    String tag;
+    /// Decoded character data of a text node.
+    String value = "";
+    /// Attributes are case-insensitive. A boolean attribute has an empty value.
+    Map<String,String> attributes = Map<String,String>();
+    /// Children in source order.
+    List<HtmlNode> children = [];
+    /// Source range in Candle character offsets, exclusive of end.
+    int start = 0;
+    int end = 0;
+
+    HtmlNode(this.tag);
+
+    /// Return the attribute value or the empty string.
+    String attr(String key) {
+        String name = key.toLowerCase();
+        return this.attributes.containsKey(name) ? this.attributes[name] : "";
+    }
+
+    /// Test attribute presence, including boolean attributes.
+    bool has(String key) => this.attributes.containsKey(key.toLowerCase());
+
+    /// Collect all text descendants without serializing markup.
+    String textContent() {
+        StringBuffer result = StringBuffer();
+        result.write(this.value);
+        for (HtmlNode child in this.children) { result.write(child.textContent()); }
+        return result.toString();
+    }
+
+    /// Collect matching descendants in document order.
+    void collect(String name, List<HtmlNode> matches) {
+        for (HtmlNode child in this.children) {
+            if (child.tag == name) { matches.add(child); }
+            child.collect(name,matches);
+        }
+    }
+
+    /// Find elements by tag name within the fragment.
+    List<HtmlNode> elements(String tag) {
+        List<HtmlNode> matches = [];
+        this.collect(tag.toLowerCase(),matches);
+        return matches;
+    }
+}

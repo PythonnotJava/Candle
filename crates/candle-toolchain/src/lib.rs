@@ -63,9 +63,12 @@ impl NativeToolchain {
             };
         };
         let mut command = Command::new(cargo);
-        command
-            .current_dir(&self.workspace_root)
-            .args(["build", "-q", "--release", "-p", package]);
+        command.current_dir(&self.workspace_root).args(["build", "-q", "--release"]);
+        if package == "grandeur" {
+            command.args(["--manifest-path", "pkgs/grandeur/Cargo.toml", "--target-dir", "target"]);
+        } else {
+            command.args(["-p", package]);
+        }
         run(&mut command, &format!("{package} build"))?;
         Ok(self.workspace_root.join("target/release").join(filename))
     }
@@ -115,6 +118,12 @@ impl NativeToolchain {
     /// reasons that live in a library the author never sees.
     pub fn build_runtime(&self, _profile: BuildProfile) -> Result<PathBuf, String> {
         self.library("candle-runtime", runtime_library_name())
+    }
+
+    /// The WebAssembly archive includes the normal runtime and the JIT adapters.
+    pub fn build_wasm_runtime(&self) -> Result<PathBuf, String> {
+        let archive = if cfg!(windows) { "candle_runtime_wasm.lib" } else { "libcandle_runtime_wasm.a" };
+        self.library("candle-runtime-wasm", archive)
     }
 
     /// Builds the GUI toolkit static library. Only called when the program

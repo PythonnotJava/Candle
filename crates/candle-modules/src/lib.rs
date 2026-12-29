@@ -755,12 +755,18 @@ pub fn load_with_sdk(entry: impl AsRef<Path>, sdk: &Path) -> Result<ModuleGraph,
     Loader::new(Some(sdk), env::var_os("CANDLE_LIB").as_deref()).load(entry.as_ref())
 }
 
-/// Walk up from the entry file looking for a `lib/` directory that holds the
-/// prelude sources. Returns the ones that actually exist; a missing prelude
-/// (e.g. a program outside the repository) is not an error.
+/// Prefer sibling browser adapters for imports, preserving the requested entry.
+pub fn load_web_with_sdk(entry: impl AsRef<Path>, sdk: &Path) -> Result<ModuleGraph, String> {
+    let mut loader = Loader::new(Some(sdk), env::var_os("CANDLE_LIB").as_deref());
+    loader.web = true;
+    loader.load(entry.as_ref())
+}
+
+/// Use the same SDK as explicit standard imports, even when the entry file
+/// lives under another checkout. Standalone loaders can discover a local SDK.
 fn prelude_paths<'a>(entry: &'a Path, sdk: Option<&'a Path>) -> Vec<PathBuf> {
     let mut found = Vec::new();
-    for directory in entry.ancestors().skip(1).chain(sdk) {
+    for directory in sdk.into_iter().chain(entry.ancestors().skip(1)) {
         let lib = directory.join("lib");
         if lib.join(PRELUDE_FILES[0]).exists() {
             for relative in PRELUDE_FILES {
@@ -778,6 +784,7 @@ fn prelude_paths<'a>(entry: &'a Path, sdk: Option<&'a Path>) -> Vec<PathBuf> {
 }
 
 struct Loader {
+    web: bool,
     sdk: Option<PathBuf>,
     package_roots: Vec<PathBuf>,
     modules: Vec<LoadedModule>,
@@ -803,6 +810,7 @@ impl Loader {
             }
         }
         Self {
+            web: false,
             sdk: sdk.map(Path::to_path_buf),
             package_roots,
             modules: Vec::new(),
@@ -892,6 +900,16 @@ impl Loader {
                 &self.package_roots,
                 self.sdk.as_deref(),
             )?;
+            let dependency = if self.web {
+                let adapter = dependency.with_extension("web.candle");
+                if adapter.is_file() {
+                    adapter
+                } else {
+                    dependency
+                }
+            } else {
+                dependency
+            };
             dependencies.push(self.load_module(&dependency)?);
             if import.alias.is_some() && !matches!(import.selection, ImportSelection::All) {
                 self.diagnostics.push(Diagnostic::error(
@@ -913,8 +931,8 @@ impl Loader {
     }
 }
 
-/// Resolve relative files first, then third-party packages, then optional
-/// standard modules. Only third-party packages have a per-package lib/ folder.
+/// Resolve relative files, SDK-owned modules, packages and legacy standard
+/// modules in that order. Only packages have a per-package lib/ folder.
 fn resolve_import<'a>(
     base: &Path,
     parts: impl Iterator<Item = &'a str>,
@@ -938,6 +956,18 @@ fn resolve_import<'a>(
         member.extend(&parts[1..parts.len() - 1]);
     }
     member.push(&filename);
+    // A public library entry point in the SDK owns its submodules too.
+    // Stale CANDLE_LIB copies must not replace individual parts of the library.
+    if let Some(root) = sdk {
+        let directory = root.join("lib").join(package);
+        if directory.join(format!("{package}.candle")).is_file() {
+            let file = directory.join(&member);
+            if file.is_file() {
+                return Ok(file);
+            }
+            return Err(format!("cannot resolve SDK module `{}` at {}", parts.join("."), file.display()));
+        }
+    }
     for root in package_roots {
         let file = root.join(package).join("lib").join(&member);
         if file.is_file() {
@@ -949,7 +979,7 @@ fn resolve_import<'a>(
         .ancestors()
         .map(|p| p.join("lib"))
         .find(|p| p.join(PRELUDE_FILES[0]).is_file());
-    for lib in local_std.into_iter().chain(sdk.map(|root| root.join("lib"))) {
+    for lib in sdk.map(|root| root.join("lib")).into_iter().chain(local_std) {
         let file = lib.join(package).join(&member);
         if file.is_file() {
             return Ok(file);
@@ -996,6 +1026,49 @@ mod tests {
     #[test]
     fn module_ids_use_file_stems() {
         assert_eq!(module_name(Path::new("src/math.candle")), "math");
+    }
+
+    #[test]
+    fn prelude_and_panum_imports_share_the_selected_sdk() {
+        let root = env::temp_dir().join(format!("candle-nested-sdk-{}", std::process::id()));
+        let sdk = root.join("active");
+        let entry = root.join("app/main.candle");
+        for dir in [&root, &sdk] {
+            for file in [PRELUDE_FILES[0], "panum/array_bootstrap.candle", "panum/panum.candle"] {
+                let path = dir.join("lib").join(file);
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(path, "").unwrap();
+            }
+        }
+        let imported = resolve_import(
+            entry.parent().unwrap(), ["panum", "array_bootstrap"].into_iter(), &[], Some(&sdk),
+        ).unwrap();
+        let imported = normalize(&imported).unwrap();
+        assert!(prelude_paths(&entry, Some(&sdk)).contains(&imported));
+        assert!(!prelude_paths(&entry, None).contains(&imported));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn sdk_owns_standard_modules_even_with_stale_packages() {
+        let root = env::temp_dir().join(format!("candle-std-imports-{}", std::process::id()));
+        let sdk = root.join("sdk");
+        let packages = root.join("stale");
+        for name in ["typed_data", "wasm", "zlib", "csv", "toml", "yaml", "html", "xml", "zip"] {
+            for member in [name, "native"] {
+                let file = format!("{member}.candle");
+                let standard = sdk.join("lib").join(name).join(&file);
+                let stale = packages.join(name).join("lib").join(&file);
+                for candidate in [&standard, &stale] {
+                    fs::create_dir_all(candidate.parent().unwrap()).unwrap();
+                    fs::write(candidate, "").unwrap();
+                }
+                let parts = std::iter::once(name).chain((name != member).then_some(member));
+                let result = resolve_import(&root, parts, std::slice::from_ref(&packages), Some(&sdk));
+                assert_eq!(result.unwrap(), standard);
+            }
+        }
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

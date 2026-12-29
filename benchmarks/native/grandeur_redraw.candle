@@ -1,0 +1,47 @@
+/// 无窗口原生基准。依次输出 1200 帧流式控件绘制、500 行 Markdown 滚动重绘 200 帧的毫秒数。
+import grandeur.abstraction.ffi;
+import grandeur.abstraction.interaction;
+import grandeur.abstraction.paint;
+import grandeur.abstraction.animation;
+import grandeur.streamingwidget.stream_view;
+import markdown.abstraction.md_types;
+import markdown.abstraction.md_ast;
+import markdown.render.md_render_paint;
+import markdown.widget.md_view;
+
+int main() {
+    StreamView stream = StreamView();
+    stream.height = 900.0;
+    stream.fadeInOver(0.0);
+    stream.push("Hello world\n\n".repeat(60));
+    stream.measure(600.0);
+    stream.layout(0.0, 0.0, 600.0, 900.0);
+    Interaction interaction = Interaction();
+    Paint.push(0.7);
+    double start = grandeur_clock_ms();
+    for (int i = 0; i < 1200; i++) {
+        stream.paintChildren(interaction);
+    }
+    print(grandeur_clock_ms() - start);
+    if (Paint.alpha != 0.7) { return 1; }
+    Paint.pop();
+    if (Paint.alpha != 1.0) { return 2; }
+    MdDocument doc = MdDocument();
+    MdLayout layout = MdLayout();
+    MdBox box = MdBox();
+    box.kind = MdKind.Paragraph;
+    layout.add(box);
+    for (int i = 0; i < 500; i++) {
+        MdLine line = MdLine();
+        line.text = "Candle and Grandeur 鼠标拖拽 ";
+        box.lines.add(line);
+    }
+    List<int> selection = [-1, 0, -1, 0];
+    start = grandeur_clock_ms();
+    for (int j = 0; j < 200; j++) {
+        MdRenderPainter.paint(layout, doc, 0.0, j * 1.0, selection);
+    }
+    print(grandeur_clock_ms() - start);
+    if (layout.runs.length != 500 || layout.runs[0].y != 199.0) { return 3; }
+    return 0;
+}

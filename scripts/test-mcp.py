@@ -148,6 +148,25 @@ def check_http(cmd, env):
         assert post(add, **{"Mcp-Name":"=?base64?YWRk?="})["result"]["structuredContent"] == 5
 
 
+def check_model(cmd, env):
+    with server(cmd, env) as (send, receive):
+        tools = rpc(send, receive, request("tools/list"))["result"]["tools"]
+        names = {t["name"]: t for t in tools}
+        assert names["estimate_cost"]["description"] == "根据开机台数和单台转速计算总成本。"
+        assert names["solve_plant"]["inputSchema"]["required"] == ["model"]
+        assert invoke(send, receive, "estimate_cost", machines=4, speed=3.75) == 120.25
+        key = invoke(send, receive, "create_plant", demand=15)
+        other = invoke(send, receive, "create_plant", demand=15)
+        assert isinstance(key, str) and key != other
+        assert invoke(send, receive, "solve_plant", model=key)["machines"] == 4
+        invoke(send, receive, "set_machines", model=key, count=3)
+        changed = invoke(send, receive, "solve_plant", model=key, threads=2)
+        assert changed["machines"] == 3 and abs(changed["cost"] - 123) < 0.0001
+        assert invoke(send, receive, "solve_plant", model=other)["machines"] == 4
+        invoke(send, receive, "close_plant", model=key)
+        assert rpc(send, receive, call("solve_plant", model=key))["result"]["isError"]
+
+
 def check_worker(cmd, env):
     with server(cmd, env) as (send, receive):
         key = invoke(send, receive, "openBox", ttl=5000)
@@ -171,6 +190,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--debug", action="store_true")
     parser.add_argument("--offline", action="store_true")
+    parser.add_argument("--with-scip", action="store_true")
     parser.add_argument("--bin-dir", type=Path, default=ROOT / "build" / "mcp-tests")
     opts = parser.parse_args()
     profile = "debug" if opts.debug else "release"
@@ -219,6 +239,10 @@ void fail() { print("log"); throw "expected"; }
     for backend, cmd in build(src, "mcp-worker").items():
         check_worker(cmd, env)
         print("PASS MCP timeouts, cancellation, handles and errors", backend)
+    if opts.with_scip:
+        for backend, cmd in build(ROOT / "spec/examples/mcp/server.candle","mcp-plant").items():
+            check_model(cmd, env)
+            print("PASS MCP Sciple and wrapper", backend)
 
     invalid = out / "invalid.candle"
     for program, error in [

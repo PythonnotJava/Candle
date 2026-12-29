@@ -378,6 +378,8 @@ impl<'a> Monomorphizer<'a> {
         }
         let span = ty.span;
         let parse = |text: &str| -> TypeRef {
+            let nullable = text.ends_with('?');
+            let text = text.strip_suffix('?').unwrap_or(text);
             let (head, tail) = match text.split_once('<') {
                 Some((h, rest)) => (h, rest.strip_suffix('>').unwrap_or(rest)),
                 None => (text, ""),
@@ -403,7 +405,7 @@ impl<'a> Monomorphizer<'a> {
                     span,
                 },
                 arguments,
-                nullable: false,
+                nullable,
                 span,
             }
         };
@@ -1013,7 +1015,13 @@ fn mangle(name: &str, arguments: &[TypeRef]) -> String {
         name,
         arguments
             .iter()
-            .map(|v| type_key(v).replace('<', "__").replace(['>', ',', '?'], "_"))
+            .map(|v| {
+                let key = type_key(v).replace('<', "__").replace(['>', ','], "_");
+                match key.strip_suffix('?') {
+                    Some(inner) => format!("{}{inner}", candle_ast::NULLABLE_TYPE_PREFIX),
+                    None => key,
+                }
+            })
             .collect::<Vec<_>>()
             .join("__")
     )

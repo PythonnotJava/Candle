@@ -1,0 +1,68 @@
+import typed_data.scalars;
+
+/// Grow a packed byte sequence geometrically and detach it without an extra copy.
+final class BytesBuilder {
+    /// Allocated storage, possibly larger than the visible sequence.
+    private Uint8List bytes;
+    /// Count of initialized bytes.
+    private int used = 0;
+
+    /// Start with an optional reservation.
+    BytesBuilder({int capacity = 0}) { this.bytes=Uint8List(capacity); }
+
+    /// Current number of bytes.
+    int size() => this.used;
+
+    /// Grow once per capacity change.
+    private void reserve(int more) {
+        if (more<0 || more>536870912-this.used) { throw RangeError("Byte builder capacity exceeded"); }
+        int needed=this.used+more;
+        if (needed<=this.bytes.length) { return; }
+        int n=(this.bytes.length*2).clamp(64,536870912);
+        if (n<needed) { n=needed; }
+        Uint8List next=Uint8List(n);
+        next.setRange(0,this.used,this.bytes);
+        this.bytes=next;
+    }
+
+    /// Append one byte, retaining its low eight bits.
+    void addByte(int value) {
+        this.reserve(1);
+        this.bytes[this.used]=value;
+        this.used++;
+    }
+
+    /// Append the exact contents of a packed byte view.
+    void add(Uint8List data) {
+        this.reserve(data.length);
+        this.bytes.setRange(this.used,this.used+data.length,data);
+        this.used+=data.length;
+    }
+
+    /// Append a regular list of integers.
+    void addList(List<int> data) {
+        this.add(Uint8List.fromList(data));
+    }
+
+    /// Return an independent, exactly sized copy.
+    Uint8List toBytes() => this.bytes.sublist(0,this.used);
+
+    /// Transfer the active region to the caller and empty this builder.
+    Uint8List takeBytes() {
+        Uint8List result=Uint8List.sublistView(this.bytes,end:this.used);
+        this.bytes=Uint8List(0);
+        this.used=0;
+        return result;
+    }
+
+    /// Discard contents and release reserved memory.
+    void clear() { this.bytes=Uint8List(0); this.used=0; }
+}
+
+/// Read-only builder properties.
+reflect BytesBuilder {
+    /// Current number of bytes.
+    int length => this.size();
+    /// True before the first append and after takeBytes.
+    bool isEmpty => this.size()==0;
+}

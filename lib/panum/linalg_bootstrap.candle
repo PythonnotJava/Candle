@@ -338,8 +338,549 @@ final class LinAlg inherit Object {
         return values.max() / smallest;
     }
 
-    // 保留尚无数值后端的接口，明确报错，避免返回不正确的分解结果。
-    static Array<double> svd(Array<double> A) { throw MathRangeError("svd unavailable"); }
-    static Array<double> qr(Array<double> A) { throw MathRangeError("qr unavailable"); }
-    static Array<double> eig(Array<double> A) { throw MathRangeError("eig unavailable"); }
+    // ==================== 矩阵分解 ====================
+
+    /// 列主元 LU 分解：`P A = L U`。
+    ///
+    /// `lu` 把两个因子打包进一个 n×n 矩阵：严格下三角是 L（对角线隐含为 1），
+    /// 上三角是 U。`piv[i]` 是置换后第 i 行对应的原矩阵行号。
+    /// 奇异矩阵的零主元列不再消元，`lu` 中对应位置保持原值。
+    static LuResult lu(Array<double> A) {
+        int n = LinAlg._square(A);
+        Array<double> M = A.copy();
+        List<int> piv = List<int>();
+        for (int i = 0; i < n; i++) { piv.add(i); }
+        int sign = 1;
+        for (int k = 0; k < n; k++) {
+            int pivot = k;
+            double largest = M._get_flat(k * n + k).abs();
+            for (int i = k + 1; i < n; i++) {
+                double value = M._get_flat(i * n + k).abs();
+                if (value > largest) { largest = value; pivot = i; }
+            }
+            if (largest == 0.0) { continue; }
+            if (pivot != k) {
+                for (int j = 0; j < n; j++) {
+                    double saved = M._get_flat(k * n + j);
+                    M._set_flat(k * n + j, M._get_flat(pivot * n + j));
+                    M._set_flat(pivot * n + j, saved);
+                }
+                int savedRow = piv[k];
+                piv[k] = piv[pivot];
+                piv[pivot] = savedRow;
+                sign = -sign;
+            }
+            double diagonal = M._get_flat(k * n + k);
+            for (int i = k + 1; i < n; i++) {
+                double factor = M._get_flat(i * n + k) / diagonal;
+                M._set_flat(i * n + k, factor);
+                if (factor != 0.0) {
+                    for (int j = k + 1; j < n; j++) {
+                        M._set_flat(i * n + j, M._get_flat(i * n + j) - factor * M._get_flat(k * n + j));
+                    }
+                }
+            }
+        }
+        return LuResult(M, piv, sign);
+    }
+
+    /// Householder QR 分解：`A = Q R`。
+    ///
+    /// Q 是 rows×rows 正交矩阵，R 是 rows×cols 上三角（对角线以下为零）。
+    /// 对 m×n 矩阵，只做 min(m, n) 步反射，Q 是完整的 m×m。
+    static QrResult qr(Array<double> A) {
+        if (A.ndim != 2) { throw MathRangeError("expected a matrix"); }
+        List<int> shape = A.shape;
+        int rows = shape[0];
+        int cols = shape[1];
+        int steps = rows < cols ? rows : cols;
+        Array<double> R = A.copy();
+        Array<double> Q = Array<double>.eye(rows);
+        for (int step = 0; step < steps; step++) {
+            double norm = 0.0;
+            for (int i = step; i < rows; i++) {
+                norm = norm.hypot(R._get_flat(i * cols + step));
+            }
+            if (norm == 0.0) { continue; }
+            double first = R._get_flat(step * cols + step);
+            double alpha = first >= 0.0 ? -norm : norm;
+            List<double> v = List<double>();
+            for (int i = step; i < rows; i++) { v.add(R._get_flat(i * cols + step)); }
+            v[0] = v[0] - alpha;
+            double vv = 0.0;
+            for (int i = 0; i < v.length; i++) { vv = vv + v[i] * v[i]; }
+            if (vv == 0.0) { continue; }
+            double beta = 2.0 / vv;
+            for (int j = step; j < cols; j++) {
+                double dot = 0.0;
+                for (int i = 0; i < v.length; i++) {
+                    dot = dot + v[i] * R._get_flat((step + i) * cols + j);
+                }
+                dot = beta * dot;
+                for (int i = 0; i < v.length; i++) {
+                    R._set_flat((step + i) * cols + j, R._get_flat((step + i) * cols + j) - dot * v[i]);
+                }
+            }
+            for (int i = 0; i < rows; i++) {
+                double dot = 0.0;
+                for (int j = 0; j < v.length; j++) {
+                    dot = dot + Q._get_flat(i * rows + step + j) * v[j];
+                }
+                dot = beta * dot;
+                for (int j = 0; j < v.length; j++) {
+                    Q._set_flat(i * rows + step + j, Q._get_flat(i * rows + step + j) - dot * v[j]);
+                }
+            }
+        }
+        return QrResult(Q, R);
+    }
+
+    /// 对称矩阵的特征值分解：`A = V diag(values) V^T`。
+    ///
+    /// 用循环 Jacobi 旋转，特征值按升序返回，V 的列是对应的单位特征向量。
+    /// 只读取上三角，下三角假定对称。
+    static EighResult eigh(Array<double> A) {
+        int n = LinAlg._square(A);
+        Array<double> D = A.copy();
+        Array<double> V = Array<double>.eye(n);
+        double scale = 0.0;
+        for (int i = 0; i < n * n; i++) {
+            double value = D._get_flat(i).abs();
+            if (value > scale) { scale = value; }
+        }
+        if (scale == 0.0) { scale = 1.0; }
+        double threshold = scale * 0.0000000000000001;
+        for (int sweep = 0; sweep < 64; sweep++) {
+            bool changed = false;
+            for (int p = 0; p < n - 1; p++) {
+                for (int q = p + 1; q < n; q++) {
+                    double apq = D._get_flat(p * n + q);
+                    if (apq.abs() <= threshold) { continue; }
+                    double app = D._get_flat(p * n + p);
+                    double aqq = D._get_flat(q * n + q);
+                    double theta = (aqq - app) / (2.0 * apq);
+                    double t = (theta >= 0.0 ? 1.0 : -1.0) / (theta.abs() + theta.hypot(1.0));
+                    double c = 1.0 / t.hypot(1.0);
+                    double s = c * t;
+                    for (int i = 0; i < n; i++) {
+                        if (i != p && i != q) {
+                            double dip = D._get_flat(i * n + p);
+                            double diq = D._get_flat(i * n + q);
+                            double newP = c * dip - s * diq;
+                            double newQ = s * dip + c * diq;
+                            D._set_flat(i * n + p, newP);
+                            D._set_flat(p * n + i, newP);
+                            D._set_flat(i * n + q, newQ);
+                            D._set_flat(q * n + i, newQ);
+                        }
+                    }
+                    D._set_flat(p * n + p, c * c * app - 2.0 * s * c * apq + s * s * aqq);
+                    D._set_flat(q * n + q, s * s * app + 2.0 * s * c * apq + c * c * aqq);
+                    D._set_flat(p * n + q, 0.0);
+                    D._set_flat(q * n + p, 0.0);
+                    for (int i = 0; i < n; i++) {
+                        double vip = V._get_flat(i * n + p);
+                        double viq = V._get_flat(i * n + q);
+                        V._set_flat(i * n + p, c * vip - s * viq);
+                        V._set_flat(i * n + q, s * vip + c * viq);
+                    }
+                    changed = true;
+                }
+            }
+            if (!changed) { break; }
+        }
+        List<int> order = List<int>();
+        for (int i = 0; i < n; i++) { order.add(i); }
+        for (int i = 0; i < n - 1; i++) {
+            int best = i;
+            for (int j = i + 1; j < n; j++) {
+                if (D._get_flat(order[j] * n + order[j]) < D._get_flat(order[best] * n + order[best])) {
+                    best = j;
+                }
+            }
+            if (best != i) {
+                int saved = order[i];
+                order[i] = order[best];
+                order[best] = saved;
+            }
+        }
+        Array<double> values = Array<double>.zeros([n]);
+        Array<double> sorted = Array<double>.zeros([n, n]);
+        for (int j = 0; j < n; j++) {
+            int source = order[j];
+            values._set_flat(j, D._get_flat(source * n + source));
+            for (int i = 0; i < n; i++) {
+                sorted._set_flat(i * n + j, V._get_flat(i * n + source));
+            }
+        }
+        return EighResult(values, sorted);
+    }
+
+    /// 奇异值分解：`A = U diag(s) V^T`。
+    ///
+    /// 用单侧 Jacobi 旋转，奇异值按降序返回。对 rows×cols 的 A：
+    /// rows ≥ cols 时 U 是 rows×cols、s 长度 cols、Vt 是 cols×cols；
+    /// rows < cols 时 U 是 rows×rows、s 长度 rows、Vt 是 rows×cols。
+    static SvdResult svd(Array<double> A) {
+        if (A.ndim != 2) { throw MathRangeError("expected a matrix"); }
+        List<int> shape = A.shape;
+        int rows = shape[0];
+        int cols = shape[1];
+        bool transposed = rows < cols;
+        Array<double> B = transposed ? A.transpose() : A.copy();
+        List<int> dims = B.shape;
+        int m = dims[0];
+        int n = dims[1];
+        Array<double> V = Array<double>.eye(n);
+        for (int sweep = 0; sweep < 64; sweep++) {
+            bool changed = false;
+            for (int p = 0; p < n - 1; p++) {
+                for (int q = p + 1; q < n; q++) {
+                    double alpha = 0.0;
+                    double beta = 0.0;
+                    double gamma = 0.0;
+                    for (int i = 0; i < m; i++) {
+                        double bp = B._get_flat(i * n + p);
+                        double bq = B._get_flat(i * n + q);
+                        alpha = alpha + bp * bp;
+                        beta = beta + bq * bq;
+                        gamma = gamma + bp * bq;
+                    }
+                    double product = alpha * beta;
+                    if (product <= 0.0) { continue; }
+                    if (gamma.abs() <= 0.0000000000000001 * product.sqrt()) { continue; }
+                    double zeta = (beta - alpha) / (2.0 * gamma);
+                    double t = (zeta >= 0.0 ? 1.0 : -1.0) / (zeta.abs() + zeta.hypot(1.0));
+                    double c = 1.0 / t.hypot(1.0);
+                    double s = c * t;
+                    for (int i = 0; i < m; i++) {
+                        double bp = B._get_flat(i * n + p);
+                        double bq = B._get_flat(i * n + q);
+                        B._set_flat(i * n + p, c * bp - s * bq);
+                        B._set_flat(i * n + q, s * bp + c * bq);
+                    }
+                    for (int i = 0; i < n; i++) {
+                        double vp = V._get_flat(i * n + p);
+                        double vq = V._get_flat(i * n + q);
+                        V._set_flat(i * n + p, c * vp - s * vq);
+                        V._set_flat(i * n + q, s * vp + c * vq);
+                    }
+                    changed = true;
+                }
+            }
+            if (!changed) { break; }
+        }
+        Array<double> lengths = Array<double>.zeros([n]);
+        for (int j = 0; j < n; j++) {
+            double total = 0.0;
+            for (int i = 0; i < m; i++) {
+                double value = B._get_flat(i * n + j);
+                total = total + value * value;
+            }
+            lengths._set_flat(j, total.sqrt());
+        }
+        List<int> order = List<int>();
+        for (int i = 0; i < n; i++) { order.add(i); }
+        for (int i = 0; i < n - 1; i++) {
+            int best = i;
+            for (int j = i + 1; j < n; j++) {
+                if (lengths._get_flat(order[j]) > lengths._get_flat(order[best])) { best = j; }
+            }
+            if (best != i) {
+                int saved = order[i];
+                order[i] = order[best];
+                order[best] = saved;
+            }
+        }
+        Array<double> singular = Array<double>.zeros([n]);
+        Array<double> U = Array<double>.zeros([m, n]);
+        Array<double> Vsorted = Array<double>.zeros([n, n]);
+        for (int j = 0; j < n; j++) {
+            int source = order[j];
+            double sigma = lengths._get_flat(source);
+            singular._set_flat(j, sigma);
+            for (int i = 0; i < m; i++) {
+                double value = B._get_flat(i * n + source);
+                U._set_flat(i * n + j, sigma == 0.0 ? 0.0 : value / sigma);
+            }
+            for (int i = 0; i < n; i++) {
+                Vsorted._set_flat(i * n + j, V._get_flat(i * n + source));
+            }
+        }
+        if (transposed) {
+            // A^T = U' S V'^T  =>  A = V' S U'^T
+            return SvdResult(Vsorted, singular, U.transpose());
+        }
+        return SvdResult(U, singular, Vsorted.transpose());
+    }
+
+    /// 一般实矩阵的特征值分解。
+    ///
+    /// 对称矩阵走 `eigh`（实特征值、正交特征向量）。非对称矩阵先把 A 化成
+    /// Hessenberg 形，再用带 Wilkinson 位移的 QR 迭代。尾部 2×2 块一旦与
+    /// 上方解耦就直接解二次方程：判别式为负时得到一对复共轭特征值。
+    /// 特征向量只对实特征值求解，复特征值对应的列为零。
+    static EigResult eig(Array<double> A) {
+        int n = LinAlg._square(A);
+        bool symmetric = true;
+        for (int i = 0; i < n; i++) {
+            for (int j = i + 1; j < n; j++) {
+                if (A._get_flat(i * n + j) != A._get_flat(j * n + i)) { symmetric = false; break; }
+            }
+            if (!symmetric) { break; }
+        }
+        if (symmetric) {
+            EighResult result = LinAlg.eigh(A);
+            Array<double> imag = Array<double>.zeros([n]);
+            return EigResult(result.values, imag, result.vectors);
+        }
+        Array<double> H = A.copy();
+        // ---- Hessenberg 化（Householder 相似变换）----
+        for (int k = 0; k < n - 2; k++) {
+            double norm = 0.0;
+            for (int i = k + 1; i < n; i++) { norm = norm.hypot(H._get_flat(i * n + k)); }
+            if (norm == 0.0) { continue; }
+            double alpha = H._get_flat((k + 1) * n + k) >= 0.0 ? -norm : norm;
+            List<double> v = List<double>();
+            for (int i = k + 1; i < n; i++) { v.add(H._get_flat(i * n + k)); }
+            v[0] = v[0] - alpha;
+            double vv = 0.0;
+            for (int i = 0; i < v.length; i++) { vv = vv + v[i] * v[i]; }
+            if (vv == 0.0) { continue; }
+            double beta = 2.0 / vv;
+            for (int j = k; j < n; j++) {
+                double dot = 0.0;
+                for (int i = 0; i < v.length; i++) { dot = dot + v[i] * H._get_flat((k + 1 + i) * n + j); }
+                dot = beta * dot;
+                for (int i = 0; i < v.length; i++) {
+                    H._set_flat((k + 1 + i) * n + j, H._get_flat((k + 1 + i) * n + j) - dot * v[i]);
+                }
+            }
+            for (int i = 0; i < n; i++) {
+                double dot = 0.0;
+                for (int j = 0; j < v.length; j++) { dot = dot + H._get_flat(i * n + k + 1 + j) * v[j]; }
+                dot = beta * dot;
+                for (int j = 0; j < v.length; j++) {
+                    H._set_flat(i * n + k + 1 + j, H._get_flat(i * n + k + 1 + j) - dot * v[j]);
+                }
+            }
+        }
+        // ---- 位移 QR 迭代 ----
+        List<double> realParts = List<double>();
+        List<double> imagParts = List<double>();
+        int active = n;
+        int iteration = 0;
+        int budget = 400 * n;
+        when (active > 0) {
+            if (iteration > budget) { throw MathRangeError("eig iteration did not converge"); }
+            if (active == 1) {
+                realParts.add(H._get_flat(0));
+                imagParts.add(0.0);
+                active = 0;
+                continue;
+            }
+            double a = H._get_flat((active - 2) * n + (active - 2));
+            double b = H._get_flat((active - 2) * n + (active - 1));
+            double c = H._get_flat((active - 1) * n + (active - 2));
+            double d = H._get_flat((active - 1) * n + (active - 1));
+            double trace = a + d;
+            double diff = a - d;
+            double discriminant = diff * diff + 4.0 * b * c;
+            double scale = a.abs() + b.abs() + c.abs() + d.abs();
+            if (scale == 0.0) { scale = 1.0; }
+            double tol = 0.0000000000000001 * scale;
+            // 尾部 2×2 块是否已与上方解耦：解耦就直接解二次方程
+            bool isolated = active == 2;
+            if (!isolated) {
+                double above = H._get_flat((active - 1) * n + (active - 3)).abs();
+                isolated = above <= tol;
+            }
+            if (isolated) {
+                if (discriminant < 0.0) {
+                    double root = (-discriminant).sqrt();
+                    realParts.add(trace * 0.5);
+                    imagParts.add(root * 0.5);
+                    realParts.add(trace * 0.5);
+                    imagParts.add(-root * 0.5);
+                } else {
+                    double root = discriminant.sqrt();
+                    realParts.add((trace + root) * 0.5);
+                    imagParts.add(0.0);
+                    realParts.add((trace - root) * 0.5);
+                    imagParts.add(0.0);
+                }
+                active = active - 2;
+                continue;
+            }
+            // 单个实特征值收敛：底部 subdiagonal 已足够小
+            double sub = c.abs();
+            if (sub <= tol) {
+                realParts.add(d);
+                imagParts.add(0.0);
+                active = active - 1;
+                continue;
+            }
+            // Wilkinson 位移取尾部 2×2 块中最靠近 d 的特征值
+            double mu = d;
+            if (discriminant >= 0.0) {
+                double root = discriminant.sqrt();
+                double first = (trace + root) * 0.5;
+                double second = (trace - root) * 0.5;
+                mu = (first - d).abs() < (second - d).abs() ? first : second;
+            } else {
+                mu = trace * 0.5;
+            }
+            // 隐式 QR 步：H - mu I 的 QR，再 R Q + mu I
+            Array<double> shifted = Array<double>.zeros([active, active]);
+            for (int i = 0; i < active; i++) {
+                for (int j = 0; j < active; j++) {
+                    shifted._set_flat(i * active + j, H._get_flat(i * n + j));
+                }
+                shifted._set_flat(i * active + i, shifted._get_flat(i * active + i) - mu);
+            }
+            QrResult factored = LinAlg.qr(shifted);
+            Array<double> next = factored.r.matmul(factored.q);
+            for (int i = 0; i < active; i++) {
+                for (int j = 0; j < active; j++) {
+                    H._set_flat(i * n + j, next._get_flat(i * active + j));
+                }
+                H._set_flat(i * n + i, H._get_flat(i * n + i) + mu);
+            }
+            iteration = iteration + 1;
+        }
+        Array<double> real = Array<double>.zeros([n]);
+        Array<double> imag = Array<double>.zeros([n]);
+        for (int i = 0; i < n; i++) {
+            real._set_flat(i, realParts[i]);
+            imag._set_flat(i, imagParts[i]);
+        }
+        Array<double> vectors = Array<double>.zeros([n, n]);
+        for (int k = 0; k < n; k++) {
+            if (imag._get_flat(k).abs() > 0.0) { continue; }
+            Array<double> M = A.copy();
+            for (int i = 0; i < n; i++) {
+                M._set_flat(i * n + i, M._get_flat(i * n + i) - real._get_flat(k));
+            }
+            List<double> v = LinAlg._nullVector(M);
+            for (int i = 0; i < n; i++) { vectors._set_flat(i * n + k, v[i]); }
+        }
+        return EigResult(real, imag, vectors);
+    }
+
+    /// 用列主元高斯消元求齐次方程 `M x = 0` 的单位零空间向量。
+    static List<double> _nullVector(Array<double> M) {
+        int n = LinAlg._square(M);
+        Array<double> U = M.copy();
+        List<int> pivotCols = List<int>();
+        int row = 0;
+        for (int k = 0; k < n; k++) {
+            int pivot = row;
+            double largest = 0.0;
+            for (int i = row; i < n; i++) {
+                double value = U._get_flat(i * n + k).abs();
+                if (value > largest) { largest = value; pivot = i; }
+            }
+            if (largest <= 0.0000000000000001) { continue; }
+            if (pivot != row) {
+                for (int j = 0; j < n; j++) {
+                    double saved = U._get_flat(row * n + j);
+                    U._set_flat(row * n + j, U._get_flat(pivot * n + j));
+                    U._set_flat(pivot * n + j, saved);
+                }
+            }
+            pivotCols.add(k);
+            double diagonal = U._get_flat(row * n + k);
+            for (int i = row + 1; i < n; i++) {
+                double factor = U._get_flat(i * n + k) / diagonal;
+                if (factor != 0.0) {
+                    for (int j = k; j < n; j++) {
+                        U._set_flat(i * n + j, U._get_flat(i * n + j) - factor * U._get_flat(row * n + j));
+                    }
+                }
+            }
+            row = row + 1;
+            if (row >= n) { break; }
+        }
+        // 自由列：不在 pivotCols 里的第一个列
+        int freeIndex = n - 1;
+        for (int k = 0; k < n; k++) {
+            bool isPivot = false;
+            for (int i = 0; i < pivotCols.length; i++) {
+                if (pivotCols[i] == k) { isPivot = true; break; }
+            }
+            if (!isPivot) { freeIndex = k; break; }
+        }
+        List<double> x = List<double>();
+        for (int i = 0; i < n; i++) { x.add(0.0); }
+        x[freeIndex] = 1.0;
+        for (int r = pivotCols.length - 1; r >= 0; r--) {
+            int k = pivotCols[r];
+            double diagonal = U._get_flat(r * n + k);
+            double total = 0.0;
+            for (int j = k + 1; j < n; j++) {
+                total = total + U._get_flat(r * n + j) * x[j];
+            }
+            x[k] = -total / diagonal;
+        }
+        double scale = 0.0;
+        for (int i = 0; i < n; i++) {
+            double value = x[i].abs();
+            if (value > scale) { scale = value; }
+        }
+        if (scale > 0.0) {
+            for (int i = 0; i < n; i++) { x[i] = x[i] / scale; }
+        }
+        return x;
+    }
+}
+
+/// LU 分解的结果：`P A = L U`。
+class LuResult {
+    /// 打包矩阵：严格下三角是 L（对角线隐含为 1），上三角是 U。
+    Array<double> lu;
+    /// 行置换：第 i 行来自原矩阵第 piv[i] 行。
+    List<int> piv;
+    /// 置换符号，交换奇数次为 -1。
+    int sign;
+    LuResult(this.lu, this.piv, this.sign) { }
+}
+
+/// QR 分解的结果：`A = Q R`。
+class QrResult {
+    /// 正交矩阵，rows×rows。
+    Array<double> q;
+    /// 上三角矩阵，rows×cols。
+    Array<double> r;
+    QrResult(this.q, this.r) { }
+}
+
+/// 对称矩阵特征值分解的结果：`A = V diag(values) V^T`。
+class EighResult {
+    /// 特征值，升序。
+    Array<double> values;
+    /// 特征向量矩阵，列向量，n×n。
+    Array<double> vectors;
+    EighResult(this.values, this.vectors) { }
+}
+
+/// 奇异值分解的结果：`A = U diag(s) Vt`。
+class SvdResult {
+    /// 左奇异向量矩阵。
+    Array<double> u;
+    /// 奇异值，降序。
+    Array<double> s;
+    /// 右奇异向量的转置。
+    Array<double> vt;
+    SvdResult(this.u, this.s, this.vt) { }
+}
+
+/// 一般实矩阵特征值分解的结果。
+class EigResult {
+    /// 特征值实部。
+    Array<double> real;
+    /// 特征值虚部；为零表示实特征值。
+    Array<double> imag;
+    /// 实特征值对应的特征向量（列），复特征值列为零。
+    Array<double> vectors;
+    EigResult(this.real, this.imag, this.vectors) { }
 }

@@ -14,11 +14,18 @@ members = [
     "crates/candle-interpreter",
     "crates/candle-cir",
     "crates/candle-codegen-llvm",
+    "crates/candle-codegen-wasm",
     "crates/candle-runtime",
     "crates/candle-stdlib",
     "crates/candle-toolchain",
     "crates/candle-cli",
+    "crates/candle-xml",
+    "crates/candle-typed-data",
+    "crates/candle-zlib",
+    "crates/candle-wasm",
+    "crates/candle-runtime-wasm",
 ]
+exclude = ["pkgs/grandeur"]
 resolver = "2"
 
 [workspace.package]
@@ -41,6 +48,11 @@ candle-bind = { path = "crates/candle-bind" }
 candle-lambda = { path = "crates/candle-lambda" }
 candle-interpreter = { path = "crates/candle-interpreter" }
 candle-cir = { path = "crates/candle-cir" }
+candle-codegen-wasm = { path = "crates/candle-codegen-wasm" }
 candle-codegen-llvm = { path = "crates/candle-codegen-llvm" }
 candle-stdlib = { path = "crates/candle-stdlib" }
 candle-toolchain = { path = "crates/candle-toolchain" }
+candle-xml = { path = "crates/candle-xml" }
+candle-wasm = { path = "crates/candle-wasm" }
+candle-typed-data = { path = "crates/candle-typed-data" }
+candle-zlib = { path = "crates/candle-zlib" }

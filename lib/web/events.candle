@@ -1,0 +1,66 @@
+import web.native;
+
+/// A browser registration. Cancellation can be requested more than once.
+final class WebSubscription {
+    /// Registration identifier in this page.
+    final int id;
+    /// Bind an existing registration.
+    WebSubscription(this.id);
+    /// Check whether the browser can still deliver this callback.
+    bool active() => cweb_subscription(this.id, false);
+    /// Remove the listener, abort the request or stop the timer and release its captures.
+    void cancel() { cweb_subscription(this.id, true); }
+}
+
+/// Read an event snapshot even after dispatch. Actions apply during dispatch only.
+class WebEvent {
+    /// Managed reference to the browser snapshot.
+    final Object handle;
+    /// Keep a managed snapshot of the original event.
+    WebEvent(this.handle);
+    /// Prevent the default action of a cancelable event.
+    void preventDefault() { cweb_event_action(this.handle, false); }
+    /// Prevent this event from reaching parent listeners.
+    void stopPropagation() { cweb_event_action(this.handle, true); }
+}
+
+/// Properties shared by input, keyboard and pointer events.
+reflect WebEvent {
+    /// Browser event name.
+    String type => cweb_event_text(this.handle, 0);
+    /// Value of the originating input at the time of dispatch.
+    String value => cweb_event_text(this.handle, 1);
+    /// Keyboard key, or an empty string for other event kinds.
+    String key => cweb_event_text(this.handle, 2);
+    /// ID of the event target.
+    String targetId => cweb_event_text(this.handle, 3);
+}
+
+/// A click event with browser viewport and target-local coordinates.
+final class MouseEvent inherit WebEvent {
+    /// Wrap a browser click.
+    MouseEvent(Object event) : super(event);
+}
+
+/// Coordinates are CSS pixels in the browser, independent of display scaling.
+reflect MouseEvent {
+    // Candle resolves reflect properties on the static receiver type.
+    /// Browser event name.
+    String type => cweb_event_text(this.handle, 0);
+    /// Value of the originating input at the time of dispatch.
+    String value => cweb_event_text(this.handle, 1);
+    /// Keyboard key, or the empty string for a pointer click.
+    String key => cweb_event_text(this.handle, 2);
+    /// ID of the event target.
+    String targetId => cweb_event_text(this.handle, 3);
+    /// Horizontal position in the browser viewport.
+    double clientX => cweb_event_number(this.handle, 0);
+    /// Vertical position in the browser viewport.
+    double clientY => cweb_event_number(this.handle, 1);
+    /// Horizontal position relative to the target.
+    double offsetX => cweb_event_number(this.handle, 2);
+    /// Vertical position relative to the target.
+    double offsetY => cweb_event_number(this.handle, 3);
+    /// Mouse button code, with zero indicating the primary button.
+    int button => cweb_event_button(this.handle);
+}

@@ -1,0 +1,332 @@
+import typed_data.buffer;
+import typed_data.native;
+import typed_data.vectors;
+
+/// Contiguous Float32x4 values with no per-element object in storage.
+final class Float32x4List inherit TypedData {
+    /// Allocate zeroed elements or share a properly aligned byte range.
+    Float32x4List(int count, {ByteBuffer? buffer = null, int offsetInBytes = 0})
+        : super(count,16,buffer,offsetInBytes);
+
+    /// Interpret bytes directly, without allocating another payload.
+    static Float32x4List view(ByteBuffer buffer, {int offsetInBytes = 0, int length = -1}) {
+        int count = TypedData.countView(buffer,offsetInBytes,16,length);
+        return Float32x4List(count,buffer:buffer,offsetInBytes:offsetInBytes);
+    }
+
+    /// Alias a range expressed in elements of the original view.
+    static Float32x4List sublistView(TypedData data, {int start = 0, int end = -1}) {
+        int bytes = data.byteCount(start,end == -1 ? data.length : end);
+        int offset = data.offsetInBytes + start * data.elementSizeInBytes;
+        return Float32x4List(TypedData.countBytes(bytes,16),buffer:data.buffer,offsetInBytes:offset);
+    }
+
+    /// Copy values from a regular list.
+    static Float32x4List fromList(List<Float32x4> values) {
+        Float32x4List out = Float32x4List(values.length);
+        for (int i=0; i<values.length; i++) { out[i]=values[i]; }
+        return out;
+    }
+
+    /// Copy the half-open element interval into an independent allocation.
+    Float32x4List sublist(int start, int end) {
+        int bytes = this.byteCount(start,end);
+        Float32x4List out = Float32x4List(bytes ~/ 16);
+        out.copyElements(0,out.length,this,start);
+        return out;
+    }
+
+    /// Copy a range, preserving the original values even for overlapping aliases.
+    void setRange(int start, int end, Float32x4List source, {int skip = 0}) {
+        this.copyElements(start,end,source,skip);
+    }
+
+    /// Materialize an ordinary Candle list on explicit request.
+    List<Float32x4> toList() {
+        List<Float32x4> out = [];
+        for (int i=0; i<this.length; i++) { out.add(this[i]); }
+        return out;
+    }
+
+    /// Materialize the requested vector.
+    @operator
+    Float32x4 __get__(int i) {
+        int at=this.byteIndex(i);
+        Object b=this.buffer.storage;
+        return Float32x4(td_get_f(b,at+0,4,1), td_get_f(b,at+4,4,1), td_get_f(b,at+8,4,1), td_get_f(b,at+12,4,1));
+    }
+
+    /// Store the vector's consecutive lanes.
+    @operator
+    void __set__(int i, Float32x4 value) {
+        int at=this.byteIndex(i);
+        Object b=this.buffer.storage;
+        td_put_f(b,at+0,4,1,value.x);
+        td_put_f(b,at+4,4,1,value.y);
+        td_put_f(b,at+8,4,1,value.z);
+        td_put_f(b,at+12,4,1,value.w);
+    }
+
+    /// Repeat a vector using doubling copies of its binary representation.
+    void fillRange(int start, int end, Float32x4 value) {
+        this.byteCount(start,end);
+        if (start==end) { return; }
+        this[start]=value;
+        int filled=1;
+        when (start+filled<end) {
+            int n=filled<end-start-filled ? filled : end-start-filled;
+            this.copyElements(start+filled,start+filled+n,this,start);
+            filled+=n;
+        }
+    }
+    /// Multiply the entire view in place, without per-element call overhead.
+    void scaleInPlace(double factor) {
+        td_scale_f(this.buffer.storage,this.offsetInBytes,this.lengthInBytes,4,factor);
+    }
+
+}
+
+/// Contiguous Float64x2 values with no per-element object in storage.
+final class Float64x2List inherit TypedData {
+    /// Allocate zeroed elements or share a properly aligned byte range.
+    Float64x2List(int count, {ByteBuffer? buffer = null, int offsetInBytes = 0})
+        : super(count,16,buffer,offsetInBytes);
+
+    /// Interpret bytes directly, without allocating another payload.
+    static Float64x2List view(ByteBuffer buffer, {int offsetInBytes = 0, int length = -1}) {
+        int count = TypedData.countView(buffer,offsetInBytes,16,length);
+        return Float64x2List(count,buffer:buffer,offsetInBytes:offsetInBytes);
+    }
+
+    /// Alias a range expressed in elements of the original view.
+    static Float64x2List sublistView(TypedData data, {int start = 0, int end = -1}) {
+        int bytes = data.byteCount(start,end == -1 ? data.length : end);
+        int offset = data.offsetInBytes + start * data.elementSizeInBytes;
+        return Float64x2List(TypedData.countBytes(bytes,16),buffer:data.buffer,offsetInBytes:offset);
+    }
+
+    /// Copy values from a regular list.
+    static Float64x2List fromList(List<Float64x2> values) {
+        Float64x2List out = Float64x2List(values.length);
+        for (int i=0; i<values.length; i++) { out[i]=values[i]; }
+        return out;
+    }
+
+    /// Copy the half-open element interval into an independent allocation.
+    Float64x2List sublist(int start, int end) {
+        int bytes = this.byteCount(start,end);
+        Float64x2List out = Float64x2List(bytes ~/ 16);
+        out.copyElements(0,out.length,this,start);
+        return out;
+    }
+
+    /// Copy a range, preserving the original values even for overlapping aliases.
+    void setRange(int start, int end, Float64x2List source, {int skip = 0}) {
+        this.copyElements(start,end,source,skip);
+    }
+
+    /// Materialize an ordinary Candle list on explicit request.
+    List<Float64x2> toList() {
+        List<Float64x2> out = [];
+        for (int i=0; i<this.length; i++) { out.add(this[i]); }
+        return out;
+    }
+
+    /// Materialize the requested vector.
+    @operator
+    Float64x2 __get__(int i) {
+        int at=this.byteIndex(i);
+        Object b=this.buffer.storage;
+        return Float64x2(td_get_f(b,at+0,8,1), td_get_f(b,at+8,8,1));
+    }
+
+    /// Store the vector's consecutive lanes.
+    @operator
+    void __set__(int i, Float64x2 value) {
+        int at=this.byteIndex(i);
+        Object b=this.buffer.storage;
+        td_put_f(b,at+0,8,1,value.x);
+        td_put_f(b,at+8,8,1,value.y);
+    }
+
+    /// Repeat a vector using doubling copies of its binary representation.
+    void fillRange(int start, int end, Float64x2 value) {
+        this.byteCount(start,end);
+        if (start==end) { return; }
+        this[start]=value;
+        int filled=1;
+        when (start+filled<end) {
+            int n=filled<end-start-filled ? filled : end-start-filled;
+            this.copyElements(start+filled,start+filled+n,this,start);
+            filled+=n;
+        }
+    }
+    /// Multiply the entire view in place, without per-element call overhead.
+    void scaleInPlace(double factor) {
+        td_scale_f(this.buffer.storage,this.offsetInBytes,this.lengthInBytes,8,factor);
+    }
+
+}
+
+/// Contiguous Float64x4 values with no per-element object in storage.
+final class Float64x4List inherit TypedData {
+    /// Allocate zeroed elements or share a properly aligned byte range.
+    Float64x4List(int count, {ByteBuffer? buffer = null, int offsetInBytes = 0})
+        : super(count,32,buffer,offsetInBytes);
+
+    /// Interpret bytes directly, without allocating another payload.
+    static Float64x4List view(ByteBuffer buffer, {int offsetInBytes = 0, int length = -1}) {
+        int count = TypedData.countView(buffer,offsetInBytes,32,length);
+        return Float64x4List(count,buffer:buffer,offsetInBytes:offsetInBytes);
+    }
+
+    /// Alias a range expressed in elements of the original view.
+    static Float64x4List sublistView(TypedData data, {int start = 0, int end = -1}) {
+        int bytes = data.byteCount(start,end == -1 ? data.length : end);
+        int offset = data.offsetInBytes + start * data.elementSizeInBytes;
+        return Float64x4List(TypedData.countBytes(bytes,32),buffer:data.buffer,offsetInBytes:offset);
+    }
+
+    /// Copy values from a regular list.
+    static Float64x4List fromList(List<Float64x4> values) {
+        Float64x4List out = Float64x4List(values.length);
+        for (int i=0; i<values.length; i++) { out[i]=values[i]; }
+        return out;
+    }
+
+    /// Copy the half-open element interval into an independent allocation.
+    Float64x4List sublist(int start, int end) {
+        int bytes = this.byteCount(start,end);
+        Float64x4List out = Float64x4List(bytes ~/ 32);
+        out.copyElements(0,out.length,this,start);
+        return out;
+    }
+
+    /// Copy a range, preserving the original values even for overlapping aliases.
+    void setRange(int start, int end, Float64x4List source, {int skip = 0}) {
+        this.copyElements(start,end,source,skip);
+    }
+
+    /// Materialize an ordinary Candle list on explicit request.
+    List<Float64x4> toList() {
+        List<Float64x4> out = [];
+        for (int i=0; i<this.length; i++) { out.add(this[i]); }
+        return out;
+    }
+
+    /// Materialize the requested vector.
+    @operator
+    Float64x4 __get__(int i) {
+        int at=this.byteIndex(i);
+        Object b=this.buffer.storage;
+        return Float64x4(td_get_f(b,at+0,8,1), td_get_f(b,at+8,8,1), td_get_f(b,at+16,8,1), td_get_f(b,at+24,8,1));
+    }
+
+    /// Store the vector's consecutive lanes.
+    @operator
+    void __set__(int i, Float64x4 value) {
+        int at=this.byteIndex(i);
+        Object b=this.buffer.storage;
+        td_put_f(b,at+0,8,1,value.x);
+        td_put_f(b,at+8,8,1,value.y);
+        td_put_f(b,at+16,8,1,value.z);
+        td_put_f(b,at+24,8,1,value.w);
+    }
+
+    /// Repeat a vector using doubling copies of its binary representation.
+    void fillRange(int start, int end, Float64x4 value) {
+        this.byteCount(start,end);
+        if (start==end) { return; }
+        this[start]=value;
+        int filled=1;
+        when (start+filled<end) {
+            int n=filled<end-start-filled ? filled : end-start-filled;
+            this.copyElements(start+filled,start+filled+n,this,start);
+            filled+=n;
+        }
+    }
+    /// Multiply the entire view in place, without per-element call overhead.
+    void scaleInPlace(double factor) {
+        td_scale_f(this.buffer.storage,this.offsetInBytes,this.lengthInBytes,8,factor);
+    }
+
+}
+
+/// Contiguous Int32x4 values with no per-element object in storage.
+final class Int32x4List inherit TypedData {
+    /// Allocate zeroed elements or share a properly aligned byte range.
+    Int32x4List(int count, {ByteBuffer? buffer = null, int offsetInBytes = 0})
+        : super(count,16,buffer,offsetInBytes);
+
+    /// Interpret bytes directly, without allocating another payload.
+    static Int32x4List view(ByteBuffer buffer, {int offsetInBytes = 0, int length = -1}) {
+        int count = TypedData.countView(buffer,offsetInBytes,16,length);
+        return Int32x4List(count,buffer:buffer,offsetInBytes:offsetInBytes);
+    }
+
+    /// Alias a range expressed in elements of the original view.
+    static Int32x4List sublistView(TypedData data, {int start = 0, int end = -1}) {
+        int bytes = data.byteCount(start,end == -1 ? data.length : end);
+        int offset = data.offsetInBytes + start * data.elementSizeInBytes;
+        return Int32x4List(TypedData.countBytes(bytes,16),buffer:data.buffer,offsetInBytes:offset);
+    }
+
+    /// Copy values from a regular list.
+    static Int32x4List fromList(List<Int32x4> values) {
+        Int32x4List out = Int32x4List(values.length);
+        for (int i=0; i<values.length; i++) { out[i]=values[i]; }
+        return out;
+    }
+
+    /// Copy the half-open element interval into an independent allocation.
+    Int32x4List sublist(int start, int end) {
+        int bytes = this.byteCount(start,end);
+        Int32x4List out = Int32x4List(bytes ~/ 16);
+        out.copyElements(0,out.length,this,start);
+        return out;
+    }
+
+    /// Copy a range, preserving the original values even for overlapping aliases.
+    void setRange(int start, int end, Int32x4List source, {int skip = 0}) {
+        this.copyElements(start,end,source,skip);
+    }
+
+    /// Materialize an ordinary Candle list on explicit request.
+    List<Int32x4> toList() {
+        List<Int32x4> out = [];
+        for (int i=0; i<this.length; i++) { out.add(this[i]); }
+        return out;
+    }
+
+    /// Materialize the requested vector.
+    @operator
+    Int32x4 __get__(int i) {
+        int at=this.byteIndex(i);
+        Object b=this.buffer.storage;
+        return Int32x4(td_get_i(b,at+0,-4,1), td_get_i(b,at+4,-4,1), td_get_i(b,at+8,-4,1), td_get_i(b,at+12,-4,1));
+    }
+
+    /// Store the vector's consecutive lanes.
+    @operator
+    void __set__(int i, Int32x4 value) {
+        int at=this.byteIndex(i);
+        Object b=this.buffer.storage;
+        td_put_i(b,at+0,-4,1,value.x);
+        td_put_i(b,at+4,-4,1,value.y);
+        td_put_i(b,at+8,-4,1,value.z);
+        td_put_i(b,at+12,-4,1,value.w);
+    }
+
+    /// Repeat a vector using doubling copies of its binary representation.
+    void fillRange(int start, int end, Int32x4 value) {
+        this.byteCount(start,end);
+        if (start==end) { return; }
+        this[start]=value;
+        int filled=1;
+        when (start+filled<end) {
+            int n=filled<end-start-filled ? filled : end-start-filled;
+            this.copyElements(start+filled,start+filled+n,this,start);
+            filled+=n;
+        }
+    }
+}

@@ -1,0 +1,16 @@
+/// Create an encoder or decoder owned by Candle's managed heap.
+ellipsis Object cz_open(bool encode, int format, int level, int strategy, int maximum);
+/// Read a constructor failure or closed-state diagnostic.
+ellipsis String cz_error(Object stream);
+/// Discard pending bytes and release native stream history.
+ellipsis bool cz_close(Object stream);
+/// Set the history dictionary from a checked byte view.
+ellipsis String cz_dict(Object stream, Object bytes, int at, int len);
+/// Supply a packed input range, optionally ending the stream.
+ellipsis Object cz_push(Object stream, Object bytes, int at, int len, bool finish);
+/// Emit a synchronization point or finish with no more input.
+ellipsis Object cz_drain(Object stream, bool finish);
+/// Extend an Adler-32 or CRC-32 checksum over one view.
+ellipsis int cz_checksum(Object bytes, int at, int len, int initial, bool crc);
+/// Combine two independent checksums in order.
+ellipsis int cz_combine(int left, int right, int len, bool crc);

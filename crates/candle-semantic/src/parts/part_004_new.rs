@@ -247,6 +247,21 @@ impl Checker {
                 },
             );
         }
+        // Mirror the final message field of the built-in Exception layout.
+        if let Some(exception) = classes.get_mut("Exception") {
+            exception.fields.insert(
+                "message".into(),
+                FieldInfo {
+                    ty: Type::String,
+                    mutable: false,
+                    is_static: false,
+                    is_getter: false,
+                    visibility: Visibility::Public,
+                    owner: Some("Exception".into()),
+                    span: builtin_span,
+                },
+            );
+        }
         for name in ["FileMode", "FileContentType", "Encoding", "SeekOrigin"] {
             classes.insert(
                 name.into(),
@@ -836,6 +851,9 @@ impl Checker {
                 candle_stdlib::primitives::Ret::IntList => {
                     Type::Class("List__int".into(), vec![])
                 }
+                candle_stdlib::primitives::Ret::DoubleList => {
+                    Type::Class("List__double".into(), vec![])
+                }
                 candle_stdlib::primitives::Ret::HttpResponse => {
                     Type::Class("HttpResponse".into(), vec![])
                 }
@@ -944,12 +962,14 @@ impl Checker {
         }
     }
 
-    fn check(mut self, unit: &CompilationUnit) -> (SemanticResult, protocols::Plans) {
+    fn check(mut self, unit: &CompilationUnit, executable: bool) -> (SemanticResult, protocols::Plans) {
         self.collect_classes(unit);
         self.validate_class_contracts(unit);
         self.collect_functions(unit);
         self.collect_extensions(unit);
-        self.check_entry_point(unit.span);
+        if executable || self.functions.contains_key("main") {
+            self.check_entry_point(unit.span);
+        }
         for declaration in &unit.declarations {
             match declaration {
                 Declaration::Function(function) => self.check_function(function),

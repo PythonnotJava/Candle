@@ -1246,7 +1246,7 @@ pub unsafe extern "C" fn candle_rt_print_string(value: *mut CandleObject) {
         | ObjectPayload::HttpResponse { .. }
         | ObjectPayload::FileHandle { .. }
         | ObjectPayload::AtomicInt { .. }
-        | ObjectPayload::Array(_) => {
+        | ObjectPayload::NativeResource(_) | ObjectPayload::NativeBytes(_) | ObjectPayload::Array(_) => {
             eprintln!("Candle runtime error: object is not a String")
         }
     }

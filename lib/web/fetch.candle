@@ -1,0 +1,168 @@
+import web.native;
+import web.events;
+import web.bytes;
+import typed_data;
+
+/// Browser transport or timeout failure. HTTP statuses are returned to the caller.
+class WebError inherit Exception {
+    /// Preserve the browser diagnostic.
+    WebError(String message) : super(message);
+}
+
+/// A mutable collection of request headers with browser validation.
+final class WebHeaders {
+    /// Managed browser Headers reference.
+    Object handle;
+    /// Create an empty header set.
+    WebHeaders() { this.handle = cweb_headers(); }
+    /// Set or replace an HTTP header.
+    WebHeaders set(String name, String value) {
+        cweb_header_set(this.handle, name, value);
+        return this;
+    }
+}
+
+/// A buffered Fetch result. Non-2xx responses still have status and body data.
+final class WebResponse {
+    /// Managed reference to the buffered response.
+    final Object handle;
+    /// Wrap a completed response.
+    WebResponse(this.handle);
+    /// Read the response as UTF-8 text.
+    String text() => cweb_response_text(this.handle, 0, "");
+    /// Read an independent byte-for-byte copy, including NULs, BOM and invalid UTF-8.
+    Uint8List bytes() => WebBytes.adopt(cweb_response_bytes(this.handle));
+    /// Read an exposed HTTP header. Missing headers yield the empty string.
+    String header(String name) => cweb_response_text(this.handle, 4, name);
+    /// Return true only for the HTTP success range.
+    bool isOk() {
+        int code = cweb_response_status(this.handle);
+        return code >= 200 && code < 300;
+    }
+}
+
+/// Fetch metadata from the browser.
+reflect WebResponse {
+    /// HTTP status code. A transport failure in callback mode has status zero.
+    int status => cweb_response_status(this.handle);
+    /// True for codes from 200 through 299.
+    bool ok => this.isOk();
+    /// URL after any redirects.
+    String url => cweb_response_text(this.handle, 1, "");
+    /// Human-readable status when provided by the browser.
+    String statusText => cweb_response_text(this.handle, 2, "");
+    /// Diagnostic for callback-mode network failures.
+    String error => cweb_response_text(this.handle, 3, "");
+}
+
+/// Response metadata and a single-consumer, pull-based stream of byte chunks.
+final class WebStreamResponse {
+    /// Managed browser response and reader.
+    final Object handle;
+    /// Wrap a Fetch response whose headers are available.
+    WebStreamResponse(this.handle);
+    /// Read an exposed response header.
+    String header(String name) => cweb_response_text(this.handle, 4, name);
+
+    /// Pull exactly one chunk. The deadline applies to this read alone.
+    /// EOF or explicit cancellation returns null. Concurrent reads raise StateError.
+    Future<Uint8List?> read({int timeoutMs = 0}) async {
+        Object? data = await cweb_stream_read(this.handle, timeoutMs);
+        if (data == null) { return null; }
+        return WebBytes.adopt(data!);
+    }
+
+    /// A consumer requests each chunk lazily. Breaking out cancels unread data.
+    Stream<Uint8List> chunks({int timeoutMs = 0}) async* {
+        try {
+            when (true) {
+                Uint8List? chunk = await this.read(timeoutMs:timeoutMs);
+                if (chunk == null) { break; }
+                yield chunk!;
+            }
+        } final {
+            this.cancel();
+        }
+    }
+
+    /// Idempotently abort the response, including an outstanding read.
+    void cancel() { cweb_stream_cancel(this.handle); }
+}
+
+/// Streaming response metadata is available before the body completes.
+reflect WebStreamResponse {
+    /// HTTP status code.
+    int status => cweb_response_status(this.handle);
+    /// True for a successful HTTP status.
+    bool ok => cweb_response_status(this.handle) >= 200 && cweb_response_status(this.handle) < 300;
+    /// URL after redirects.
+    String url => cweb_response_text(this.handle, 1, "");
+    /// Browser-provided status text.
+    String statusText => cweb_response_text(this.handle, 2, "");
+}
+
+/// Fetch obeys the browser's same-origin, CORS, mixed-content and cookie policies.
+final class Fetch {
+    /// Fetch a text response. Network errors throw WebError when awaited.
+    static Future<WebResponse> get(String url, {WebHeaders? headers = null, int timeoutMs = 0}) {
+        return Fetch.request("GET", url, headers:headers, timeoutMs:timeoutMs);
+    }
+
+    /// Send UTF-8 text. Explicit headers override the default content type.
+    static Future<WebResponse> post(String url, String body, {String contentType = "text/plain;charset=UTF-8",
+            WebHeaders? headers = null, int timeoutMs = 0}) {
+        return Fetch.request("POST", url, body:body, contentType:contentType, headers:headers, timeoutMs:timeoutMs);
+    }
+
+    /// Send a text request using a browser-supported method. Zero means no timeout.
+    static Future<WebResponse> request(String method, String url, {String body = "", String contentType = "",
+            WebHeaders? headers = null, int timeoutMs = 0}) async {
+        Object? fields = headers == null ? null : headers!.handle;
+        Object result = await cweb_fetch(method, url, body, contentType, fields, timeoutMs);
+        WebResponse response = WebResponse(result);
+        if (response.error != "") { throw WebError(response.error); }
+        return response;
+    }
+
+    /// Upload exactly the supplied byte view. The original can be a subview.
+    static Future<WebResponse> postBytes(String url, Uint8List body,
+            {String contentType = "application/octet-stream", WebHeaders? headers = null, int timeoutMs = 0}) {
+        return Fetch.requestBytes("POST", url, body, contentType:contentType, headers:headers, timeoutMs:timeoutMs);
+    }
+
+    /// Send a binary body with a custom HTTP method.
+    static Future<WebResponse> requestBytes(String method, String url, Uint8List body,
+            {String contentType = "application/octet-stream", WebHeaders? headers = null, int timeoutMs = 0}) async {
+        Object? fields = headers == null ? null : headers!.handle;
+        Object data = await cweb_binary_fetch(method, url, body.buffer.storage, body.offsetInBytes,
+            body.length, contentType, fields, timeoutMs, false);
+        WebResponse response = WebResponse(data);
+        if (response.error != "") { throw WebError(response.error); }
+        return response;
+    }
+
+    /// Read headers first, then pull response chunks. timeoutMs covers headers.
+    static Future<WebStreamResponse> open(String url, {String method = "GET", Uint8List? body = null,
+            String contentType = "", WebHeaders? headers = null, int timeoutMs = 0}) async {
+        Object? fields = headers == null ? null : headers!.handle;
+        Object? storage = body == null ? null : body!.buffer.storage;
+        int offset = body == null ? 0 : body!.offsetInBytes;
+        int length = body == null ? 0 : body!.length;
+        Object data = await cweb_binary_fetch(method, url, storage, offset, length, contentType, fields, timeoutMs, true);
+        String error = cweb_response_text(data, 3, "");
+        if (error != "") { throw WebError(error); }
+        return WebStreamResponse(data);
+    }
+
+    /// Callback form. Cancellation suppresses completion and aborts the request.
+    /// For network and timeout failures inspect response.error. HTTP errors keep their status.
+    static WebSubscription send(String method, String url, void Function(WebResponse) callback,
+            {String body = "", String contentType = "", WebHeaders? headers = null, int timeoutMs = 0}) {
+        Object? fields = headers == null ? null : headers!.handle;
+        int id = cweb_fetch_callback(method, url, body, contentType, fields, timeoutMs, lambda (Object data) {
+            void Function(WebResponse) handler = callback;
+            handler(WebResponse(data));
+        });
+        return WebSubscription(id);
+    }
+}

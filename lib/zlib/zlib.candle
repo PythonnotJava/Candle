@@ -1,0 +1,84 @@
+import typed_data;
+import zlib.types;
+import zlib.streams;
+import zlib.native;
+
+export { Zlib, ZlibFormat, ZlibStrategy, ZlibEncoder, ZlibDecoder, ZlibError };
+
+/// Binary compression, decompression and checksums on packed byte views.
+final class Zlib {
+    /// Encode a zlib stream by default. Level 0 stores data, 1 favors speed and 9 favors size.
+    static Uint8List compress(Uint8List data, {int level = -1, int format = 0,
+            int strategy = 0, Uint8List? dictionary = null}) {
+        Object handle = ZlibBridge.open(true, format, level, strategy, 9223372036854775807, dictionary);
+        return ZlibBridge.push(handle, data, true);
+    }
+
+    /// Require a complete stream. Set format to ZlibFormat.auto to accept either zlib or gzip.
+    static Uint8List decompress(Uint8List data, {int format = 0, int maxOutputBytes = 67108864,
+            Uint8List? dictionary = null}) {
+        Object handle = ZlibBridge.open(false, format, -1, 0, maxOutputBytes, dictionary);
+        return ZlibBridge.push(handle, data, true);
+    }
+
+    /// Produce one gzip member with a CRC-32 trailer.
+    static Uint8List gzip(Uint8List data, {int level = -1, int strategy = 0}) {
+        return Zlib.compress(data, format:ZlibFormat.gzip, level:level, strategy:strategy);
+    }
+
+    /// Verify and concatenate all gzip members within a single output budget.
+    static Uint8List gunzip(Uint8List data, {int maxOutputBytes = 67108864}) {
+        return Zlib.decompress(data, format:ZlibFormat.gzip, maxOutputBytes:maxOutputBytes);
+    }
+
+    /// Produce an unwrapped DEFLATE stream with no header or checksum.
+    static Uint8List deflate(Uint8List data, {int level = -1, int strategy = 0, Uint8List? dictionary = null}) {
+        return Zlib.compress(data, format:ZlibFormat.raw, level:level, strategy:strategy, dictionary:dictionary);
+    }
+
+    /// Decode unwrapped DEFLATE data such as a ZIP method 8 payload.
+    static Uint8List inflate(Uint8List data, {int maxOutputBytes = 67108864, Uint8List? dictionary = null}) {
+        return Zlib.decompress(data, format:ZlibFormat.raw, maxOutputBytes:maxOutputBytes, dictionary:dictionary);
+    }
+
+    /// Compress UTF-8 text and keep the binary result packed.
+    static Uint8List compressString(String text, {int level = -1, int format = 0}) {
+        return Zlib.compress(Uint8List.fromUtf8(text), level:level, format:format);
+    }
+
+    /// Decode compressed UTF-8, rejecting malformed text by default.
+    static String decompressString(Uint8List data, {int format = 0, int maxOutputBytes = 67108864, bool strict = true}) {
+        Uint8List bytes = Zlib.decompress(data, format:format, maxOutputBytes:maxOutputBytes);
+        try {
+            return bytes.toUtf8(strict:strict);
+        } catch (StateError error) {
+            throw ZlibError(error.message);
+        }
+    }
+
+    /// Compute an unsigned CRC-32, optionally continuing a previous result.
+    static int crc32(Uint8List data, {int initial = 0}) {
+        return Zlib.check(cz_checksum(data.buffer.storage, data.offsetInBytes, data.length, initial, true));
+    }
+
+    /// Compute an unsigned Adler-32, optionally continuing a previous result.
+    static int adler32(Uint8List data, {int initial = 1}) {
+        return Zlib.check(cz_checksum(data.buffer.storage, data.offsetInBytes, data.length, initial, false));
+    }
+
+    /// Combine CRC-32 results in order without re-reading either chunk.
+    static int crc32Combine(int left, int right, int rightLength) {
+        return Zlib.check(cz_combine(left, right, rightLength, true));
+    }
+
+    /// Combine Adler-32 results in order using the right chunk's length in bytes.
+    static int adler32Combine(int left, int right, int rightLength) {
+        return Zlib.check(cz_combine(left, right, rightLength, false));
+    }
+
+    /// Keep invalid inputs distinct from every unsigned checksum value.
+    private static int check(int value) {
+        if (value < 0) { throw ZlibError("Invalid checksum, length or byte view"); }
+        return value;
+    }
+}

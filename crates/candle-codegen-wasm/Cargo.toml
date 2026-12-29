@@ -1,0 +1,12 @@
+[package]
+name = "candle-codegen-wasm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+candle-ast.workspace = true
+candle-cir.workspace = true
+wasm-encoder = { version = "=0.236.1", features = ["wasmparser"] }
+wasmparser = "=0.236.1"

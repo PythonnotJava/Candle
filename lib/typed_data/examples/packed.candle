@@ -1,0 +1,17 @@
+import typed_data;
+
+/// Alias the same allocation as raw bytes, binary fields and floating-point lanes.
+int main() {
+    Uint8List bytes=Uint8List(64);
+    ByteData header=ByteData.sublistView(bytes,end:8);
+    header.setUint32(0,1920,endian:Endian.little);
+    header.setUint32(4,1080,endian:Endian.little);
+    print(header.getUint32(0,endian:Endian.little));
+    Float64x4List colors=Float64x4List.view(bytes.buffer,offsetInBytes:32);
+    colors[0]=Float64x4(0.2,0.4,0.8,1.0);
+    colors.scaleInPlace(0.5);
+    Float64List lanes=Float64List.sublistView(colors);
+    print(lanes[2]);
+    print(bytes.lengthInBytes);
+    return 0;
+}

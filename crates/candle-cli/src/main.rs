@@ -2,6 +2,7 @@ mod ast_dump;
 mod cir_dump;
 mod mcp;
 mod semantic_dump;
+mod web;
 
 use std::{
     env, fs,
@@ -19,7 +20,7 @@ use candle_lambda::lift_lambdas;
 use candle_lexer::lex;
 use candle_modules::load_with_sdk as load_modules;
 use candle_parser::parse;
-use candle_semantic::check_and_lower;
+use candle_semantic::check_module_and_lower;
 use candle_source::{FileId, SourceFile};
 use candle_toolchain::{BuildProfile, NativeToolchain};
 use candle_types::expand_aliases;
@@ -119,7 +120,10 @@ fn run() -> Result<i32, String> {
 
 fn build_command(args: Vec<String>) -> Result<i32, String> {
     let options = parse_build_options(&args)?;
-    let output = build_native(&options.input, options.output.as_deref(), options.profile, options.mcp)?;
+    let output = match options.target {
+        web::Target::Native => build_native(&options.input, options.output.as_deref(), options.profile, options.mcp)?,
+        _ => web::build(&options)?,
+    };
     println!("built {}", output.display());
     Ok(0)
 }
@@ -307,6 +311,9 @@ fn emit(kind: &str, path: &str) -> Result<i32, String> {
 
 #[derive(Debug)]
 struct BuildOptions {
+    target: web::Target,
+    exports: Vec<String>,
+    threads: Option<u32>,
     mcp: bool,
     input: String,
     output: Option<PathBuf>,
@@ -316,14 +323,40 @@ struct BuildOptions {
 fn parse_build_options(args: &[String]) -> Result<BuildOptions, String> {
     let input = args
         .first()
-        .ok_or("usage: candlec build <file.candle> [-o output] [--debug|--release]")?
+        .ok_or("usage: candlec build <file.candle> [-o output] [--target native|wasm|web] [--debug|--release]")?
         .clone();
     let mut output = None;
+    let mut target = web::Target::Native;
+    let mut exports = Vec::new();
+    let mut threads = None;
     let mut mcp = false;
     let mut profile = BuildProfile::Debug;
     let mut index = 1;
     while index < args.len() {
         match args[index].as_str() {
+            "--target" => {
+                index += 1;
+                target = match args.get(index).map(String::as_str) {
+                    Some("native") => web::Target::Native,
+                    Some("wasm") => web::Target::Wasm,
+                    Some("web") => web::Target::Web,
+                    _ => return Err("expected --target native, wasm or web".into()),
+                }
+            }
+            "--export" => {
+                index += 1;
+                for name in args.get(index).ok_or("expected function name after --export")?.split(',') {
+                    if name.is_empty() || exports.iter().any(|e| e == name) {
+                        return Err(format!("empty or duplicate export: {name}"));
+                    }
+                    exports.push(name.to_owned());
+                }
+            }
+            "--threads" => {
+                index += 1;
+                threads = Some(args.get(index).and_then(|n| n.parse::<u32>().ok())
+                    .filter(|n| (1..=32).contains(n)).ok_or("expected --threads 1 through 32")?);
+            }
             "-o" | "--output" => {
                 index += 1;
                 output = Some(PathBuf::from(
@@ -337,7 +370,19 @@ fn parse_build_options(args: &[String]) -> Result<BuildOptions, String> {
         }
         index += 1;
     }
+    if mcp && target != web::Target::Native {
+        return Err("--mcp requires --target native".into());
+    }
+    if !exports.is_empty() && target == web::Target::Native {
+        return Err("--export requires --target wasm or web".into());
+    }
+    if threads.is_some() && target != web::Target::Web {
+        return Err("--threads requires --target web".into());
+    }
     Ok(BuildOptions {
+        target,
+        exports,
+        threads,
         mcp,
         input,
         output,
@@ -382,7 +427,11 @@ fn build_native(
 
     let toolchain = native_toolchain()?;
     toolchain.compile_llvm(&ll_path, &object_path, profile)?;
-    let runtime = toolchain.build_runtime(profile)?;
+    let runtime = if module.functions.iter().any(|f| f.is_external && candle_interpreter::is_wasm_primitive(&f.name)) {
+        toolchain.build_wasm_runtime()?
+    } else {
+        toolchain.build_runtime(profile)?
+    };
     let gui = if needs_grandeur(&module) {
         Some(toolchain.build_grandeur(profile)?)
     } else {
@@ -408,7 +457,20 @@ fn needs_grandeur(module: &candle_cir::Module) -> bool {
 }
 
 fn frontend(path: &str, serve: bool) -> Result<(SourceFile, candle_ast::CompilationUnit), String> {
-    let graph = load_modules(path, &workspace_root())?;
+    frontend_for_target(path, serve, true, None)
+}
+
+fn frontend_for_target(
+    path: &str,
+    serve: bool,
+    executable: bool,
+    packages: Option<&mut web::Packages>,
+) -> Result<(SourceFile, candle_ast::CompilationUnit), String> {
+    let graph = if packages.is_some() {
+        candle_modules::load_web_with_sdk(path, &workspace_root())?
+    } else {
+        load_modules(path, &workspace_root())?
+    };
     for diagnostic in &graph.diagnostics {
         if let Some(source) = graph.source(diagnostic.primary.span.file) {
             print_diagnostics(source, std::slice::from_ref(diagnostic));
@@ -417,9 +479,13 @@ fn frontend(path: &str, serve: bool) -> Result<(SourceFile, candle_ast::Compilat
     if !graph.diagnostics.is_empty() {
         return Err("stopped after module loading errors".into());
     }
+    if let Some(packages) = packages {
+        web::discover(&graph, packages)?;
+    }
     let unit = graph.linked_unit()?;
     let mut unit = expand_aliases(&unit)
         .map_err(|error| format!("type alias expansion failed: {}", error.message))?;
+    let web_adapter = web::compute::prepare(&graph, &mut unit)?;
     let generated = mcp::prepare(&graph, &mut unit, serve)?;
     let unit = monomorphize(&unit)
         .map_err(|error| format!("generic monomorphization failed: {}", error.message))?;
@@ -433,9 +499,10 @@ fn frontend(path: &str, serve: bool) -> Result<(SourceFile, candle_ast::Compilat
     })?;
     let mut unit =
         bind_calls(&unit).map_err(|error| format!("call binding failed: {}", error.message))?;
-    let semantic = check_and_lower(&mut unit);
+    let semantic = check_module_and_lower(&mut unit, executable);
     for diagnostic in &semantic.diagnostics {
         if let Some(source) = graph.source(diagnostic.primary.span.file)
+            .or_else(|| web_adapter.as_ref().filter(|s| s.id() == diagnostic.primary.span.file))
             .or_else(|| generated.as_ref().filter(|s| s.id() == diagnostic.primary.span.file)) {
             print_diagnostics(source, std::slice::from_ref(diagnostic));
         }
@@ -506,7 +573,7 @@ fn print_diagnostics(source: &SourceFile, diagnostics: &[candle_diagnostics::Dia
 
 fn print_help() {
     println!(
-        "Candle compiler {}\n\nUSAGE:\n    candlec <COMMAND>\n\nCOMMANDS:\n    build <file> [options]       Build a native executable\n    run <file> [options]         Run with native or interpreter backend\n    check <file> [--mcp]         Resolve names and check types\n    emit <kind> <file>           Emit tokens, stable AST dump, AST, CIR, or LLVM IR\n    version [--verbose]          Print compiler/toolchain version\n    help                         Print this help\n\nRUN OPTIONS:\n    --backend native|interpreter Select execution backend (default native)\n    -- [arguments...]            Pass remaining arguments to the program\n\nBUILD OPTIONS:\n    -o, --output <path>          Output executable path\n    --debug                      Debug native build or run (default)\n    --release                    Optimized native build or run\n\nMCP TOOLS (2026-07-28):\n    --mcp                        Generate a server entry point for run/build/check\n    --transport stdio|http       Runtime transport (default stdio)\n    --host IP --port N           HTTP POST /mcp (default 127.0.0.1:8080)\n    --timeout MS                 Default tool timeout (30000 ms)", env!("CARGO_PKG_VERSION")
+        "Candle compiler {}\n\nUSAGE:\n    candlec <COMMAND>\n\nCOMMANDS:\n    build <file> [options]       Build a native program, Wasm module or website\n    run <file> [options]         Run with native or interpreter backend\n    check <file> [--mcp]         Resolve names and check types\n    emit <kind> <file>           Emit tokens, stable AST dump, AST, CIR, or LLVM IR\n    version [--verbose]          Print compiler/toolchain version\n    help                         Print this help\n\nRUN OPTIONS:\n    --backend native|interpreter Select execution backend (default native)\n    -- [arguments...]            Pass remaining arguments to the program\n\nBUILD OPTIONS:\n    -o, --output <path>          Output file or web directory\n    --target native|wasm|web     Compilation target (default native)\n    --export name[,name...]      Export scalar and String functions to Wasm\n    --threads N                  Web parallelism, 1 to 32 including main thread\n    --debug                      Debug build or run (default)\n    --release                    Optimized build or run\n\nMCP TOOLS (2026-07-28):\n    --mcp                        Generate a server entry point for run/build/check\n    --transport stdio|http       Runtime transport (default stdio)\n    --host IP --port N           HTTP POST /mcp (default 127.0.0.1:8080)\n    --timeout MS                 Default tool timeout (30000 ms)", env!("CARGO_PKG_VERSION")
     );
 }
 

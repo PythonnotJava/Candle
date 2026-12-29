@@ -1,0 +1,155 @@
+/// Read, edit and serialize TOML 1.0 documents in pure Candle.
+/// Tables retain insertion order. Both execution backends use the same parser.
+/// ```candle
+/// import toml;
+///
+/// int main() {
+///     TomlDocument doc = Toml.parse("title = \"Candle\"\n[server]\nport = 8080\n");
+///     print(doc.get("title").asString());
+///     print(doc.get("server.port").asInt());
+///     print(doc.toToml());
+///     return 0;
+/// }
+/// ```
+import toml.toml_types;
+import toml.toml_parser;
+import toml.toml_writer;
+
+/// Result of parsing text or bytes without throwing.
+final class TomlParseResult {
+    /// Parsed document on success.
+    TomlDocument document = null;
+    /// First syntax diagnostic on failure.
+    TomlParseError error = null;
+
+    /// Test whether parsing produced a document.
+    bool valid() => this.document != null;
+}
+
+/// Entry points for TOML 1.0 documents and values.
+final class Toml {
+    /// Parse text under the requested nesting and UTF-8 byte limits.
+    /// @param text TOML document with decoded Unicode characters.
+    /// @param maxDepth Maximum number of nested tables and arrays.
+    /// @param maxBytes Maximum encoded UTF-8 size in bytes.
+    /// @return A document with an insertion-ordered root table.
+    /// @throws TomlParseError On invalid input or a limit violation.
+    static TomlDocument parse(String text, {int maxDepth = 256, int maxBytes = 67108864}) {
+        return TomlParser.parse(text, maxDepth: maxDepth, maxBytes: maxBytes);
+    }
+
+    /// Decode text with the same validation as parse.
+    static TomlDocument decode(String text, {int maxDepth = 256, int maxBytes = 67108864}) {
+        return Toml.parse(text, maxDepth: maxDepth, maxBytes: maxBytes);
+    }
+
+    /// Capture syntax errors in a result object.
+    static TomlParseResult tryParse(String text, {int maxDepth = 256, int maxBytes = 67108864}) {
+        TomlParseResult result = TomlParseResult();
+        try {
+            result.document = Toml.parse(text, maxDepth: maxDepth, maxBytes: maxBytes);
+        } catch (TomlParseError error) {
+            result.error = error;
+        }
+        return result;
+    }
+
+    /// Validate byte range and UTF-8 before parsing a document.
+    static TomlDocument parseBytes(List<int> bytes, {int maxDepth = 256, int maxBytes = 67108864}) {
+        if (bytes == null) { throw TomlParseError("TOML input cannot be null", 1, 1, 0); }
+        if (maxDepth < 1 || maxDepth > 4096 || maxBytes < 1 || maxBytes > 1073741824) {
+            throw TomlParseError("invalid TOML depth or byte limit", 1, 1, 0);
+        }
+        if (bytes.length > maxBytes) {
+            throw TomlParseError("TOML input exceeds maxBytes " + maxBytes.toString(), 1, 1, 0);
+        }
+        for (int i = 0; i < bytes.length; i++) {
+            if (bytes[i] < 0 || bytes[i] > 255) {
+                throw TomlParseError("TOML byte value is outside 0..255", 1, i + 1, i);
+            }
+        }
+        if (!Utf8.isValid(bytes)) {
+            throw TomlParseError("TOML input is not valid UTF-8", 1, 1, 0);
+        }
+        return Toml.parse(Utf8.decode(bytes), maxDepth: maxDepth, maxBytes: maxBytes);
+    }
+
+    /// Capture encoding and syntax errors while reading bytes.
+    static TomlParseResult tryParseBytes(List<int> bytes, {int maxDepth = 256, int maxBytes = 67108864}) {
+        TomlParseResult result = TomlParseResult();
+        try {
+            result.document = Toml.parseBytes(bytes, maxDepth: maxDepth, maxBytes: maxBytes);
+        } catch (TomlParseError error) {
+            result.error = error;
+        }
+        return result;
+    }
+
+    /// Read a file as bytes and parse its UTF-8 content.
+    static TomlDocument parseFile(String path, {int maxDepth = 256, int maxBytes = 67108864}) {
+        if (path.isEmpty || !Fs.exists(path) || Fs.isDir(path)) {
+            throw TomlError("cannot read TOML file: " + (path ?? ""));
+        }
+        int size = Fs.size(path);
+        if (size > maxBytes) { throw TomlParseError("TOML input exceeds maxBytes " + maxBytes.toString(), 1, 1, 0); }
+        List<int> bytes = Bytes.fromRaw(Fs.readBytes(path));
+        if (bytes.length == 0 && size != 0) { throw TomlError("cannot read TOML file: " + path); }
+        return Toml.parseBytes(bytes, maxDepth: maxDepth, maxBytes: maxBytes);
+    }
+
+    /// Load a document from a local path.
+    static TomlDocument load(String path, {int maxDepth = 256, int maxBytes = 67108864}) {
+        return Toml.parseFile(path, maxDepth: maxDepth, maxBytes: maxBytes);
+    }
+
+    /// Return canonical TOML for the whole document.
+    static String stringify(TomlDocument document) => TomlWriter.stringify(document);
+
+    /// Encode the document as TOML text.
+    static String encode(TomlDocument document) => TomlWriter.stringify(document);
+
+    /// Serialize the document to a string.
+    static String dump(TomlDocument document) => TomlWriter.stringify(document);
+
+    /// Render one value using inline syntax.
+    static String stringifyValue(TomlValue value) => TomlWriter.stringifyValue(value);
+
+    /// Write a document to disk and report success.
+    static bool save(TomlDocument document, String path) {
+        String text = Toml.stringify(document);
+        return Fs.writeText(path, text);
+    }
+
+    /// Save the document to the supplied path.
+    static bool writeFile(TomlDocument document, String path) => Toml.save(document, path);
+
+    /// Create an empty standard table.
+    static TomlValue table() => TomlValue.ofTable();
+
+    /// Create an empty inline table.
+    static TomlValue inlineTable() => TomlValue.inlineTable();
+
+    /// Create an empty array.
+    static TomlValue array() => TomlValue.ofArray();
+
+    /// Create a string value.
+    static TomlValue string(String value) => TomlValue.ofString(value);
+
+    /// Create a signed integer value.
+    static TomlValue integer(int value) => TomlValue.ofInteger(value);
+
+    /// Create a floating-point value.
+    static TomlValue floating(double value) => TomlValue.ofFloat(value);
+
+    /// Create a Boolean value.
+    static TomlValue boolean(bool value) => TomlValue.ofBool(value);
+
+    /// Validate and wrap a temporal literal.
+    static TomlValue dateTime(String text) => TomlValue.ofDateTime(text);
+
+    /// Check whether text is a supported date or time literal.
+    static bool isDateTime(String text) => TomlDateTime.isValid(text);
+}
+
+export { Toml, TomlDocument, TomlValue, TomlKind, TomlDateTime,
+         TomlError, TomlParseError, TomlParseResult, TomlParser, TomlWriter };

@@ -1,0 +1,565 @@
+/// Central directory reader. Encrypted and unsupported entries can be listed but cannot be decoded.
+import typed_data;
+import zlib;
+import zip.zip_types export ZipError, ZipEntry;
+import zip.zip_crc export ZipCrc32;
+import zip.zip_inflate export ZipInflater;
+
+/// In-memory ZIP archive with eager directory parsing and lazy member decoding.
+final class ZipArchive {
+    /// Private copy of the archive bytes.
+    private List<int> data = [];
+    /// Entry metadata in central directory order.
+    List<ZipEntry> entries = [];
+    /// Decoded archive comment.
+    String comment = "";
+    /// Whether a ZIP64 end record was used.
+    bool zip64 = false;
+    /// Absolute position of the central directory in the input.
+    int centralDirectoryOffset = 0;
+    /// Declared directory length in bytes.
+    int centralDirectorySize = 0;
+    /// Adjustment for prepended data omitted from recorded offsets.
+    int prefixOffset = 0;
+    /// Maximum decoded bytes for one member.
+    int maxOutput = 268435456;
+    /// Maximum number of central directory entries.
+    int maxEntries = 1000000;
+
+    /// Create an empty archive before loading its directory.
+    ZipArchive();
+
+    /// Validate the limits and copy bytes before opening the directory.
+    static ZipArchive openBytes(List<int> bytes, {int maxEntries = 1000000, int maxOutput = 268435456}) {
+        if (bytes == null) { throw ZipError("ZIP input cannot be null"); }
+        if (maxEntries < 1 || maxEntries > 100000000) {
+            throw ZipError("ZIP maxEntries must be between 1 and 100000000");
+        }
+        if (maxOutput < 1 || maxOutput > 1073741824) {
+            throw ZipError("ZIP maxOutput must be between 1 and 1 GiB");
+        }
+        ZipArchive archive = ZipArchive();
+        archive.maxEntries = maxEntries;
+        archive.maxOutput = maxOutput;
+        archive.data = Bytes.slice(bytes, 0, bytes.length);
+        for (int i = 0; i < archive.data.length; i++) {
+            if (archive.data[i] < 0 || archive.data[i] > 255) {
+                throw ZipError.at("ZIP byte value is outside 0..255", i);
+            }
+        }
+        archive.parse();
+        return archive;
+    }
+
+    /// Read an unsigned little-endian 16-bit integer.
+    private static int le16(List<int> bytes, int offset) {
+        if (offset < 0 || offset > bytes.length - 2) {
+            throw ZipError.at("truncated ZIP 16-bit field", offset);
+        }
+        return (bytes[offset] & 255) | ((bytes[offset + 1] & 255) << 8);
+    }
+
+    /// Read an unsigned little-endian 32-bit integer.
+    private static int le32(List<int> bytes, int offset) {
+        if (offset < 0 || offset > bytes.length - 4) {
+            throw ZipError.at("truncated ZIP 32-bit field", offset);
+        }
+        return (bytes[offset] & 255) | ((bytes[offset + 1] & 255) << 8)
+            | ((bytes[offset + 2] & 255) << 16) | ((bytes[offset + 3] & 255) << 24);
+    }
+
+    /// Read a little-endian 64-bit integer within the signed Candle range.
+    private static int le64(List<int> bytes, int offset) {
+        if (offset < 0 || offset > bytes.length - 8) {
+            throw ZipError.at("truncated ZIP 64-bit field", offset);
+        }
+        int low = ZipArchive.le32(bytes, offset);
+        int high = ZipArchive.le32(bytes, offset + 4);
+        if (high > 2147483647) {
+            throw ZipError.at("ZIP64 value exceeds the supported integer range", offset);
+        }
+        return high * 4294967296 + low;
+    }
+
+    /// Test a four-byte marker only if it fits in the input.
+    private static bool signatureAt(List<int> bytes, int offset, int signature) {
+        if (offset < 0 || offset > bytes.length - 4) { return false; }
+        return ZipArchive.le32(bytes, offset) == signature;
+    }
+
+    /// Search backwards for an end record whose comment reaches EOF.
+    private int findEndRecord() {
+        int start = this.data.length - 22;
+        if (start < 0) { return -1; }
+        int minimum = start - 65535;
+        if (minimum < 0) { minimum = 0; }
+        int i = start;
+        when (i >= minimum) {
+            if ((this.data[i] & 255) == 80 && (this.data[i + 1] & 255) == 75
+                && (this.data[i + 2] & 255) == 5 && (this.data[i + 3] & 255) == 6) {
+                int commentLength = ZipArchive.le16(this.data, i + 20);
+                if (i + 22 + commentLength == this.data.length) { return i; }
+            }
+            i = i - 1;
+        }
+        return -1;
+    }
+
+    /// Find the directory, resolve ZIP64 fields and correct prepended offsets.
+    private void parse() {
+        int eocd = this.findEndRecord();
+        if (eocd < 0) { throw ZipError("ZIP end of central directory record not found"); }
+        int disk = ZipArchive.le16(this.data, eocd + 4);
+        int directoryDisk = ZipArchive.le16(this.data, eocd + 6);
+        int entriesOnDisk = ZipArchive.le16(this.data, eocd + 8);
+        int entryCount = ZipArchive.le16(this.data, eocd + 10);
+        int directorySize = ZipArchive.le32(this.data, eocd + 12);
+        int directoryOffset = ZipArchive.le32(this.data, eocd + 16);
+        int commentLength = ZipArchive.le16(this.data, eocd + 20);
+        List<int> commentBytes = Bytes.slice(this.data, eocd + 22, eocd + 22 + commentLength);
+        if (Utf8.isValid(commentBytes)) {
+            this.comment = Utf8.decode(commentBytes);
+        } else {
+            this.comment = ZipArchive.cp437(commentBytes);
+        }
+
+        int directoryEndAnchor = eocd;
+        bool needZip64 = disk == 65535 || directoryDisk == 65535 || entriesOnDisk == 65535
+            || entryCount == 65535 || directorySize == 4294967295 || directoryOffset == 4294967295;
+        if (needZip64) {
+            int locator = eocd - 20;
+            if (locator < 0 || !ZipArchive.signatureAt(this.data, locator, 117853008)) {
+                throw ZipError.at("ZIP64 end of central directory locator is missing", eocd);
+            }
+            int locatorDisk = ZipArchive.le32(this.data, locator + 4);
+            int recordOffset = ZipArchive.le64(this.data, locator + 8);
+            int totalDisks = ZipArchive.le32(this.data, locator + 16);
+            if (locatorDisk != 0 || totalDisks != 1) {
+                throw ZipError.at("multi-disk ZIP64 archives are not supported", locator);
+            }
+            if (recordOffset < 0 || recordOffset > locator - 56
+                || !ZipArchive.signatureAt(this.data, recordOffset, 101075792)) {
+                throw ZipError.at("ZIP64 end of central directory record is missing", locator);
+            }
+            int recordSize = ZipArchive.le64(this.data, recordOffset + 4);
+            if (recordSize < 44 || recordSize > locator - recordOffset - 12) {
+                throw ZipError.at("invalid ZIP64 end of central directory size", recordOffset);
+            }
+            directoryEndAnchor = recordOffset;
+            this.zip64 = true;
+            disk = ZipArchive.le32(this.data, recordOffset + 16);
+            directoryDisk = ZipArchive.le32(this.data, recordOffset + 20);
+            entriesOnDisk = ZipArchive.le64(this.data, recordOffset + 24);
+            entryCount = ZipArchive.le64(this.data, recordOffset + 32);
+            directorySize = ZipArchive.le64(this.data, recordOffset + 40);
+            directoryOffset = ZipArchive.le64(this.data, recordOffset + 48);
+        }
+        if (disk != 0 || directoryDisk != 0 || entriesOnDisk != entryCount) {
+            throw ZipError.at("multi-disk ZIP archives are not supported", eocd);
+        }
+        if (entryCount < 0 || entryCount > this.maxEntries) {
+            throw ZipError.at("ZIP entry count exceeds maxEntries " + this.maxEntries.toString(), eocd);
+        }
+        if (directoryOffset < 0 || directorySize < 0 || directoryOffset > this.data.length
+            || directorySize > this.data.length - directoryOffset) {
+            throw ZipError.at("ZIP central directory lies outside the archive", eocd);
+        }
+        // A prepended launcher can shift the directory and local headers.
+        // Apply the correction only when it leads to a directory signature.
+        int adjustment = directoryEndAnchor - directorySize - directoryOffset;
+        if (directorySize > 0 && !ZipArchive.signatureAt(this.data, directoryOffset, 33639248)
+            && adjustment > 0 && directoryOffset + adjustment + directorySize <= this.data.length
+            && ZipArchive.signatureAt(this.data, directoryOffset + adjustment, 33639248)) {
+            directoryOffset = directoryOffset + adjustment;
+            this.prefixOffset = adjustment;
+        }
+        if (directoryOffset > directoryEndAnchor - directorySize) {
+            throw ZipError.at("ZIP central directory overlaps the end record", directoryOffset);
+        }
+        this.centralDirectoryOffset = directoryOffset;
+        this.centralDirectorySize = directorySize;
+        this.parseCentral(entryCount);
+    }
+
+    /// Decode legacy IBM code page 437 bytes.
+    private static String cp437(List<int> bytes) {
+        List<int> high = [199, 252, 233, 226, 228, 224, 229, 231, 234, 235, 232, 239, 238, 236, 196, 197,
+            201, 230, 198, 244, 246, 242, 251, 249, 255, 214, 220, 162, 163, 165, 8359, 402,
+            225, 237, 243, 250, 241, 209, 170, 186, 191, 8976, 172, 189, 188, 161, 171, 187,
+            9617, 9618, 9619, 9474, 9508, 9569, 9570, 9558, 9557, 9571, 9553, 9559, 9565, 9564, 9563,
+            9488, 9492, 9524, 9516, 9500, 9472, 9532, 9566, 9567, 9562, 9556, 9577, 9574, 9568, 9552,
+            9580, 9575, 9576, 9572, 9573, 9561, 9560, 9554, 9555, 9579, 9578, 9496, 9484, 9608, 9604,
+            9612, 9616, 9600, 945, 223, 915, 960, 931, 963, 181, 964, 934, 920, 937, 948, 8734, 966,
+            949, 8745, 8801, 177, 8805, 8804, 8992, 8993, 247, 8776, 176, 8729, 183, 8730, 8319, 178,
+            9632, 160];
+        StringBuffer out = StringBuffer();
+        for (int i = 0; i < bytes.length; i++) {
+            int value = bytes[i] & 255;
+            if (value < 128) {
+                out.writeChar(chr(value));
+            } else {
+                out.writeChar(chr(high[value - 128]));
+            }
+        }
+        return out.toString();
+    }
+
+    /// Decode UTF-8 when flagged, falling back to CP437 only for legacy entries.
+    private static String decodeEntryText(List<int> bytes, bool utf8) {
+        if (utf8) {
+            if (!Utf8.isValid(bytes)) { throw ZipError("invalid UTF-8 in ZIP entry name or comment"); }
+            return Utf8.decode(bytes);
+        }
+        return ZipArchive.cp437(bytes);
+    }
+
+    /// Convert Windows separators to forward slashes.
+    private static String normalizeName(String name) {
+        return name.replaceAll("\\", "/");
+    }
+
+    /// Read the advertised entries and optional directory signature.
+    private void parseCentral(int count) {
+        int pos = this.centralDirectoryOffset;
+        int end = pos + this.centralDirectorySize;
+        for (int index = 0; index < count; index++) {
+            if (pos < 0 || pos + 46 > end || pos + 46 > this.data.length) {
+                throw ZipError.at("truncated ZIP central directory entry", pos);
+            }
+            if (ZipArchive.le32(this.data, pos) != 33639248) {
+                throw ZipError.at("invalid ZIP central directory signature", pos);
+            }
+            ZipEntry entry = ZipEntry();
+            entry.versionMadeBy = ZipArchive.le16(this.data, pos + 4);
+            entry.versionNeeded = ZipArchive.le16(this.data, pos + 6);
+            entry.flags = ZipArchive.le16(this.data, pos + 8);
+            entry.compressionMethod = ZipArchive.le16(this.data, pos + 10);
+            entry.modifiedTime = ZipArchive.le16(this.data, pos + 12);
+            entry.modifiedDate = ZipArchive.le16(this.data, pos + 14);
+            entry.crc32 = ZipArchive.le32(this.data, pos + 16);
+            int rawCompressed = ZipArchive.le32(this.data, pos + 20);
+            int rawUncompressed = ZipArchive.le32(this.data, pos + 24);
+            int nameLength = ZipArchive.le16(this.data, pos + 28);
+            int extraLength = ZipArchive.le16(this.data, pos + 30);
+            int commentLength = ZipArchive.le16(this.data, pos + 32);
+            int rawDisk = ZipArchive.le16(this.data, pos + 34);
+            entry.internalAttributes = ZipArchive.le16(this.data, pos + 36);
+            entry.externalAttributes = ZipArchive.le32(this.data, pos + 38);
+            int rawOffset = ZipArchive.le32(this.data, pos + 42);
+            int recordSize = 46 + nameLength + extraLength + commentLength;
+            if (pos + recordSize > end || pos + recordSize > this.data.length) {
+                throw ZipError.at("ZIP central directory entry extends past the directory", pos);
+            }
+            int nameStart = pos + 46;
+            int extraStart = nameStart + nameLength;
+            int commentStart = extraStart + extraLength;
+            List<int> nameBytes = Bytes.slice(this.data, nameStart, extraStart);
+            List<int> extraBytes = Bytes.slice(this.data, extraStart, commentStart);
+            List<int> commentBytes = Bytes.slice(this.data, commentStart, commentStart + commentLength);
+            entry.nameOffset = nameStart;
+            entry.nameLength = nameLength;
+            entry.rawName = ZipArchive.decodeEntryText(nameBytes, entry.isUTF8());
+            entry.name = ZipArchive.normalizeName(entry.rawName);
+            entry.comment = ZipArchive.decodeEntryText(commentBytes, entry.isUTF8());
+            entry.extra = extraBytes;
+            entry.compressedSize = rawCompressed;
+            entry.uncompressedSize = rawUncompressed;
+            entry.diskNumberStart = rawDisk;
+            entry.localHeaderOffset = rawOffset;
+            this.applyExtra(entry, extraBytes, nameBytes, rawUncompressed == 4294967295,
+                rawCompressed == 4294967295, rawOffset == 4294967295, rawDisk == 65535);
+            if (this.prefixOffset > 0) {
+                if (entry.localHeaderOffset > 9223372036854775807 - this.prefixOffset) {
+                    throw ZipError("ZIP local header offset overflows after prefix adjustment");
+                }
+                entry.localHeaderOffset = entry.localHeaderOffset + this.prefixOffset;
+            }
+            if (entry.diskNumberStart != 0) { throw ZipError.at("multi-disk ZIP entry", pos); }
+            this.entries.add(entry);
+            pos = pos + recordSize;
+        }
+        if (pos < end) {
+            if (pos + 6 <= end && ZipArchive.signatureAt(this.data, pos, 84233040)) {
+                int signatureSize = ZipArchive.le16(this.data, pos + 4);
+                pos = pos + 6 + signatureSize;
+            }
+            if (pos != end) { throw ZipError.at("ZIP central directory size does not match its entries", pos); }
+        }
+    }
+
+    /// Resolve ZIP64 fields, Unicode names and extended timestamps within their declared lengths.
+    private void applyExtra(ZipEntry entry, List<int> extra, List<int> nameBytes,
+        bool needUncompressed, bool needCompressed, bool needOffset, bool needDisk) {
+        int offset = 0;
+        when (offset + 4 <= extra.length) {
+            int id = ZipArchive.le16(extra, offset);
+            int size = ZipArchive.le16(extra, offset + 2);
+            int start = offset + 4;
+            int end = start + size;
+            if (end > extra.length) { throw ZipError("ZIP extra field extends beyond its entry"); }
+            if (id == 1) {
+                int p = start;
+                if (needUncompressed) {
+                    if (p + 8 > end) { throw ZipError("truncated ZIP64 uncompressed size"); }
+                    entry.uncompressedSize = ZipArchive.le64(extra, p);
+                    p = p + 8;
+                    entry.zip64 = true;
+                }
+                if (needCompressed) {
+                    if (p + 8 > end) { throw ZipError("truncated ZIP64 compressed size"); }
+                    entry.compressedSize = ZipArchive.le64(extra, p);
+                    p = p + 8;
+                    entry.zip64 = true;
+                }
+                if (needOffset) {
+                    if (p + 8 > end) { throw ZipError("truncated ZIP64 local header offset"); }
+                    entry.localHeaderOffset = ZipArchive.le64(extra, p);
+                    p = p + 8;
+                    entry.zip64 = true;
+                }
+                if (needDisk) {
+                    if (p + 4 > end) { throw ZipError("truncated ZIP64 disk number"); }
+                    entry.diskNumberStart = ZipArchive.le32(extra, p);
+                    entry.zip64 = true;
+                }
+            } else if (id == 28789) {
+                // Info-ZIP Unicode Path contains a version, original name CRC and UTF-8 name.
+                if (size >= 5 && (extra[start] & 255) == 1
+                    && ZipArchive.le32(extra, start + 1) == ZipCrc32.compute(nameBytes)) {
+                    List<int> utf8Name = Bytes.slice(extra, start + 5, end);
+                    if (Utf8.isValid(utf8Name)) {
+                        entry.rawName = Utf8.decode(utf8Name);
+                        entry.name = ZipArchive.normalizeName(entry.rawName);
+                    }
+                }
+            } else if (id == 21589) {
+                // Read extended timestamps in the order indicated by their flags.
+                if (size >= 1) {
+                    int flags = extra[start] & 255;
+                    int p = start + 1;
+                    if ((flags & 1) != 0 && p + 4 <= end) {
+                        entry.modifiedUnix = ZipArchive.le32(extra, p);
+                        p = p + 4;
+                    }
+                    if ((flags & 2) != 0 && p + 4 <= end) {
+                        entry.accessedUnix = ZipArchive.le32(extra, p);
+                        p = p + 4;
+                    }
+                    if ((flags & 4) != 0 && p + 4 <= end) {
+                        entry.createdUnix = ZipArchive.le32(extra, p);
+                    }
+                }
+            }
+            offset = end;
+        }
+        if (offset != extra.length) { throw ZipError("truncated ZIP extra field header"); }
+        if ((needUncompressed || needCompressed || needOffset || needDisk) && !entry.zip64) {
+            throw ZipError("required ZIP64 extra field is missing");
+        }
+    }
+
+    /// Count the parsed entries.
+    int len() => this.entries.length;
+    /// Return the number of directory entries.
+    int size() => this.entries.length;
+    /// Count files and directories together.
+    int count() => this.entries.length;
+    /// Test whether the directory has no entries.
+    bool isEmpty() => this.entries.length == 0;
+
+    /// Find the first matching member by name or return null.
+    ZipEntry entry(String name) {
+        for (int i = 0; i < this.entries.length; i++) {
+            if (this.entries[i].name == name) { return this.entries[i]; }
+        }
+        return null;
+    }
+
+    /// Look up a member by name.
+    ZipEntry find(String name) => this.entry(name);
+
+    /// Test whether the named member exists.
+    bool has(String name) => this.entry(name) != null;
+
+    /// Copy normalized names in directory order.
+    List<String> names() {
+        List<String> out = [];
+        for (int i = 0; i < this.entries.length; i++) { out.add(this.entries[i].name); }
+        return out;
+    }
+
+    /// Sum declared compressed lengths.
+    int totalCompressedSize() {
+        int total = 0;
+        for (int i = 0; i < this.entries.length; i++) {
+            int size = this.entries[i].compressedSize;
+            if (size < 0 || total > 9223372036854775807 - size) { throw ZipError("ZIP total size overflow"); }
+            total += size;
+        }
+        return total;
+    }
+
+    /// Sum declared uncompressed lengths.
+    int totalUncompressedSize() {
+        int total = 0;
+        for (int i = 0; i < this.entries.length; i++) {
+            int size = this.entries[i].uncompressedSize;
+            if (size < 0 || total > 9223372036854775807 - size) { throw ZipError("ZIP total size overflow"); }
+            total += size;
+        }
+        return total;
+    }
+
+    /// Read and verify one member by name.
+    List<int> read(String name) {
+        ZipEntry item = this.entry(name);
+        if (item == null) { throw ZipError("ZIP entry not found: " + name); }
+        return this.readEntry(item);
+    }
+
+    /// Read a member as binary data.
+    List<int> bytes(String name) => this.read(name);
+
+    /// Extract a named member into memory.
+    List<int> extract(String name) => this.read(name);
+
+    /// Extract the member described by an entry.
+    List<int> extractEntry(ZipEntry entry) => this.readEntry(entry);
+
+    /// Check the local header and bounds, decode the payload and verify its length and CRC.
+    /// @param entry Metadata obtained from this archive.
+    /// @return The decoded bytes of the requested member.
+    /// @throws ZipError If the member is unsupported, oversized or inconsistent.
+    List<int> readEntry(ZipEntry entry) => this.readPackedEntry(entry).toList();
+
+    /// Return verified bytes without widening the decoded data into a List<int>.
+    Uint8List readPacked(String name) => this.readPackedEntry(this.entryChecked(name));
+
+    /// Verify the local header, output length and CRC before returning a packed result.
+    Uint8List readPackedEntry(ZipEntry entry) {
+        if (entry == null) { throw ZipError("ZIP entry cannot be null"); }
+        if (entry.isEncrypted() || entry.isStrongEncrypted()) {
+            throw ZipError("encrypted ZIP entries are not supported: " + entry.name);
+        }
+        if (entry.compressionMethod != 0 && entry.compressionMethod != 8) {
+            throw ZipError("unsupported ZIP compression method " + entry.compressionMethod.toString()
+                + " for " + entry.name);
+        }
+        if (entry.uncompressedSize < 0 || entry.uncompressedSize > this.maxOutput) {
+            throw ZipError("ZIP entry exceeds maxOutput " + this.maxOutput.toString() + ": " + entry.name);
+        }
+        int offset = entry.localHeaderOffset;
+        if (offset < 0 || offset > this.data.length - 30 || offset > this.centralDirectoryOffset - 30) {
+            throw ZipError.at("ZIP local file header lies outside the archive", offset);
+        }
+        if (ZipArchive.le32(this.data, offset) != 67324752) {
+            throw ZipError.at("invalid ZIP local file header signature", offset);
+        }
+        int flags = ZipArchive.le16(this.data, offset + 6);
+        int method = ZipArchive.le16(this.data, offset + 8);
+        if (method != entry.compressionMethod || ((flags ^ entry.flags) & 2121) != 0) {
+            throw ZipError.at("ZIP local method or flags differ from directory", offset);
+        }
+        int nameLength = ZipArchive.le16(this.data, offset + 26);
+        int extraLength = ZipArchive.le16(this.data, offset + 28);
+        int dataOffset = offset + 30 + nameLength + extraLength;
+        if (dataOffset < 0 || dataOffset > this.data.length || entry.compressedSize < 0
+            || entry.compressedSize > this.data.length - dataOffset
+            || entry.compressedSize > this.centralDirectoryOffset - dataOffset) {
+            throw ZipError.at("ZIP compressed data lies outside the archive for " + entry.name, dataOffset);
+        }
+        // Compare encoded names, including legacy names overridden by a Unicode extra field.
+        if (entry.nameOffset < 0 || entry.nameOffset > this.data.length - nameLength
+            || entry.nameLength != nameLength) {
+            throw ZipError.at("ZIP local filename length mismatch", offset);
+        }
+        for (int i = 0; i < nameLength; i++) {
+            if (this.data[offset + 30 + i] != this.data[entry.nameOffset + i]) {
+                throw ZipError.at("ZIP local filename mismatch", offset);
+            }
+        }
+        if (!entry.usesDataDescriptor()) {
+            if (ZipArchive.le32(this.data, offset + 14) != entry.crc32) {
+                throw ZipError.at("ZIP CRC-32 mismatch in local header", offset);
+            }
+            int localCompressed = ZipArchive.le32(this.data, offset + 18);
+            int localSize = ZipArchive.le32(this.data, offset + 22);
+            if (localCompressed == 4294967295 || localSize == 4294967295) {
+                ZipEntry local = ZipEntry();
+                List<int> extra = Bytes.slice(this.data, offset + 30 + nameLength, dataOffset);
+                this.applyExtra(local, extra, Bytes.slice(this.data, offset + 30, offset + 30 + nameLength),
+                    localSize == 4294967295, localCompressed == 4294967295, false, false);
+                if (localSize == 4294967295) { localSize = local.uncompressedSize; }
+                if (localCompressed == 4294967295) { localCompressed = local.compressedSize; }
+            }
+            if (localCompressed != entry.compressedSize || localSize != entry.uncompressedSize) {
+                throw ZipError.at("ZIP local size mismatch", offset);
+            }
+        }
+        if (entry.compressionMethod == 0 && entry.compressedSize != entry.uncompressedSize) {
+            throw ZipError("stored ZIP entry sizes differ: " + entry.name);
+        }
+        Uint8List packed = Uint8List.fromList(Bytes.slice(this.data, dataOffset, dataOffset + entry.compressedSize));
+        Uint8List output = packed;
+        if (entry.compressionMethod == 8) {
+            int limit = this.maxOutput;
+            if (entry.uncompressedSize < limit) { limit = entry.uncompressedSize; }
+            output = ZipInflater.decode(packed, limit);
+        }
+        if (output.length != entry.uncompressedSize) {
+            throw ZipError("ZIP uncompressed size mismatch for " + entry.name);
+        }
+        if (Zlib.crc32(output) != entry.crc32) {
+            throw ZipError("ZIP CRC-32 mismatch for " + entry.name);
+        }
+        return output;
+    }
+
+    /// Read one named entry as UTF-8.
+    String text(String name, {bool strict = false}) => this.textEntry(this.entryChecked(name), strict: strict);
+
+    /// Read an entry as text, rejecting malformed UTF-8 when requested.
+    String textEntry(ZipEntry entry, {bool strict = false}) {
+        Uint8List content = this.readPackedEntry(entry);
+        try {
+            return content.toUtf8(strict:strict);
+        } catch (StateError error) {
+            throw ZipError("ZIP entry is not valid UTF-8: " + entry.name);
+        }
+    }
+
+    /// Read text using the same UTF-8 policy as text.
+    String readText(String name, {bool strict = false}) => this.text(name, strict: strict);
+
+    /// Look up a named member or throw a ZipError.
+    private ZipEntry entryChecked(String name) {
+        ZipEntry item = this.entry(name);
+        if (item == null) { throw ZipError("ZIP entry not found: " + name); }
+        return item;
+    }
+
+    /// Extract members into a map, optionally including directory placeholders.
+    Map<String, List<int>> extractAll({bool includeDirectories = false}) {
+        Map<String, List<int>> result = Map<String, List<int>>();
+        for (int i = 0; i < this.entries.length; i++) {
+            ZipEntry item = this.entries[i];
+            if (item.isDirectory()) {
+                if (includeDirectories) { result[item.name] = []; }
+                continue;
+            }
+            result[item.name] = this.readEntry(item);
+        }
+        return result;
+    }
+
+    /// Release retained bytes, entries and the archive comment.
+    void close() {
+        this.entries = [];
+        this.data = [];
+        this.comment = "";
+        this.zip64 = false;
+        this.centralDirectoryOffset = 0;
+        this.centralDirectorySize = 0;
+        this.prefixOffset = 0;
+    }
+}

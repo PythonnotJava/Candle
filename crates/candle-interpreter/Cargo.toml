@@ -8,6 +8,10 @@ rust-version.workspace = true
 [dependencies]
 candle-ast.workspace = true
 candle-stdlib.workspace = true
+candle-xml.workspace = true
+candle-typed-data.workspace = true
+candle-zlib.workspace = true
+candle-wasm.workspace = true
 corosensei = "0.3.4"
 
 [dev-dependencies]

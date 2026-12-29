@@ -28,6 +28,28 @@ mod tests {
     }
 
     #[test]
+    fn substring_checks_both_unicode_scalar_boundaries() {
+        let result = run(r#"
+void part(String text, int first, int last) {
+    try { print("<" + text.substring(first, last) + ">"); }
+    catch (RangeError e) { print(e.message); }
+}
+int main() {
+    String s = "烛🕯a";
+    part(s, 1, 3);
+    part(s, 3, 3);
+    part("", 0, 0);
+    part(s, 0, 4);
+    part(s, 4, 4);
+    part(s, 2, 1);
+    part(s, -1, 0);
+    return 0;
+}
+"#);
+        assert_eq!(result.output, format!("<🕯a>\n<>\n<>\n{}", "String range out of range\n".repeat(4)));
+    }
+
+    #[test]
     fn contains_works_on_list_fields_and_temporaries() {
         // This unit test exercises dynamic dispatch without the SDK prelude
         // or monomorphization. cli_regression also tests the full pipeline.

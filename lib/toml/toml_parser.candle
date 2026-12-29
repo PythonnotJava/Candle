@@ -1,0 +1,938 @@
+/// Track implicit, explicit, dotted and inline tables separately to diagnose invalid redefinitions.
+import toml.toml_types export TomlValue, TomlDocument, TomlError, TomlParseError, TomlDateTime, TomlKind;
+
+/// Recursive descent parser for one TOML document.
+final class TomlParser {
+    /// An ancestor introduced by a deeper header.
+    private static final int StateImplicit = 0;
+    /// A table declared by its own header.
+    private static final int StateExplicit = 1;
+    /// A table created by a dotted assignment.
+    private static final int StateDotted = 2;
+    /// A closed inline table.
+    private static final int StateInline = 3;
+
+    /// Unicode scalar codes for indexed scanning.
+    private List<int> source = [];
+    /// Original text for slicing literal tokens.
+    private String original = "";
+    /// Zero-based scalar offset.
+    private int pos = 0;
+    /// Current one-based source line.
+    private int line = 1;
+    /// Current one-based source column.
+    private int column = 1;
+    /// Configured maximum nesting.
+    private int maxDepth = 256;
+    /// Current container nesting.
+    private int depth = 0;
+    /// Top-level table.
+    private TomlValue root;
+    /// Number of enclosing table segments in the active header.
+    private int headerDepth = 0;
+    /// Table receiving unqualified assignments.
+    private TomlValue current;
+
+    /// Initialize the parser before loading input.
+    TomlParser();
+
+    /// Check the configured depth against supported limits.
+    private bool isValidDepthLimit() => this.maxDepth >= 1 && this.maxDepth <= 4096;
+
+    /// Return the current diagnostic line.
+    int errorLine() => this.line;
+    /// Return the current diagnostic column.
+    int errorColumn() => this.column;
+
+    /// Create a diagnostic at the cursor.
+    private TomlParseError failure(String message) {
+        return TomlParseError(message, this.line, this.column, this.pos);
+    }
+
+    /// Stop parsing with a positioned syntax error.
+    private void fail(String message) {
+        throw this.failure(message);
+    }
+
+    /// Read the next scalar code or -1 at EOF.
+    private int peek() {
+        if (this.pos >= this.source.length) { return -1; }
+        return this.source[this.pos];
+    }
+
+    /// Look ahead by a relative scalar offset.
+    private int peekAt(int offset) {
+        int index = this.pos + offset;
+        if (index < 0 || index >= this.source.length) { return -1; }
+        return this.source[index];
+    }
+
+    /// Consume a character and update line and column.
+    private int advance() {
+        int c = this.source[this.pos];
+        this.pos = this.pos + 1;
+        if (c == 10) {
+            this.line = this.line + 1;
+            this.column = 1;
+        } else {
+            this.column = this.column + 1;
+        }
+        return c;
+    }
+
+    /// Skip spaces and horizontal tabs.
+    private void skipWs() {
+        when (this.peek() == 32 || this.peek() == 9) { this.advance(); }
+    }
+
+    /// Test for a line break at the cursor.
+    private bool atNewline() {
+        int c = this.peek();
+        return c == 10 || (c == 13 && this.peekAt(1) == 10);
+    }
+
+    /// Consume LF or CRLF and reject a bare carriage return.
+    private void consumeNewline() {
+        int c = this.peek();
+        if (c == 10) {
+            this.advance();
+            return;
+        }
+        if (c == 13 && this.peekAt(1) == 10) {
+            this.advance();
+            this.advance();
+            return;
+        }
+        if (c == 13) { this.fail("bare carriage return is not a TOML newline"); }
+        this.fail("expected a newline");
+    }
+
+    /// Skip a comment while checking for forbidden control characters.
+    private void skipComment() {
+        this.advance();
+        when (true) {
+            int c = this.peek();
+            if (c == -1 || c == 10 || (c == 13 && this.peekAt(1) == 10)) { return; }
+            if (c == 13) { this.fail("bare carriage return in comment"); }
+            if ((c < 32 && c != 9) || c == 127) {
+                this.fail("unescaped control character in comment");
+            }
+            this.advance();
+        }
+    }
+
+    /// Skip whitespace and comments between array elements.
+    private void skipArrayWs() {
+        when (true) {
+            int c = this.peek();
+            if (c == 32 || c == 9) {
+                this.advance();
+            } else if (c == 10 || c == 13) {
+                this.consumeNewline();
+            } else if (c == 35) {
+                this.skipComment();
+            } else {
+                return;
+            }
+        }
+    }
+
+    /// Enter a nested construct and check the configured limit.
+    private void enterDepth() {
+        this.depth = this.depth + 1;
+        if (this.depth + this.headerDepth > this.maxDepth) {
+            this.fail("TOML nesting exceeds maxDepth " + this.maxDepth.toString());
+        }
+    }
+
+    /// Leave the current container.
+    private void leaveDepth() {
+        this.depth = this.depth - 1;
+    }
+
+    /// Validate limits and prepare an indexed source buffer.
+    static TomlDocument parse(String text, {int maxDepth = 256, int maxBytes = 67108864}) {
+        if (maxDepth < 1 || maxDepth > 4096 || maxBytes < 1 || maxBytes > 1073741824) {
+            throw TomlParseError("invalid TOML depth or byte limit", 1, 1, 0);
+        }
+        if (Utf8.byteLength(text) > maxBytes) {
+            throw TomlParseError("TOML input exceeds maxBytes " + maxBytes.toString(), 1, 1, 0);
+        }
+        TomlParser parser = TomlParser();
+        parser.original = text;
+        parser.maxDepth = maxDepth;
+        List<int> codes = [];
+        Iterator<char> chars = text.iterator();
+        when (chars.moveNext()) { codes.add(ord(chars.current)); }
+        parser.source = codes;
+        return parser.run();
+    }
+
+    /// Read statements and require a boundary after each one.
+    private TomlDocument run() {
+        this.root = TomlValue.ofTable();
+        this.root._tableState = StateExplicit;
+        this.current = this.root;
+        when (true) {
+            this.skipWs();
+            int c = this.peek();
+            if (c == -1) { break; }
+            if (c == 10 || c == 13) {
+                this.consumeNewline();
+                continue;
+            }
+            if (c == 35) {
+                this.skipComment();
+            } else if (c == 91) {
+                this.parseHeader();
+            } else {
+                this.parseKeyValue(this.current);
+            }
+            this.skipWs();
+            c = this.peek();
+            if (c == 35) {
+                this.skipComment();
+                c = this.peek();
+            }
+            if (c == -1) { break; }
+            if (c == 10 || c == 13) {
+                this.consumeNewline();
+                continue;
+            }
+            this.fail("expected a newline or end of input after expression");
+        }
+        TomlDocument document = TomlDocument();
+        document.root = this.root;
+        return document;
+    }
+
+    /// Read a dotted key, equals sign and value.
+    private void parseKeyValue(TomlValue base) {
+        List<String> path = this.parseKeyPath();
+        this.skipWs();
+        if (this.peek() != 61) { this.fail("expected '=' after key"); }
+        this.advance();
+        this.skipWs();
+        this.depth += path.length - 1;
+        if (this.headerDepth + this.depth > this.maxDepth) { this.fail("TOML dotted key exceeds maxDepth"); }
+        TomlValue value = this.parseValue();
+        this.depth -= path.length - 1;
+        this.assignDotted(base, path, value);
+    }
+
+    /// Read a bare or quoted key segment.
+    private String parseKeyPart() {
+        int c = this.peek();
+        if (c == 34) {
+            if (this.peekAt(1) == 34 && this.peekAt(2) == 34) {
+                this.fail("multiline basic strings cannot be keys");
+            }
+            return this.parseBasicString(false);
+        }
+        if (c == 39) {
+            if (this.peekAt(1) == 39 && this.peekAt(2) == 39) {
+                this.fail("multiline literal strings cannot be keys");
+            }
+            return this.parseLiteralString(false);
+        }
+        int start = this.pos;
+        when (true) {
+            int ch = this.peek();
+            bool allowed = (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122)
+                || (ch >= 48 && ch <= 57) || ch == 95 || ch == 45;
+            if (!allowed) { break; }
+            this.advance();
+        }
+        if (this.pos == start) { this.fail("expected a TOML key"); }
+        return this.original.substring(start, this.pos);
+    }
+
+    /// Collect dot-separated key segments, allowing surrounding spaces.
+    private List<String> parseKeyPath() {
+        List<String> path = [];
+        path.add(this.parseKeyPart());
+        this.skipWs();
+        when (this.peek() == 46) {
+            if (path.length > this.maxDepth) { this.fail("TOML key exceeds maxDepth"); }
+            this.advance();
+            this.skipWs();
+            path.add(this.parseKeyPart());
+            this.skipWs();
+        }
+        return path;
+    }
+
+    /// Read a table or array-of-tables header.
+    private void parseHeader() {
+        this.advance();
+        bool array = false;
+        if (this.peek() == 91) {
+            array = true;
+            this.advance();
+        }
+        this.skipWs();
+        List<String> path = this.parseKeyPath();
+        this.skipWs();
+        this.headerDepth = path.length;
+        if (this.headerDepth > this.maxDepth) { this.fail("TOML header exceeds maxDepth"); }
+        if (this.peek() != 93) { this.fail("expected closing bracket for table header"); }
+        this.advance();
+        if (array) {
+            if (this.peek() != 93) { this.fail("expected second closing bracket for array of tables"); }
+            this.advance();
+            this.parseArrayHeader(path);
+        } else {
+            this.parseStandardHeader(path);
+        }
+    }
+
+    /// Descend through a parent table or the latest array element.
+    private TomlValue descendHeader(TomlValue parent, String key) {
+        if (!parent.has(key)) {
+            TomlValue created = TomlValue.ofTable();
+            created._tableState = StateImplicit;
+            parent.set(key, created);
+            return created;
+        }
+        TomlValue child = parent.child(key);
+        if (child.isTable()) {
+            if (child._frozen) { this.fail("cannot extend inline table in header: " + key); }
+            return child;
+        }
+        if (child.isArray()) {
+            if (child.isArrayOfTables()) {
+                if (child.len() == 0) { this.fail("empty TOML array of tables has no element: " + key); }
+                return child.at(child.len() - 1);
+            }
+            this.fail("cannot extend a statically defined array in header: " + key);
+        }
+        this.fail("cannot use a non-table value as a table: " + key);
+        return null;
+    }
+
+    /// Define a table or promote an implicit ancestor exactly once.
+    private void parseStandardHeader(List<String> path) {
+        TomlValue parent = this.root;
+        for (int i = 0; i < path.length - 1; i++) {
+            parent = this.descendHeader(parent, path[i]);
+        }
+        String last = path[path.length - 1];
+        if (!parent.has(last)) {
+            TomlValue created = TomlValue.ofTable();
+            created._tableState = StateExplicit;
+            parent.set(last, created);
+            this.current = created;
+            return;
+        }
+        TomlValue existing = parent.child(last);
+        if (!existing.isTable()) { this.fail("cannot redefine a non-table as table: " + last); }
+        if (existing._frozen) { this.fail("cannot redefine an inline table: " + last); }
+        if (existing._tableState != StateImplicit) {
+            this.fail("table is already defined: " + last);
+        }
+        existing._tableState = StateExplicit;
+        this.current = existing;
+    }
+
+    /// Append a new table only to an array of tables.
+    private void parseArrayHeader(List<String> path) {
+        TomlValue parent = this.root;
+        for (int i = 0; i < path.length - 1; i++) {
+            parent = this.descendHeader(parent, path[i]);
+        }
+        String last = path[path.length - 1];
+        TomlValue array = null;
+        if (!parent.has(last)) {
+            array = TomlValue.ofArray();
+            array._arrayOfTables = true;
+            parent.set(last, array);
+        } else {
+            TomlValue existing = parent.child(last);
+            if (!existing.isArray()) { this.fail("cannot redefine a non-array as array of tables: " + last); }
+            if (!existing.isArrayOfTables()) {
+                this.fail("cannot append a table to a statically defined array: " + last);
+            }
+            array = existing;
+        }
+        TomlValue element = TomlValue.ofTable();
+        element._tableState = StateExplicit;
+        array.add(element);
+        this.current = element;
+    }
+
+    /// Create missing dotted ancestors and reject conflicting assignments.
+    private void assignDotted(TomlValue base, List<String> path, TomlValue value) {
+        TomlValue table = base;
+        for (int i = 0; i < path.length - 1; i++) {
+            String key = path[i];
+            if (!table.has(key)) {
+                TomlValue created = TomlValue.ofTable();
+                created._tableState = StateDotted;
+                table.set(key, created);
+                table = created;
+                continue;
+            }
+            TomlValue child = table.child(key);
+            if (!child.isTable()) { this.fail("cannot use a non-table value as a table: " + key); }
+            if (child._frozen) { this.fail("cannot extend an inline table by dotted key: " + key); }
+            if (child._tableState == StateExplicit) {
+                this.fail("cannot redefine an explicitly defined table by dotted key: " + key);
+            }
+            if (child._tableState == StateImplicit) { child._tableState = StateDotted; }
+            table = child;
+        }
+        String last = path[path.length - 1];
+        if (table.has(last)) { this.fail("duplicate TOML key: " + last); }
+        table.set(last, value);
+    }
+
+    /// Select a value parser from the next character.
+    private TomlValue parseValue() {
+        int c = this.peek();
+        if (c == 34) {
+            if (this.peekAt(1) == 34 && this.peekAt(2) == 34) {
+                return TomlValue.ofString(this.parseBasicString(true));
+            }
+            return TomlValue.ofString(this.parseBasicString(false));
+        }
+        if (c == 39) {
+            if (this.peekAt(1) == 39 && this.peekAt(2) == 39) {
+                return TomlValue.ofString(this.parseLiteralString(true));
+            }
+            return TomlValue.ofString(this.parseLiteralString(false));
+        }
+        if (c == 91) { return this.parseArray(); }
+        if (c == 123) { return this.parseInlineTable(); }
+        if (c == -1 || c == 10 || c == 13 || c == 35 || c == 44 || c == 93 || c == 125) {
+            this.fail("expected a TOML value");
+        }
+        return this.parseBareValue();
+    }
+
+    /// Read single-line or multiline basic text with escapes.
+    private String parseBasicString(bool multiline) {
+        this.advance();
+        if (multiline) {
+            this.advance();
+            this.advance();
+            if (this.peek() == 10) {
+                this.consumeNewline();
+            } else if (this.peek() == 13) {
+                if (this.peekAt(1) != 10) { this.fail("bare carriage return after multiline string delimiter"); }
+                this.consumeNewline();
+            }
+        }
+        StringBuffer out = StringBuffer();
+        when (true) {
+            int c = this.peek();
+            if (c == -1) { this.fail("unterminated basic string"); }
+            if (!multiline && c == 34) {
+                this.advance();
+                return out.toString();
+            }
+            if (multiline && c == 34) {
+                int run = 0;
+                when (this.peekAt(run) == 34) { run++; }
+                if (run >= 3) {
+                    if (run <= 5) {
+                        for (int i = 0; i < run - 3; i++) { out.writeChar(chr(34)); }
+                        for (int i = 0; i < run; i++) { this.advance(); }
+                    } else {
+                        // Leave excess quotes to the outer parser so it can reject them.
+                        for (int i = 0; i < 3; i++) { this.advance(); }
+                    }
+                    return out.toString();
+                }
+                for (int i = 0; i < run; i++) {
+                    out.writeChar(chr(34));
+                    this.advance();
+                }
+                continue;
+            }
+            if (c == 92) {
+                this.parseEscape(out, multiline);
+                continue;
+            }
+            if (c == 10 || c == 13) {
+                if (!multiline) { this.fail("newline is not allowed in a single-line basic string"); }
+                if (c == 13 && this.peekAt(1) != 10) {
+                    this.fail("bare carriage return in multiline basic string");
+                }
+                this.consumeNewline();
+                out.writeChar(chr(10));
+                continue;
+            }
+            if ((c < 32 && c != 9) || c == 127) {
+                this.fail("unescaped control character in basic string");
+            }
+            this.advance();
+            out.writeChar(chr(c));
+        }
+        return "";
+    }
+
+    /// Resolve a basic string escape or a multiline continuation.
+    private void parseEscape(StringBuffer out, bool multiline) {
+        this.advance();
+        if (multiline) {
+            int look = 0;
+            when (this.peekAt(look) == 32 || this.peekAt(look) == 9) { look++; }
+            int after = this.peekAt(look);
+            if (after == 10 || (after == 13 && this.peekAt(look + 1) == 10)) {
+                for (int i = 0; i < look; i++) { this.advance(); }
+                this.consumeNewline();
+                when (true) {
+                    int w = this.peek();
+                    if (w == 32 || w == 9) {
+                        this.advance();
+                    } else if (w == 10 || w == 13) {
+                        if (w == 13 && this.peekAt(1) != 10) {
+                            this.fail("bare carriage return in multiline string continuation");
+                        }
+                        this.consumeNewline();
+                    } else {
+                        break;
+                    }
+                }
+                return;
+            }
+        }
+        int c = this.peek();
+        if (c == 98) {
+            this.advance();
+            out.writeChar(chr(8));
+        } else if (c == 116) {
+            this.advance();
+            out.writeChar(chr(9));
+        } else if (c == 110) {
+            this.advance();
+            out.writeChar(chr(10));
+        } else if (c == 102) {
+            this.advance();
+            out.writeChar(chr(12));
+        } else if (c == 114) {
+            this.advance();
+            out.writeChar(chr(13));
+        } else if (c == 34) {
+            this.advance();
+            out.writeChar(chr(34));
+        } else if (c == 92) {
+            this.advance();
+            out.writeChar(chr(92));
+        } else if (c == 117) {
+            this.advance();
+            int code = this.readHexScalar(4);
+            out.writeChar(chr(code));
+        } else if (c == 85) {
+            this.advance();
+            int code = this.readHexScalar(8);
+            out.writeChar(chr(code));
+        } else {
+            this.fail("invalid escape sequence in basic string");
+        }
+    }
+
+    /// Validate a fixed-width Unicode escape and reject surrogate code points.
+    private int readHexScalar(int count) {
+        int value = 0;
+        for (int i = 0; i < count; i++) {
+            int c = this.peek();
+            int digit = -1;
+            if (c >= 48 && c <= 57) { digit = c - 48; }
+            else if (c >= 65 && c <= 70) { digit = c - 65 + 10; }
+            else if (c >= 97 && c <= 102) { digit = c - 97 + 10; }
+            if (digit < 0) { this.fail("expected a hexadecimal digit in Unicode escape"); }
+            this.advance();
+            value = value * 16 + digit;
+        }
+        if (value > 1114111 || (value >= 55296 && value <= 57343)) {
+            this.fail("Unicode escape is not a valid scalar value");
+        }
+        return value;
+    }
+
+    /// Read literal text without escape substitution.
+    private String parseLiteralString(bool multiline) {
+        this.advance();
+        if (multiline) {
+            this.advance();
+            this.advance();
+            if (this.peek() == 10) {
+                this.consumeNewline();
+            } else if (this.peek() == 13) {
+                if (this.peekAt(1) != 10) { this.fail("bare carriage return after multiline literal delimiter"); }
+                this.consumeNewline();
+            }
+        }
+        StringBuffer out = StringBuffer();
+        when (true) {
+            int c = this.peek();
+            if (c == -1) { this.fail("unterminated literal string"); }
+            if (c == 39) {
+                int run = 0;
+                when (this.peekAt(run) == 39) { run++; }
+                if (!multiline) {
+                    this.advance();
+                    return out.toString();
+                }
+                if (run >= 3) {
+                    if (run <= 5) {
+                        for (int i = 0; i < run - 3; i++) { out.writeChar(chr(39)); }
+                        for (int i = 0; i < run; i++) { this.advance(); }
+                    } else {
+                        for (int i = 0; i < 3; i++) { this.advance(); }
+                    }
+                    return out.toString();
+                }
+                for (int i = 0; i < run; i++) {
+                    out.writeChar(chr(39));
+                    this.advance();
+                }
+                continue;
+            }
+            if (c == 10 || c == 13) {
+                if (!multiline) { this.fail("newline is not allowed in a single-line literal string"); }
+                if (c == 13 && this.peekAt(1) != 10) {
+                    this.fail("bare carriage return in multiline literal string");
+                }
+                this.consumeNewline();
+                out.writeChar(chr(10));
+                continue;
+            }
+            if ((c < 32 && c != 9) || c == 127) {
+                this.fail("unescaped control character in literal string");
+            }
+            this.advance();
+            out.writeChar(chr(c));
+        }
+        return "";
+    }
+
+    /// Read an array with optional comments and a trailing comma.
+    private TomlValue parseArray() {
+        this.enterDepth();
+        this.advance();
+        TomlValue array = TomlValue.ofArray();
+        this.skipArrayWs();
+        if (this.peek() == 93) {
+            this.advance();
+            this.leaveDepth();
+            return array;
+        }
+        when (true) {
+            TomlValue item = this.parseValue();
+            array.add(item);
+            this.skipArrayWs();
+            int c = this.peek();
+            if (c == 44) {
+                this.advance();
+                this.skipArrayWs();
+                if (this.peek() == 93) {
+                    this.advance();
+                    this.leaveDepth();
+                    return array;
+                }
+                continue;
+            }
+            if (c == 93) {
+                this.advance();
+                this.leaveDepth();
+                return array;
+            }
+            this.fail("expected ',' or ']' in array");
+        }
+        return array;
+    }
+
+    /// Mark inline descendants as closed against later parser assignments.
+    private void freezeTree(TomlValue value) {
+        if (value.isTable()) {
+            value._frozen = true;
+            value._tableState = StateInline;
+            List<String> keys = value.keys();
+            for (int i = 0; i < keys.length; i++) { this.freezeTree(value.child(keys[i])); }
+        } else if (value.isArray()) {
+            for (int i = 0; i < value.len(); i++) { this.freezeTree(value.at(i)); }
+        }
+    }
+
+    /// Read comma-separated inline assignments on one logical line.
+    private TomlValue parseInlineTable() {
+        this.enterDepth();
+        this.advance();
+        TomlValue table = TomlValue.ofTable();
+        table._tableState = StateInline;
+        this.skipWs();
+        if (this.peek() == 125) {
+            this.advance();
+            this.freezeTree(table);
+            this.leaveDepth();
+            return table;
+        }
+        when (true) {
+            if (this.peek() == -1) { this.fail("unterminated inline table"); }
+            if (this.peek() == 10 || this.peek() == 13) {
+                this.fail("newline is not allowed between inline table entries");
+            }
+            List<String> path = this.parseKeyPath();
+            this.skipWs();
+            if (this.peek() != 61) { this.fail("expected '=' after inline table key"); }
+            this.advance();
+            this.skipWs();
+            this.depth += path.length - 1;
+            if (this.headerDepth + this.depth > this.maxDepth) { this.fail("TOML inline key exceeds maxDepth"); }
+            TomlValue value = this.parseValue();
+            this.depth -= path.length - 1;
+            this.assignDotted(table, path, value);
+            this.skipWs();
+            int c = this.peek();
+            if (c == 44) {
+                this.advance();
+                this.skipWs();
+                if (this.peek() == 125) { this.fail("trailing comma is not allowed in an inline table"); }
+                continue;
+            }
+            if (c == 125) {
+                this.advance();
+                this.freezeTree(table);
+                this.leaveDepth();
+                return table;
+            }
+            if (c == 10 || c == 13) {
+                this.fail("newline is not allowed between inline table entries");
+            }
+            this.fail("expected ',' or '}' in inline table");
+        }
+        return table;
+    }
+
+    /// Identify date or time candidates by their separators.
+    private bool looksTemporal(String raw) {
+        int size = raw.length;
+        if (size >= 10 && ord(raw[4]) == 45 && ord(raw[7]) == 45
+            && ord(raw[0]) >= 48 && ord(raw[0]) <= 57
+            && ord(raw[1]) >= 48 && ord(raw[1]) <= 57
+            && ord(raw[2]) >= 48 && ord(raw[2]) <= 57
+            && ord(raw[3]) >= 48 && ord(raw[3]) <= 57) {
+            return true;
+        }
+        if (size >= 8 && ord(raw[2]) == 58
+            && ord(raw[0]) >= 48 && ord(raw[0]) <= 57
+            && ord(raw[1]) >= 48 && ord(raw[1]) <= 57) {
+            return true;
+        }
+        return false;
+    }
+
+    /// Classify bare tokens before numeric conversion.
+    private TomlValue parseBareValue() {
+        int start = this.pos;
+        when (true) {
+            int c = this.peek();
+            if (c == -1 || c == 32 || c == 9 || c == 10 || c == 13
+                || c == 35 || c == 44 || c == 93 || c == 125) {
+                if (c == 32 && this.pos - start == 10
+                    && this.looksTemporal(this.original.substring(start, this.pos))
+                    && this.peekAt(1) >= 48 && this.peekAt(1) <= 57
+                    && this.peekAt(2) >= 48 && this.peekAt(2) <= 57
+                    && this.peekAt(3) == 58) {
+                    this.advance();
+                    continue;
+                }
+                break;
+            }
+            this.advance();
+        }
+        String raw = this.original.substring(start, this.pos);
+        if (raw == "true") { return TomlValue.ofBool(true); }
+        if (raw == "false") { return TomlValue.ofBool(false); }
+        if (raw == "inf" || raw == "+inf") { return TomlValue.ofFloat(1.0 / 0.0); }
+        if (raw == "-inf") { return TomlValue.ofFloat(-1.0 / 0.0); }
+        if (raw == "nan" || raw == "+nan" || raw == "-nan") { return TomlValue.ofFloat(0.0 / 0.0); }
+        if (raw.length >= 2 && ord(raw[0]) == 48
+            && (ord(raw[1]) == 120 || ord(raw[1]) == 111 || ord(raw[1]) == 98)) {
+            return this.parseInteger(raw);
+        }
+        if (this.looksTemporal(raw)) {
+            TomlDateTime parsed = TomlDateTime.parse(raw);
+            if (parsed == null) { this.fail("invalid TOML date or time: " + raw); }
+            return TomlValue.ofDateTime(raw);
+        }
+        if (raw.contains(".") || raw.contains("e") || raw.contains("E")) {
+            return this.parseFloat(raw);
+        }
+        return this.parseInteger(raw);
+    }
+
+    /// Return a digit valid in the selected radix or a failure marker.
+    private int digitInBase(int c, int radix) {
+        int value = -1;
+        if (c >= 48 && c <= 57) { value = c - 48; }
+        else if (c >= 65 && c <= 70) { value = c - 65 + 10; }
+        else if (c >= 97 && c <= 102) { value = c - 97 + 10; }
+        if (value < 0 || value >= radix) { return -1; }
+        return value;
+    }
+
+    /// Parse an integer with checked radix, separator and range rules.
+    private TomlValue parseInteger(String raw) {
+        int size = raw.length;
+        if (size >= 2 && ord(raw[0]) == 48 && (ord(raw[1]) == 120 || ord(raw[1]) == 111 || ord(raw[1]) == 98)) {
+            int radix = ord(raw[1]) == 120 ? 16 : (ord(raw[1]) == 111 ? 8 : 2);
+            int maxDiv = 9223372036854775807 / radix;
+            int maxRem = 9223372036854775807 % radix;
+            int value = 0;
+            bool sawDigit = false;
+            bool underscore = false;
+            for (int i = 2; i < size; i++) {
+                int c = ord(raw[i]);
+                if (c == 95) {
+                    if (!sawDigit || underscore || i + 1 >= size) {
+                        this.fail("invalid underscore in integer: " + raw);
+                    }
+                    underscore = true;
+                    continue;
+                }
+                int digit = this.digitInBase(c, radix);
+                if (digit < 0) { this.fail("invalid digit in integer: " + raw); }
+                underscore = false;
+                sawDigit = true;
+                if (value > maxDiv || (value == maxDiv && digit > maxRem)) {
+                    this.fail("integer is outside the signed 64-bit range: " + raw);
+                }
+                value = value * radix + digit;
+            }
+            if (!sawDigit || underscore) { this.fail("invalid integer: " + raw); }
+            return TomlValue.ofInteger(value);
+        }
+        int i = 0;
+        bool negative = false;
+        if (ord(raw[0]) == 43 || ord(raw[0]) == 45) {
+            negative = ord(raw[0]) == 45;
+            i = 1;
+        }
+        if (i >= size) { this.fail("invalid integer: " + raw); }
+        int first = ord(raw[i]);
+        if (first < 48 || first > 57) { this.fail("invalid integer: " + raw); }
+        if (first == 48) {
+            i++;
+            if (i != size) { this.fail("leading zero is not allowed in decimal integer: " + raw); }
+            return TomlValue.ofInteger(0);
+        }
+        int maxDiv = 922337203685477580;
+        int value = 0;
+        bool sawDigit = false;
+        bool underscore = false;
+        when (i < size) {
+            int c = ord(raw[i]);
+            if (c == 95) {
+                if (!sawDigit || underscore || i + 1 >= size) {
+                    this.fail("invalid underscore in integer: " + raw);
+                }
+                underscore = true;
+                i++;
+                continue;
+            }
+            int digit = c - 48;
+            if (digit < 0 || digit > 9) { this.fail("invalid digit in integer: " + raw); }
+            underscore = false;
+            sawDigit = true;
+            if (value > maxDiv || (value == maxDiv && digit > 7)) {
+                // Only the magnitude of the signed minimum may exceed the positive maximum by one.
+                if (negative && value == maxDiv && digit == 8) {
+                    i++;
+                    if (i != size) { this.fail("integer is outside the signed 64-bit range: " + raw); }
+                    return TomlValue.ofInteger(-9223372036854775807 - 1);
+                }
+                this.fail("integer is outside the signed 64-bit range: " + raw);
+            }
+            value = value * 10 + digit;
+            i++;
+        }
+        if (!sawDigit || underscore) { this.fail("invalid integer: " + raw); }
+        if (negative) { return TomlValue.ofInteger(-value); }
+        return TomlValue.ofInteger(value);
+    }
+
+    /// Scan a decimal run and enforce internal underscore placement.
+    private int scanFractionDigits(String raw, int start) {
+        int i = start;
+        if (i >= raw.length || ord(raw[i]) < 48 || ord(raw[i]) > 57) { return -1; }
+        i++;
+        bool lastUnderscore = false;
+        when (i < raw.length) {
+            int c = ord(raw[i]);
+            if (c >= 48 && c <= 57) {
+                lastUnderscore = false;
+                i++;
+            } else if (c == 95) {
+                if (lastUnderscore || i + 1 >= raw.length
+                    || ord(raw[i + 1]) < 48 || ord(raw[i + 1]) > 57) { return -1; }
+                lastUnderscore = true;
+                i++;
+            } else {
+                break;
+            }
+        }
+        return lastUnderscore ? -1 : i;
+    }
+
+    /// Validate decimal and exponent syntax before converting to a double.
+    private TomlValue parseFloat(String raw) {
+        int size = raw.length;
+        int i = 0;
+        if (ord(raw[0]) == 43 || ord(raw[0]) == 45) { i = 1; }
+        if (i >= size) { this.fail("invalid float: " + raw); }
+        int first = ord(raw[i]);
+        if (first < 48 || first > 57) { this.fail("invalid float: " + raw); }
+        if (first == 48) {
+            i++;
+            if (i < size && ((ord(raw[i]) >= 48 && ord(raw[i]) <= 57) || ord(raw[i]) == 95)) {
+                this.fail("leading zero is not allowed in float: " + raw);
+            }
+        } else {
+            i++;
+            bool lastUnderscore = false;
+            when (i < size) {
+                int c = ord(raw[i]);
+                if (c >= 48 && c <= 57) {
+                    lastUnderscore = false;
+                    i++;
+                } else if (c == 95) {
+                    if (lastUnderscore || i + 1 >= size
+                        || ord(raw[i + 1]) < 48 || ord(raw[i + 1]) > 57) {
+                        this.fail("invalid underscore in float: " + raw);
+                    }
+                    lastUnderscore = true;
+                    i++;
+                } else {
+                    break;
+                }
+            }
+            if (lastUnderscore) { this.fail("invalid underscore in float: " + raw); }
+        }
+        bool fraction = false;
+        bool exponent = false;
+        if (i < size && ord(raw[i]) == 46) {
+            fraction = true;
+            i++;
+            int end = this.scanFractionDigits(raw, i);
+            if (end < 0) { this.fail("invalid fractional part in float: " + raw); }
+            i = end;
+        }
+        if (i < size && (ord(raw[i]) == 101 || ord(raw[i]) == 69)) {
+            exponent = true;
+            i++;
+            if (i < size && (ord(raw[i]) == 43 || ord(raw[i]) == 45)) { i++; }
+            int end = this.scanFractionDigits(raw, i);
+            if (end < 0) { this.fail("invalid exponent in float: " + raw); }
+            i = end;
+        }
+        if (!fraction && !exponent) { this.fail("invalid float: " + raw); }
+        if (i != size) { this.fail("unexpected trailing characters in float: " + raw); }
+        String cleaned = raw.replaceAll("_", "");
+        double value = cleaned.toDoubleOr(0.0 / 0.0);
+        if (value.isNaN) { this.fail("invalid float: " + raw); }
+        return TomlValue.ofFloat(value);
+    }
+}

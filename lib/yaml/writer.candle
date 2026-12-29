@@ -1,0 +1,313 @@
+import yaml.types;
+import yaml.scalars;
+
+/// Write YAML with consistent indentation and insertion order.
+class YamlWriter {
+    /// Number of spaces per indentation level.
+    int indentWidth;
+    /// Output lines in document order.
+    String out;
+
+    /// Initialize the writer with an indentation width.
+    YamlWriter() {
+        this.indentWidth = 2;
+        this.out = "";
+    }
+
+    /// Create a writer using the default indentation.
+    static YamlWriter create() {
+        return YamlWriter();
+    }
+
+    /// Serialize a complete YAML document.
+    static String dump(YValue value) {
+        YamlWriter w = YamlWriter();
+        w.emitValue(value, 0, true);
+        return w.out;
+    }
+
+    /// Build a run of indentation spaces.
+    static String spaces(int count) {
+        String out = "";
+        int i = 0;
+        when (i < count) {
+            out = out + " ";
+            i = i + 1;
+        }
+        return out;
+    }
+
+    /// Append one indented line.
+    void line(int indent, String text) {
+        this.out = this.out + YamlWriter.spaces(indent) + text + "\n";
+    }
+
+    /// Dispatch the current node by kind.
+    void emitValue(YValue value, int indent, bool top) {
+        if (value.kind == YKind.Map) {
+            if (value.order.length == 0) {
+                this.line(indent, "{}");
+                return;
+            }
+            this.emitMap(value, indent);
+            return;
+        }
+        if (value.kind == YKind.Seq) {
+            if (value.items.length == 0) {
+                this.line(indent, "[]");
+                return;
+            }
+            this.emitSeq(value, indent);
+            return;
+        }
+        this.line(indent, YamlWriter.scalarText(value));
+    }
+
+    /// Emit mapping keys and nested values.
+    void emitMap(YValue map, int indent) {
+        int i = 0;
+        when (i < map.order.length) {
+            String key = map.order[i];
+            YValue value = map.fields[key];
+            String keyText = YamlWriter.keyText(key);
+            if (value.kind == YKind.Map) {
+                if (value.order.length == 0) {
+                    this.line(indent, keyText + ": {}");
+                } else {
+                    this.line(indent, keyText + ":");
+                    this.emitMap(value, indent + this.indentWidth);
+                }
+            } else if (value.kind == YKind.Seq) {
+                if (value.items.length == 0) {
+                    this.line(indent, keyText + ": []");
+                } else {
+                    this.line(indent, keyText + ":");
+                    this.emitSeq(value, indent + this.indentWidth);
+                }
+            } else if (value.kind == YKind.Str && YamlWriter.useLiteral(value.text)) {
+                // Use a literal block for suitable multiline text.
+                this.line(indent, keyText + ": |");
+                this.emitBlockScalar(value.text, indent + this.indentWidth);
+            } else {
+                this.line(indent, keyText + ": " + YamlWriter.scalarText(value));
+            }
+            i = i + 1;
+        }
+    }
+
+    /// Emit sequence items with dash markers.
+    void emitSeq(YValue seq, int indent) {
+        int i = 0;
+        when (i < seq.items.length) {
+            YValue item = seq.items[i];
+            if (item.kind == YKind.Map) {
+                if (item.order.length == 0) {
+                    this.line(indent, "- {}");
+                } else {
+                    // Place the first key beside the sequence marker.
+                    this.emitSeqMapItem(item, indent);
+                }
+            } else if (item.kind == YKind.Seq) {
+                if (item.items.length == 0) {
+                    this.line(indent, "- []");
+                } else {
+                    this.line(indent, "-");
+                    this.emitSeq(item, indent + this.indentWidth);
+                }
+            } else if (item.kind == YKind.Str && YamlWriter.useLiteral(item.text)) {
+                this.line(indent, "- |");
+                this.emitBlockScalar(item.text, indent + this.indentWidth);
+            } else {
+                this.line(indent, "- " + YamlWriter.scalarText(item));
+            }
+            i = i + 1;
+        }
+    }
+
+    /// Align subsequent mapping keys with the first key after a dash.
+    void emitSeqMapItem(YValue map, int indent) {
+        int i = 0;
+        when (i < map.order.length) {
+            String key = map.order[i];
+            YValue value = map.fields[key];
+            String keyText = YamlWriter.keyText(key);
+            int keyIndent = indent + 2;
+            if (value.kind == YKind.Map) {
+                if (value.order.length == 0) {
+                    this.line(indent, (i == 0 ? "- " : "  ") + keyText + ": {}");
+                } else {
+                    this.line(indent, (i == 0 ? "- " : "  ") + keyText + ":");
+                    this.emitMap(value, keyIndent + this.indentWidth);
+                }
+            } else if (value.kind == YKind.Seq) {
+                if (value.items.length == 0) {
+                    this.line(indent, (i == 0 ? "- " : "  ") + keyText + ": []");
+                } else {
+                    this.line(indent, (i == 0 ? "- " : "  ") + keyText + ":");
+                    this.emitSeq(value, keyIndent + this.indentWidth);
+                }
+            } else if (value.kind == YKind.Str && YamlWriter.useLiteral(value.text)) {
+                this.line(indent, (i == 0 ? "- " : "  ") + keyText + ": |");
+                this.emitBlockScalar(value.text, keyIndent + this.indentWidth);
+            } else {
+                this.line(indent, (i == 0 ? "- " : "  ") + keyText + ": "
+                    + YamlWriter.scalarText(value));
+            }
+            i = i + 1;
+        }
+    }
+
+    /// Use a clipped literal block only when it preserves the exact line breaks.
+    static bool useLiteral(String text) {
+        if (!text.endsWith("\n") || text.endsWith("\n\n") || text.trim() == "") { return false; }
+        if (text.indexOf("\r") >= 0 || text.indexOf("\t") >= 0 || text.startsWith(" ")) { return false; }
+        return text.indexOf("\n ") < 0;
+    }
+
+    /// Write the indented body of a literal string.
+    void emitBlockScalar(String text, int indent) {
+        String normalized = text.replaceAll("\r\n", "\n");
+        // The writer terminates the final content line.
+        when (normalized.endsWith("\n")) {
+            normalized = normalized.substring(0, normalized.length - 1);
+        }
+        List<String> parts = normalized.splitBy("\n");
+        int i = 0;
+        when (i < parts.length) {
+            this.line(indent, parts[i]);
+            i = i + 1;
+        }
+    }
+
+    /// Format one scalar according to its kind.
+    static String scalarText(YValue value) {
+        if (value.kind == YKind.Null) {
+            return "null";
+        }
+        if (value.kind == YKind.Bool) {
+            if (value.boolValue) {
+                return "true";
+            }
+            return "false";
+        }
+        if (value.kind == YKind.Int) {
+            return value.intValue.toString();
+        }
+        if (value.kind == YKind.Float) {
+            return YamlWriter.floatText(value.floatValue);
+        }
+        return YamlWriter.quotedIfNeeded(value.text);
+    }
+
+    /// Preserve the floating-point kind and non-finite values.
+    static String floatText(double value) {
+        if (value.isNaN) { return ".nan"; }
+        if (!value.isFinite) { return value < 0.0 ? "-.inf" : ".inf"; }
+        String text = value.toString();
+        if (text.indexOf(".") < 0 && text.indexOf("e") < 0 && text.indexOf("E") < 0) {
+            text = text + ".0";
+        }
+        return text;
+    }
+
+    /// Protect text that could change type or structure on reading.
+    static String quotedIfNeeded(String text) {
+        if (text == "") {
+            return "\"\"";
+        }
+        if (YamlWriter.needsQuote(text)) {
+            return YamlWriter.doubleQuoted(text);
+        }
+        return text;
+    }
+
+    /// Check scalar syntax, punctuation and boundary whitespace.
+    static bool needsQuote(String text) {
+        // Quote plain strings that resemble typed values.
+        if (text == "") { return true; }
+        String lower = text.toLowerCase();
+        if (lower == ".nan" || lower == ".inf" || lower == "+.inf" || text == "...") { return true; }
+        if (lower == "null" || text == "~" || lower == "true" || lower == "false"
+            || lower == "yes" || lower == "no" || lower == "on" || lower == "off") {
+            return true;
+        }
+        if (Scalars.isFloatText(text)) {
+            return true;
+        }
+        if (Scalars.integerNode(text).isInt()) {
+            return true;
+        }
+        // Check leading indicators and surrounding whitespace.
+        int first = ord(text[0]);
+        int last = ord(text[text.length - 1]);
+        if (first == 32 || last == 32 || first == 9) {
+            return true;
+        }
+        if (first == 45 || first == 63 || first == 58 || first == 44 || first == 91
+            || first == 93 || first == 123 || first == 125 || first == 35
+            || first == 38 || first == 42 || first == 33 || first == 124
+            || first == 62 || first == 39 || first == 34 || first == 37
+            || first == 64 || first == 96) {
+            return true;
+        }
+        // Check syntax characters inside the string.
+        int i = 0;
+        when (i < text.length) {
+            int c = ord(text[i]);
+            if (c < 32 || c == 127 || c == 65279 || c == 58 || c == 35 || c == 44
+                || c == 91 || c == 93 || c == 123 || c == 125) {
+                return true;
+            }
+            i = i + 1;
+        }
+        return false;
+    }
+
+    /// Escape a string in double quotes.
+    static String doubleQuoted(String text) {
+        String out = "\"";
+        int i = 0;
+        when (i < text.length) {
+            int c = ord(text[i]);
+            if (c == 34) {
+                out = out + "\\\"";
+            } else if (c == 92) {
+                out = out + "\\\\";
+            } else if (c == 10) {
+                out = out + "\\n";
+            } else if (c == 13) {
+                out = out + "\\r";
+            } else if (c == 9) {
+                out = out + "\\t";
+            } else if (c < 32 || c == 127) {
+                String digits = "0123456789abcdef";
+                out = out + "\\u00" + digits[c ~/ 16] + digits[c % 16];
+            } else {
+                out = out + text[i];
+            }
+            i = i + 1;
+        }
+        return out + "\"";
+    }
+
+    /// Quote ambiguous mapping keys.
+    static String keyText(String key) {
+        if (key == "") {
+            return "\"\"";
+        }
+        if (YamlWriter.needsQuote(key)) {
+            return YamlWriter.doubleQuoted(key);
+        }
+        // Protect punctuation in mapping keys.
+        int i = 0;
+        when (i < key.length) {
+            int c = ord(key[i]);
+            if (c == 58 || c == 35 || c == 10 || c == 9 || c == 91 || c == 93
+                || c == 123 || c == 125 || c == 44) {
+                return YamlWriter.doubleQuoted(key);
+            }
+            i = i + 1;
+        }
+        return key;
+    }
+}

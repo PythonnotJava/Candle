@@ -1,0 +1,472 @@
+/// TOML regression tests for both execution backends.
+import toml;
+
+/// Report the first unexpected TOML result.
+void check(bool condition, String label) {
+    if (!condition) { throw TomlError("toml regression failed: " + label); }
+}
+
+/// Require a positioned diagnostic for invalid input.
+void reject(String text, String label) {
+    TomlParseResult result = Toml.tryParse(text);
+    check(!result.valid() && result.document == null && result.error != null, "accepted invalid: " + label);
+    check(result.error.line >= 1 && result.error.column >= 1 && !result.error.message.isEmpty,
+        "invalid diagnostic: " + label);
+}
+
+/// Check scalar kinds, conversion and array access.
+void testValues() {
+    String source = ""
+        + "title = \"Candle TOML\"\n"
+        + "enabled = true\n"
+        + "count = 42\n"
+        + "ratio = 3.5\n"
+        + "negative = -17\n"
+        + "hex = 0xDEAD_BEEF\n"
+        + "octal = 0o755\n"
+        + "binary = 0b1101\n"
+        + "maxInt = 9223372036854775807\n"
+        + "minInt = -9223372036854775808\n"
+        + "positive = +99\n"
+        + "zero = -0\n"
+        + "infinity = +inf\n"
+        + "ninfinity = -inf\n"
+        + "notNumber = nan\n"
+        + "negativeZero = -0.0\n"
+        + "exponent = 5e+22\n"
+        + "oddExponent = 1e-2\n"
+        + "underscored = 224_617.445_991_228\n"
+        + "array = [1, 2.0, \"three\", true, [4], {five = 5},]\n"
+        + "nested = [\n  \"a\", # inline comment\n  \"b\",\n]\n"
+        + "empty = []\n";
+    TomlDocument doc = Toml.parse(source);
+    check(doc.kind() == TomlKind.Table && doc.len() == 22, "document root");
+    check(doc.get("title").kind() == TomlKind.String && doc.get("title").asString() == "Candle TOML", "string");
+    check(doc.get("enabled").isBool() && doc.get("enabled").asBool(), "bool");
+    check(doc.get("count").asInt() == 42 && doc.get("negative").asInt() == -17, "integers");
+    check(doc.get("hex").asInt() == 3735928559, "hex integer");
+    check(doc.get("octal").asInt() == 493 && doc.get("binary").asInt() == 13, "octal and binary");
+    check(doc.get("maxInt").asInt() == 9223372036854775807, "max integer");
+    check(doc.get("minInt").asInt() == -9223372036854775807 - 1, "min integer");
+    check(doc.get("positive").asInt() == 99 && doc.get("zero").asInt() == 0, "signed integers");
+    check(doc.get("ratio").asDouble() == 3.5 && doc.get("exponent").asDouble() == "5e22".toDoubleOr(0.0), "floats");
+    check(doc.get("oddExponent").asDouble() == 0.01, "negative exponent");
+    check(doc.get("underscored").asDouble() == 224617.445991228, "float underscores");
+    check(doc.get("infinity").asDouble() == 1.0 / 0.0, "positive infinity");
+    check(doc.get("ninfinity").asDouble() == -1.0 / 0.0, "negative infinity");
+    check(doc.get("notNumber").asDouble() != doc.get("notNumber").asDouble(), "nan");
+    check(doc.get("negativeZero").asString() == "-0.0", "negative zero text");
+    TomlValue array = doc.get("array");
+    check(array.isArray() && array.len() == 6 && array.count() == 6 && !array.isEmpty(), "array");
+    check(array.at(0).asInt() == 1 && array.at(1).asDouble() == 2.0, "array scalar kinds");
+    check(array.at(2).asString() == "three" && array.at(3).asBool(), "array string and bool");
+    check(array.at(4).at(0).asInt() == 4 && array.at(5).get("five").asInt() == 5, "array containers");
+    check(array.at(99) == null && doc.get("missing") == null && doc.get("array[9]") == null, "missing values");
+    check(doc.get("nested").len() == 2 && doc.get("nested").at(1).asString() == "b", "array comments");
+    check(doc.get("empty").len() == 0 && doc.get("empty").isEmpty(), "empty array");
+    check(doc.get("title").asInt() == 0 && doc.get("count").asString() == "42", "lenient scalar conversion");
+    check(doc.has("ratio") && !doc.has("nope"), "document has");
+    check(doc.get("title").asStr() == "Candle TOML" && doc.get("count").isInt() && doc.get("enabled").isBoolean(),
+        "value aliases");
+    check(doc.get("array").size() == 6 && doc.get("empty").empty() && doc.root.path("count").asInt() == 42,
+        "size, empty and path aliases");
+    check(doc.getString("title") == "Candle TOML" && doc.getInt("count") == 42, "document convenience getters");
+    check(doc.getString("missing", fallback: "fallback") == "fallback" && doc.getInt("missing", fallback: 7) == 7,
+        "document fallback getters");
+    check(doc.dump() == doc.toToml() && Toml.dump(doc) == doc.toToml(), "dump aliases");
+}
+
+/// Check quoted text, escapes and temporal precision.
+void testStringsAndTimes() {
+    String source = ""
+        + "basic = \"tab:\\t newline:\\n quote:\\\" slash:\\\\ bel:\\u0041 bomb:\\U0001F600\"\n"
+        + "literal = 'C:\\Users\\node name'\n"
+        + "unicode = \"烛光\"\n"
+        + "empty = \"\"\n"
+        + "multi = \"\"\"\nThe quick brown \\\n  fox jumps over \\\n    the lazy dog.\"\"\"\n"
+        + "quotes = \"\"\"one \"\" two \"\"\"\"\"\n"
+        + "raw = '''\nfirst\r\nsecond'''\n"
+        + "offset = 1979-05-27T07:32:00.999999-07:00\n"
+        + "spaceOffset = 1979-05-27 07:32:00Z\n"
+        + "local = 1979-05-27T00:32:00.25\n"
+        + "date = 2000-02-29\n"
+        + "time = 07:32:00.123456789\n";
+    TomlDocument doc = Toml.parse(source);
+    String basic = doc.get("basic").asString();
+    check(basic == "tab:\t newline:\n quote:\" slash:\\ bel:A bomb:😀", "basic escapes");
+    check(doc.get("literal").asString() == "C:\\Users\\node name", "literal string");
+    check(doc.get("unicode").asString() == "烛光" && doc.get("empty").asString() == "", "unicode string");
+    check(doc.get("multi").asString() == "The quick brown fox jumps over the lazy dog.", "multiline continuation");
+    check(doc.get("quotes").asString() == "one \"\" two \"\"", "multiline quotes");
+    check(doc.get("raw").asString() == "first\nsecond", "multiline literal newline normalization");
+
+    TomlValue offset = doc.get("offset");
+    check(offset.kind() == TomlKind.DateTime && offset.kind() == "datetime", "offset kind");
+    TomlDateTime od = offset.asDateTime();
+    check(od.year == 1979 && od.month == 5 && od.day == 27 && od.hour == 7 && od.minute == 32 && od.second == 0,
+        "offset fields");
+    check(od.fraction == "999999" && od.offsetMinutes == -420 && od.offsetText == "-07:00", "offset metadata");
+    check(offset.asString() == "1979-05-27T07:32:00.999999-07:00", "offset original text");
+    TomlDateTime spaced = doc.get("spaceOffset").asDateTime();
+    check(spaced.kind == TomlKind.DateTime && spaced.offsetMinutes == 0 && spaced.offsetText == "Z", "space offset");
+    TomlDateTime local = doc.get("local").asDateTime();
+    check(local.kind == TomlKind.LocalDateTime && local.fraction == "25" && !local.hasOffset, "local datetime");
+    TomlDateTime date = doc.get("date").asDateTime();
+    check(date.kind == TomlKind.LocalDate && date.year == 2000 && date.month == 2 && date.day == 29 && !date.hasTime, "date");
+    TomlDateTime time = doc.get("time").asDateTime();
+    check(time.kind == TomlKind.LocalTime && time.hour == 7 && time.fraction == "123456789" && !time.hasDate, "time");
+    check(doc.get("offset").asDateTime().toString() == "1979-05-27T07:32:00.999999-07:00", "datetime toString");
+    check(Toml.isDateTime("1979-05-27") && Toml.isDateTime("07:32:00.5") && !Toml.isDateTime("2023-02-29"), "datetime validation");
+    check(!Toml.isDateTime("1979-05-27T07:32:00+24:00") && !Toml.isDateTime("1979-05-27T24:00:00"), "datetime ranges");
+}
+
+/// Verify headers, dotted paths and arrays of tables.
+void testTables() {
+    String source = ""
+        + "fruit.apple.color = \"red\"\n"
+        + "fruit.apple.taste.sweet = true\n"
+        + "[fruit.apple.texture]\n"
+        + "smooth = true\n"
+        + "[animal.canine]\n"
+        + "species = \"dog\"\n"
+        + "[animal]\n"
+        + "kind = \"mammal\"\n"
+        + "trait = \"loyal\"\n"
+        + "[empty]\n"
+        + "\"odd.key\" = \"dot\"\n"
+        + "inline = { name = \"x\", point = { x = 1, y = 2 }, tags = [\"a\", \"b\"] }\n"
+        + "dotted = { a.b = 1, a.c = 2 }\n"
+        + "[[products]]\n"
+        + "name = \"Hammer\"\n"
+        + "[[products]]\n"
+        + "name = \"Nail\"\n"
+        + "[products.details]\n"
+        + "color = \"gray\"\n"
+        + "[[catalog.groups]]\n"
+        + "id = 1\n"
+        + "[[catalog.groups.items]]\n"
+        + "name = \"one\"\n"
+        + "[[catalog.groups.items]]\n"
+        + "name = \"two\"\n"
+        + "[[catalog.groups]]\n"
+        + "id = 2\n"
+        + "[[catalog.groups.items]]\n"
+        + "name = \"three\"\n";
+    TomlDocument doc = Toml.parse(source);
+    check(doc.get("fruit.apple.color").asString() == "red", "dotted table path");
+    check(doc.get("fruit.apple.taste.sweet").asBool(), "deep dotted value");
+    check(doc.get("fruit.apple.texture.smooth").asBool(), "subtable of dotted table");
+    check(doc.get("animal.kind").asString() == "mammal" && doc.get("animal.canine.species").asString() == "dog",
+        "super table later after implicit header parent");
+    check(doc.get("fruit").keys().length == 1 && doc.get("fruit.apple").keys().length == 3, "ordered table keys");
+    check(doc.get("empty").get("odd.key").asString() == "dot", "literal dotted key");
+    check(doc.get("empty").getPath(["odd.key"]).asString() == "dot", "getPath literal key");
+    check(doc.get("empty.odd.key") == null, "path does not guess quoted dot");
+    TomlValue inline = doc.get("empty.inline");
+    check(inline.isTable() && inline.isInline() && inline.get("name").asString() == "x", "inline table");
+    check(inline.get("point.x").asInt() == 1 && inline.get("tags").at(1).asString() == "b", "nested inline values");
+    check(doc.get("empty.dotted").get("a.b").asInt() == 1 && doc.get("empty.dotted").get("a.c").asInt() == 2,
+        "dotted keys inside inline table");
+    TomlValue products = doc.get("products");
+    check(products.isArray() && products.isArrayOfTables() && products.len() == 2, "array of tables");
+    check(products.at(0).get("name").asString() == "Hammer" && products.at(1).get("name").asString() == "Nail", "AoT elements");
+    check(products.at(1).get("details.color").asString() == "gray", "subtable on latest element");
+    TomlValue groups = doc.get("catalog.groups");
+    check(groups.len() == 2 && groups.at(0).get("items").len() == 2 && groups.at(1).get("items").at(0).get("name").asString() == "three",
+        "nested arrays of tables");
+    check(doc.get("catalog.groups[0].items[1].name").asString() == "two", "bracket path query");
+    check(doc.get("fruit").get("apple.texture.smooth").asBool(), "value path query");
+    List<String> segments = ["fruit", "apple", "texture", "smooth"];
+    check(doc.getPath(segments).asBool(), "getPath segments");
+}
+
+/// Compare value types and content after serialization.
+void testRoundTrip() {
+    String source = ""
+        + "z = 1\n"
+        + "a = \"first\"\n"
+        + "[b]\n"
+        + "y = 2\n"
+        + "[[items]]\n"
+        + "name = \"one\"\n"
+        + "[items.meta]\n"
+        + "ok = true\n"
+        + "[[items]]\n"
+        + "name = \"two\"\n"
+        + "[[items.sub]]\n"
+        + "x = [1, 2]\n"
+        + "[items.sub.deep]\n"
+        + "v = \"x\"\n";
+    TomlDocument original = Toml.parse(source);
+    String encoded = original.toToml();
+    check(encoded == Toml.stringify(original) && encoded == Toml.encode(original), "encoding aliases");
+    TomlDocument reparsed = Toml.parse(encoded);
+    check(reparsed.get("z").asInt() == 1 && reparsed.get("a").asString() == "first", "roundtrip root values");
+    check(reparsed.get("b.y").asInt() == 2, "roundtrip table");
+    check(reparsed.get("items").len() == 2 && reparsed.get("items[0].meta.ok").asBool(), "roundtrip AoT");
+    check(reparsed.get("items[1].name").asString() == "two", "roundtrip second AoT");
+    check(reparsed.get("items[1].sub[0].x[1]").asInt() == 2, "roundtrip nested AoT");
+    check(reparsed.get("items[1].sub[0].deep.v").asString() == "x", "roundtrip nested table under nested AoT");
+
+    String tricky = ""
+        + "special = \"line\\nquote\\\"slash\\\\tab\\tcontrol\\u0001\"\n"
+        + "\"key with space\" = \"烛\"\n"
+        + "\"a.b\" = 7\n"
+        + "\"\" = \"empty key\"\n"
+        + "nested = { \"x y\" = { z = [\"a\", \"b\"] }, q = true }\n"
+        + "floatInf = inf\n"
+        + "floatNegInf = -inf\n"
+        + "floatNan = nan\n"
+        + "floatNegZero = -0.0\n"
+        + "max = 9223372036854775807\n"
+        + "min = -9223372036854775808\n"
+        + "floats = [1.0, 1e6, 1.5e-2, -0.0, inf, -inf, nan]\n"
+        + "when = 1979-05-27T07:32:00.000+08:00\n";
+    TomlDocument trickyDoc = Toml.parse(tricky);
+    String trickyOut = trickyDoc.toToml();
+    TomlDocument trickyAgain = Toml.parse(trickyOut);
+    check(trickyAgain.get("special").asString() == trickyDoc.get("special").asString(), "escape roundtrip");
+    check(trickyAgain.get("key with space").asString() == "烛", "quoted key roundtrip");
+    check(trickyAgain.root.get("a.b").asInt() == 7 && trickyAgain.root.get("").asString() == "empty key", "literal quoted keys roundtrip");
+    check(trickyAgain.get("nested").get("x y").get("z").at(1).asString() == "b", "inline table roundtrip");
+    check(trickyAgain.get("floatInf").asDouble() == 1.0 / 0.0 && trickyAgain.get("floatNegInf").asDouble() == -1.0 / 0.0, "inf roundtrip");
+    check(trickyAgain.get("floatNan").asDouble() != trickyAgain.get("floatNan").asDouble(), "nan roundtrip");
+    check(trickyAgain.get("max").asInt() == 9223372036854775807 && trickyAgain.get("min").asInt() == -9223372036854775807 - 1, "extreme int roundtrip");
+    check(trickyAgain.get("floats").len() == 7 && trickyAgain.get("floats").at(2).asDouble() == 0.015, "float array roundtrip");
+    check(trickyAgain.get("when").asDateTime().offsetMinutes == 480 && trickyAgain.get("when").asDateTime().fraction == "000", "datetime roundtrip");
+    check(Toml.stringifyValue(TomlValue.ofString("a\"b")) == "\"a\\\"b\"", "stringifyValue");
+    check(TomlValue.ofTable().setString("x", "y").stringify() == "{x = \"y\"}", "value inline stringify");
+}
+
+/// Build and update documents through the public API.
+void testBuildAndModify() {
+    TomlDocument doc = TomlDocument();
+    doc.setString("title", "built by Candle");
+    doc.setInt("server.port", 8080);
+    doc.setBool("server.enabled", true);
+    doc.setDouble("server.load", 0.75);
+    doc.setDateTime("server.started", "2024-03-05T07:08:09Z");
+    TomlValue tags = TomlValue.array();
+    tags.addString("fast").add(TomlValue.ofString("safe"));
+    doc.set("server.tags", tags);
+    TomlValue limits = TomlValue.inlineTable();
+    limits.setInt("max", 10).setString("mode", "strict");
+    doc.set("server.limits", limits);
+    TomlValue servers = TomlValue.array();
+    TomlValue first = servers.addTable();
+    first.setString("name", "alpha").setInt("weight", 1);
+    TomlValue second = TomlValue.table();
+    second.setString("name", "beta");
+    servers.add(second);
+    doc.set("servers", servers);
+    doc.root.set("literal.dot", TomlValue.ofInteger(9));
+    TomlValue matrix = TomlValue.array();
+    matrix.add(TomlValue.array().addInt(1).addInt(2)).add(TomlValue.array().addInt(3));
+    doc.set("matrix", matrix);
+    check(doc.get("title").asString() == "built by Candle" && doc.get("server.port").asInt() == 8080, "builder scalars");
+    check(doc.get("server.tags").at(1).asString() == "safe", "builder array");
+    check(doc.get("server.limits.mode").asString() == "strict" && doc.get("server.limits.max").asInt() == 10, "builder inline table");
+    check(doc.get("servers[0].name").asString() == "alpha" && doc.get("servers[1].name").asString() == "beta", "builder AoT");
+    check(doc.get("matrix[0][1]").asInt() == 2 && doc.get("matrix[1][0]").asInt() == 3, "nested array path");
+    String text = doc.toToml();
+    check(text.contains("title = \"built by Candle\"") && text.contains("[[servers]]"), "builder output layout");
+    check(text.contains("\"literal.dot\" = 9"), "quoted key output");
+    TomlDocument again = Toml.parse(text);
+    check(again.get("server.port").asInt() == 8080 && again.get("server.started").kind() == TomlKind.DateTime, "builder parse back");
+    check(again.root.get("literal.dot").asInt() == 9 && again.get("servers").len() == 2, "builder roundtrip");
+
+    again.setInt("server.port", 9090);
+    check(again.get("server.port").asInt() == 9090 && again.get("servers[1].name").asString() == "beta", "replace value");
+    TomlValue old = again.root.get("title");
+    check(old != null && again.root.remove("title") == old && !again.has("title") && again.root.get("title") == null, "remove key");
+    check(again.root.set("extra", TomlValue.boolean(false)).get("extra").asBool() == false, "root set chaining");
+    again.setDirect("dot.key", TomlValue.string("ok"));
+    check(again.root.get("dot.key").asString() == "ok", "setDirect literal key");
+    again.setString("title", "again");
+    check(again.get("title").asString() == "again" && again.get("server.port").asInt() == 9090, "modify existing");
+    bool blocked = false;
+    try { again.set("server.port.child", TomlValue.ofInteger(1)); } catch (TomlError error) { blocked = true; }
+    check(blocked && again.get("server.port").asInt() == 9090, "path cannot cross scalar");
+
+    TomlDocument edits = TomlDocument();
+    edits.setString("items[0].name", "first");
+    edits.setInt("items[0].count", 1);
+    edits.setInt("items[1].count", 2);
+    edits.setString("items[0].tags[0]", "fast");
+    edits.setInt("matrix[0][0]", 1);
+    edits.setInt("matrix[0][1]", 2);
+    edits.setInt("matrix[1][0]", 3);
+    check(edits.get("items[0].name").asString() == "first" && edits.get("items[1].count").asInt() == 2, "set array paths");
+    check(edits.get("items[0].tags[0]").asString() == "fast" && edits.get("matrix[1][0]").asInt() == 3, "set nested array paths");
+    TomlDocument editsAgain = Toml.parse(edits.toToml());
+    check(editsAgain.get("matrix[0][1]").asInt() == 2 && editsAgain.get("items[0].tags[0]").asString() == "fast",
+        "set array paths roundtrip");
+    bool gap = false;
+    try { edits.setInt("items[4].count", 9); } catch (TomlError error) { gap = true; }
+    check(gap && edits.get("items").len() == 2, "set array path cannot leave gaps");
+}
+
+/// Verify file and byte decoding with malformed inputs.
+void testFiles() {
+    TomlDocument doc = TomlDocument();
+    doc.setString("name", "烛光");
+    TomlValue items = TomlValue.array();
+    items.addTable().setInt("id", 1);
+    items.addTable().setInt("id", 2);
+    doc.set("items", items);
+    String path = Fs.join(Fs.tempDir(), "candle_toml_regression.toml");
+    check(Toml.save(doc, path), "save file");
+    TomlDocument loaded = Toml.parseFile(path);
+    check(loaded.get("name").asString() == "烛光", "parseFile");
+    check(Toml.load(path).get("items[1].id").asInt() == 2, "load alias");
+    bool missing = false;
+    try { Toml.parseFile(path + ".missing"); } catch (TomlError error) { missing = !error.message.isEmpty; }
+    check(missing, "missing file error");
+    bool badBytes = false;
+    try { Toml.parseBytes([97, 32, 61, 32, 34, 255, 34]); } catch (TomlParseError error) {
+        badBytes = error.message.contains("UTF-8");
+    }
+    check(badBytes, "invalid UTF-8 bytes");
+    check(Toml.parseBytes([97, 32, 61, 32, 49]).get("a").asInt() == 1, "parseBytes");
+    check(Toml.parseBytes([97, 32, 61, 32, 34, 228, 184, 173, 34]).get("a").asString() == "中", "parseBytes unicode");
+    bool bom = false;
+    try { Toml.parseBytes([239, 187, 191, 97, 32, 61, 32, 49]); } catch (TomlParseError error) { bom = true; }
+    check(bom, "UTF-8 BOM rejected");
+    Fs.delete(path);
+}
+
+/// Check syntax, resource limits and duplicate definitions.
+void testErrors() {
+    reject("a = 1\na = 2\n", "duplicate key");
+    reject("a = 1\na.b = 2\n", "dotted through scalar");
+    reject("a.b = 1\na.b = 2\n", "duplicate dotted leaf");
+    reject("a.b = 1\n[a.b]\n", "dotted then header");
+    reject("a.b = 1\n[a]\n", "dotted then implicit super header");
+    reject("[a]\nb = 1\n[a]\n", "duplicate table");
+    reject("[a.b]\nx = 1\n[a]\nb.y = 2\n", "dotted extends explicit table");
+    reject("a = { b = 1 }\na.c = 2\n", "dotted extends inline");
+    reject("a = { b = 1 }\n[a]\nc = 2\n", "header redefines inline");
+    reject("a = { b = { c = 1 } }\n[a.b]\nd = 2\n", "header extends nested inline");
+    reject("arr = []\n[[arr]]\n", "AoT appends static array");
+    reject("arr = [{ x = 1 }]\n[[arr]]\n", "AoT appends inline table array");
+    reject("[[a]]\nx = 1\n[a]\ny = 2\n", "table redefines AoT");
+    reject("a = 1\n[[a]]\n", "AoT redefines scalar");
+    reject("[[a]]\n[a]\n", "header conflicts AoT");
+    reject("a = \"\"\"abc\"\"\"\"\"\"\n", "triple quote inside multiline");
+    reject("a = \"unterminated\n", "unterminated basic string");
+    reject("a = 'unterminated\n", "unterminated literal string");
+    reject("a = \"\\q\"\n", "unknown escape");
+    reject("a = \"\\x41\"\n", "TOML 1.1 hex escape");
+    reject("a = \"\\e\"\n", "TOML 1.1 escape");
+    reject("a = \"\\uD800\"\n", "surrogate escape");
+    reject("a = \"\\U00110000\"\n", "escape above Unicode range");
+    reject("a = \"\\u12\"\n", "short Unicode escape");
+    reject("a = \"line\nbreak\"\n", "newline in basic string");
+    reject("a = \"bad" + chr(1) + "control\"\n", "raw control in basic string");
+    reject("a = '''raw" + chr(2) + "control'''\n", "raw control in literal string");
+    reject("a = 00\n", "leading zero");
+    reject("a = 01.5\n", "leading zero float");
+    reject("a = 1__0\n", "double underscore");
+    reject("a = _1\n", "leading underscore");
+    reject("a = 1_\n", "trailing underscore");
+    reject("a = 0x_1\n", "hex leading underscore");
+    reject("a = 0x\n", "hex no digits");
+    reject("a = 0xG\n", "hex invalid digit");
+    reject("a = 0X10\n", "uppercase hex prefix");
+    reject("a = 0b102\n", "binary invalid digit");
+    reject("a = 9223372036854775808\n", "integer overflow");
+    reject("a = -9223372036854775809\n", "negative integer overflow");
+    reject("a = 0x8000000000000000\n", "hex integer overflow");
+    reject("a = 1.\n", "float missing fraction");
+    reject("a = .5\n", "float missing integer part");
+    reject("a = 1e\n", "float missing exponent");
+    reject("a = 1e+\n", "float missing signed exponent");
+    reject("a = 1._0\n", "float underscore after point");
+    reject("a = 1.0_\n", "float trailing underscore");
+    reject("a = NaN\n", "uppercase nan");
+    reject("a = True\n", "uppercase bool");
+    reject("a = 1979-02-29\n", "non-leap date");
+    reject("a = 2100-02-29\n", "non-leap century");
+    reject("a = 1979-05-27T24:00:00Z\n", "hour out of range");
+    reject("a = 1979-05-27T07:60:00Z\n", "minute out of range");
+    reject("a = 1979-05-27T07:32:60Z\n", "second out of range");
+    reject("a = 1979-05-27T07:32:00+24:00\n", "offset hour out of range");
+    reject("a = 1979-05-27T07:32:00+08:60\n", "offset minute out of range");
+    reject("a = 1979-05-27T07:32Z\n", "TOML 1.1 missing seconds");
+    reject("a = 1979-05-27T07:32:00.\n", "fraction missing digits");
+    check(Toml.parse("a = 1979-05-27t07:32:00z\n").get("a").asDateTime().offsetText == "z",
+        "lowercase temporal separators");
+    reject("[a\n", "unclosed header");
+    reject("[a]]\n", "extra header bracket");
+    reject("a = [1 2]\n", "array missing comma");
+    reject("a = [1,,2]\n", "array double comma");
+    reject("a = [1, 2\n", "array unclosed");
+    reject("a = { x = 1, }\n", "inline trailing comma");
+    reject("a = { x = 1 y = 2 }\n", "inline missing comma");
+    reject("a = { x = 1\n}\n", "inline newline");
+    reject("a = { x = 1 # comment\n}\n", "inline comment");
+    reject("a = { x = 1, x = 2 }\n", "inline duplicate key");
+    reject("a = 1 b = 2\n", "two expressions one line");
+    reject("a = 1;\n", "semicolon");
+    reject("= 1\n", "missing key");
+    reject("a = \n", "missing value");
+    reject("a\n", "missing equals");
+    reject("a = [1, 2]]\n", "extra closing bracket");
+    reject("[[]]\n", "empty AoT name");
+    reject("a = [ [ [ \n", "unclosed containers");
+    reject("a = 1\rb = 2\n", "bare CR newline");
+    reject("a = \t1\n# " + chr(0) + " comment\n", "control in comment");
+    reject("裸键 = 1\n", "Unicode bare key");
+    reject("a = 1979-05-27  07:32:00Z\n", "two spaces datetime separator");
+    reject(chr(65279) + "a = 1\n", "literal BOM in string input");
+    bool syntaxTyped = false;
+    try { Toml.parse("a = [1, 2\n"); } catch (TomlParseError error) {
+        syntaxTyped = error.line >= 1 && error.column >= 1 && error.offset >= 0 && error.message.length > 0;
+    }
+    check(syntaxTyped, "parse throws TomlParseError");
+    String deep = "v = " + "[".repeat(300) + "1" + "]".repeat(300) + "\n";
+    reject(deep, "default maxDepth");
+    check(Toml.tryParse(deep, maxDepth: 400).valid(), "configured maxDepth");
+    check(!Toml.tryParse("title = \"long\"\n", maxBytes: 5).valid(), "maxBytes option");
+    check(!Toml.tryParse("a = 1", maxDepth: 0).valid(), "invalid maxDepth option");
+}
+
+/// Failed edits must leave neither implicit parents nor partially appended items.
+void testAtomicPaths() {
+    TomlDocument doc = Toml.parse("title = 'before'\nitems = [{ id = 1 }]\n");
+    String snapshot = doc.toToml();
+    for (String path in ["a.b.", "a..b", ".name", "a[1]", "items[1].child[2]", "items[1].[0]", "items[0]oops", "x]"]) {
+        bool failed = false;
+        try { doc.setInt(path, 9); } catch (TomlError e) { failed = true; }
+        check(failed && doc.toToml() == snapshot, "atomic edit " + path);
+    }
+    doc.setInt("items[1].child[0][0]", 11);
+    check(doc.get("items[1].child[0][0]").asInt() == 11, "publish nested array");
+    check(doc.get("items[+1]") == null && doc.get("items.[1]") == null, "strict index syntax");
+    doc.setDirect("a.b", Toml.integer(1));
+    doc.setInt("a.b", 2);
+    check(doc.root.child("a.b").asInt() == 2 && !doc.has("a"), "literal precedence");
+    check(!Toml.tryParse("a.b.c = 1", maxDepth: 1).valid(), "dotted depth");
+    check(!Toml.tryParse("[a.b]\nx = 1", maxDepth: 1).valid(), "header depth");
+    check(!Toml.tryParse("[a]\nx = [1]", maxDepth: 1).valid(), "combined depth");
+    check(Toml.tryParse("a.b = 1", maxDepth: 1).valid(), "exact depth");
+}
+
+/// Run all TOML regression tests.
+int main() {
+    testAtomicPaths();
+    try {
+        testValues();
+        testStringsAndTimes();
+        testTables();
+        testRoundTrip();
+        testBuildAndModify();
+        testFiles();
+        testErrors();
+    } catch (TomlError error) {
+        print("toml-regression-failed: " + error.message);
+        return 1;
+    }
+    print("toml-regression-ok");
+    return 0;
+}

@@ -1,0 +1,119 @@
+import xml.types;
+import xml.dom.node export XmlNode;
+import xml.dom.query;
+import xml.writer export XmlWriter;
+
+/// Owns ordered top-level XML nodes and the optional declaration, with at most one document element.
+/// 顶层 children 保留源文档顺序。声明的元数据单独保存。
+final class XmlDocument {
+    /// Document element, or null before one is added or after its removal.
+    XmlNode root = null;
+    /// Top-level nodes in source order, excluding the XML declaration.
+    List<XmlNode> children = [];
+    /// Whether the document includes an XML declaration.
+    bool hasDeclaration = false;
+    /// Version spelling read from the declaration, defaulting to XML 1.0.
+    String version = "1.0";
+    /// Encoding label from the declaration, or an empty string when omitted.
+    String encoding = "";
+    /// Standalone declaration value, either yes, no or an empty string if absent.
+    String standalone = "";
+    /// Open element that will receive the next child while consuming parser events.
+    private XmlNode current = null;
+
+    /// Starts a document without a root or declaration.
+    XmlDocument();
+
+    /// Moves a node to the document level after checking the root count and DOCTYPE ordering.
+    XmlNode append(XmlNode node) {
+        if (node == null) { throw XmlError("missing document child"); }
+        if (node.kind == "element") {
+            if (this.root != null && !identical(this.root, node)) { throw XmlError("duplicate XML root"); }
+            if (!node.prefix.isEmpty && node.namespaceUri.isEmpty) { throw XmlError("unbound XML root prefix"); }
+        } else if (node.kind == "doctype") {
+            if (this.root != null) { throw XmlError("DOCTYPE must precede the XML root"); }
+            for (int i = 0; i < this.children.length; i++) {
+                XmlNode other = this.children[i];
+                if (other.kind == "doctype" && !identical(node, other)) {
+                    throw XmlError("duplicate DOCTYPE");
+                }
+            }
+        } else if (node.kind != "pi" && node.kind != "comment"
+                   && !(node.kind == "text" && XmlNames.whitespace(node.value))) {
+            throw XmlError("invalid top-level XML content");
+        }
+        node.detach();
+        this.children.add(node);
+        node.topDocument = this;
+        if (node.kind == "element") { this.root = node; }
+        return node;
+    }
+
+    /// Creates and attaches the document element, failing if a root already exists.
+    XmlNode appendElement(String name, {String namespaceUri = ""}) {
+        return this.append(XmlNode.element(name, namespaceUri: namespaceUri));
+    }
+
+    /// Unlinks a direct child and clears the root reference when removing the document element.
+    bool remove(XmlNode node) {
+        if (node == null || !identical(node.topDocument, this)) { return false; }
+        List<XmlNode> items = this.children;
+        if (!items.remove(node)) { throw XmlError("broken XML document link"); }
+        if (identical(this.root, node)) { this.root = null; }
+        node.topDocument = null;
+        return true;
+    }
+
+    /// Applies one reader event, descending on start tags and returning to the parent on matching end tags.
+    /// 从事件流逐步组装。结束标签沿 parent 返回，无需递归。
+    void accept(XmlEvent event) {
+        if (event.kind == "declaration") {
+            if (this.hasDeclaration || !this.children.isEmpty) { throw XmlError("misplaced XML declaration"); }
+            this.hasDeclaration = true;
+            this.version = event.version;
+            this.encoding = event.encoding;
+            this.standalone = event.standalone;
+            return;
+        }
+        if (event.kind == "end") {
+            if (this.current == null || this.current.name != event.name) { throw XmlError("mismatched XML end tag"); }
+            this.current = this.current.parent;
+            return;
+        }
+        if (event.kind == "element") { throw XmlError("expected a start or end event"); }
+        String kind = event.kind == "start" ? "element" : event.kind;
+        XmlNode node = XmlNode(kind, event.name, event.value, namespaceUri: event.namespaceUri);
+        node.line = event.line;
+        node.column = event.column;
+        for (int i = 0; i < event.attributes.length; i++) {
+            XmlAttribute a = event.attributes[i];
+            node.attributes.add(XmlAttribute(a.name, a.value, a.namespaceUri));
+        }
+        if (this.current == null) { this.append(node); }
+        else { this.current.append(node); }
+        if (event.kind == "start") { this.current = node; }
+    }
+
+    /// Concatenates text and CDATA below the root, or returns an empty string without a root.
+    String text() => this.root == null ? "" : this.root.text();
+    /// Finds a top-level element by qualified name, returning null on a miss.
+    XmlNode child(String name) => XmlQuery.directChild(this.children, name, "", false);
+    /// Matches the root by namespace URI and local name independently of its prefix.
+    XmlNode childNS(String namespaceUri, String localName) => XmlQuery.directChild(this.children, localName, namespaceUri, true);
+    /// Lists matching top-level elements. An empty name accepts the document element.
+    List<XmlNode> elements(String name = "") => XmlQuery.listElements(this.children, name, "", false, false);
+    /// Lists top-level elements in the given namespace, optionally matching a local name.
+    List<XmlNode> elementsNS(String namespaceUri, String localName = "") =>
+        XmlQuery.listElements(this.children, localName, namespaceUri, true, false);
+    /// Searches the root and its descendants in document order, optionally filtering by qualified name.
+    List<XmlNode> descendants(String name = "") => XmlQuery.listElements(this.children, name, "", false, true);
+    /// Searches the whole tree by namespace URI and optional local name, including the root.
+    List<XmlNode> descendantsNS(String namespaceUri, String localName = "") =>
+        XmlQuery.listElements(this.children, localName, namespaceUri, true, true);
+    /// Evaluates the supported XML path syntax from the document and returns matching elements in order.
+    List<XmlNode> select(String path) => XmlQuery.search(this.children, null, path);
+    /// Stops at the first path match, returning null when there is none.
+    XmlNode first(String path) => XmlQuery.firstMatch(this.children, null, path);
+    /// Validates and serializes this document, optionally indenting element-only content.
+    String toXml({bool pretty = false}) => XmlWriter.stringify(this, pretty: pretty);
+}

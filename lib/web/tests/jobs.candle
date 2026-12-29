@@ -1,0 +1,38 @@
+import web;
+void completed() { Web.reportProgress(1.0); }
+int slow(int n) {
+    int s = 0;
+    parallel for (int i = 0; i < n; i++) { s += i; }
+    return s;
+}
+double broken(double a) {
+    if (a > 0.0) { throw StateError("failure in typed worker"); }
+    return a;
+}
+int report(int value) { Web.reportProgress(value * 0.25); return value; }
+Future<int> main() async {
+    Web.setComputeWorkers(1);
+    List<double> seen = [];
+    Future<int> lo = Web.compute(report,[1],priority:1,onProgress:lambda (double value) {seen.add(value);});
+    Future<int> hi = Web.compute(report,[2],priority:5,onProgress:lambda (double value) {seen.add(value);});
+    Future<int> skip = Web.compute(slow,[200000000]);
+    if (!Web.cancelCompute(skip) || Web.cancelCompute(skip)) {return 1;}
+    int caught = 0;
+    try {int unused = await skip;} catch (StateError e) {if (e.message.contains("cancelled")) {caught++;}}
+    int low = await lo;
+    int high = await hi;
+    if (low != 1 || high != 2 || seen.length != 2 || seen[0] != 0.5 || seen[1] != 0.25) {return 2;}
+    if (Web.cancelCompute(lo)) {return 3;}
+    try {int unused = await Web.compute(slow,[300000000],timeoutMs:1);} catch (StateError e) {if (e.message.contains("timeout")) {caught++;}}
+    try {double unused = await Web.compute(broken,[4.0]);} catch (StateError e) {if (e.message.contains("failure in typed worker")) {caught++;}}
+    Future<int> running = Web.compute(slow,[300000000]);
+    Web.setTimeout(10,lambda () {Web.cancelCompute(running);});
+    try {int unused = await running;} catch (StateError e) {if (e.message.contains("cancelled")) {caught++;}}
+    if (caught != 4) {print(caught);return 4;}
+    int sum = await Web.compute(slow,[1000000],timeoutMs:0);
+    if (sum != 499999500000) {return 5;}
+    bool done = await Web.compute(completed,[]);
+    if (!done) { return 6; }
+    print("jobs-ok");
+    return 0;
+}

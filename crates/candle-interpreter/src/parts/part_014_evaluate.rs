@@ -1,3 +1,17 @@
+// Resolve both scalar boundaries in a single pass. The end of the string is
+// itself a valid boundary, including for an empty slice at the end.
+fn scalar_substring(text: &str, start: i64, end: i64) -> Option<&str> {
+    let start = usize::try_from(start).ok()?;
+    let end = usize::try_from(end).ok()?;
+    if end < start || end > text.len() {
+        return None;
+    }
+    let mut boundaries = text.char_indices().map(|(i, _)| i).chain(std::iter::once(text.len()));
+    let first = boundaries.nth(start)?;
+    let last = if start == end { first } else { boundaries.nth(end - start - 1)? };
+    Some(&text[first..last])
+}
+
 impl<'a> Interpreter<'a, '_> {fn evaluate(&mut self, expression: &Expression) -> Result<Value, RuntimeError> {
         match expression {
             Expression::Const { expression, .. } => self.evaluate(expression),
@@ -214,6 +228,9 @@ impl<'a> Interpreter<'a, '_> {fn evaluate(&mut self, expression: &Expression) ->
                             member.text
                         ))),
                     };
+                }
+                if let Value::TypedException { message, .. } = &evaluated {
+                    if member.text == "message" { return Ok(Value::String(message.clone())); }
                 }
                 if let Value::File(state) = &evaluated {
                     let state = state.borrow();
@@ -1035,17 +1052,12 @@ impl<'a> Interpreter<'a, '_> {fn evaluate(&mut self, expression: &Expression) ->
                                 }
                                 "substring" => {
                                     return match arguments.as_slice() {
-                                        [Value::Int(start), Value::Int(end)]
-                                            if *start >= 0 && end >= start =>
-                                        {
-                                            Ok(Value::String(
-                                                value
-                                                    .chars()
-                                                    .skip(*start as usize)
-                                                    .take((end - start) as usize)
-                                                    .collect(),
-                                            ))
-                                        }
+                                        [Value::Int(start), Value::Int(end)] =>
+                                            scalar_substring(value, *start, *end)
+                                                .map(|part| Value::String(part.to_owned()))
+                                                .ok_or_else(|| RuntimeError::typed(
+                                                    "RangeError", "String range out of range",
+                                                )),
                                         _ => Err(RuntimeError::new(
                                             "substring requires valid start and end",
                                         )),

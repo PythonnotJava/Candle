@@ -33,18 +33,21 @@ final class Random inherit Object {
     }
 
     double uniform_single(double low, double high) {
-        if (!(low <= high)) { throw MathRangeError("invalid uniform bounds"); }
-        return low + this._uniform_01() * (high - low);
+        if (!(low <= high) || !low.isFinite || !high.isFinite) { throw MathRangeError("invalid uniform bounds"); }
+        double t = this._uniform_01();
+        double span = high - low;
+        return span.isInfinite ? (1.0 - t) * low + t * high : low + t * span;
     }
 
     Array<double> uniform(List<int> shape, double low, double high) {
-        if (!(low <= high)) { throw MathRangeError("invalid uniform bounds"); }
+        if (!(low <= high) || !low.isFinite || !high.isFinite) { throw MathRangeError("invalid uniform bounds"); }
         Array<double> result = Array<double>.zeros(shape);
         double span = high - low;
         int state = this._state;
         for (int i = 0; i < result.size; i++) {
             state = (state * 48271) % 2147483647;
-            result._set_flat(i, low + ((state - 1) / 2147483646.0) * span);
+            double t = (state - 1) / 2147483646.0;
+            result._set_flat(i, span.isInfinite ? (1.0 - t) * low + t * high : low + t * span);
         }
         this._state = state;
         return result;

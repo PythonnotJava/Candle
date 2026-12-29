@@ -1,9 +1,0 @@
-class A inherit B {
-}
-
-class B inherit A {
-}
-
-int main() {
-    return 0;
-}

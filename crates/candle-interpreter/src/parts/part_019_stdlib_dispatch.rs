@@ -418,6 +418,9 @@ pub fn call_stdlib(
             Value::Void
         }
         "httpStreamStatus" => Value::String(std_stream_status(integer(0))),
+        "stdXmlOpen" => Value::Int(candle_xml::open(text(0)?, integer(1), integer(2), integer(3), integer(4))),
+        "stdXmlRead" => Value::String(candle_xml::read(integer(0), integer(1))),
+        "stdXmlClose" => { candle_xml::close(integer(0)); Value::Void },
 
         _ => return None,
     };

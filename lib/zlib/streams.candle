@@ -1,0 +1,73 @@
+import typed_data;
+import zlib.native;
+import zlib.types;
+
+/// Shared checked entry points for complete buffers and streaming operations.
+final class ZlibBridge {
+    /// Create a managed codec and snapshot the selected dictionary view.
+    static Object open(bool encode, int format, int level, int strategy, int maximum, Uint8List? dictionary) {
+        Object handle = cz_open(encode, format, level, strategy, maximum);
+        String issue = cz_error(handle);
+        if (issue != "") { throw ZlibError(issue); }
+        if (dictionary != null) {
+            Uint8List bytes = dictionary!;
+            String problem = cz_dict(handle, bytes.buffer.storage, bytes.offsetInBytes, bytes.length);
+            if (problem != "") { throw ZlibError(problem); }
+        }
+        return handle;
+    }
+
+    /// Transfer an owned output buffer without copying its payload.
+    static Uint8List bytes(Object data) {
+        try {
+            return Uint8List.adopt(data);
+        } catch (StateError error) {
+            throw ZlibError(error.message);
+        }
+    }
+
+    /// Send only bytes belonging to the supplied typed view.
+    static Uint8List push(Object handle, Uint8List input, bool last) {
+        return ZlibBridge.bytes(cz_push(handle, input.buffer.storage, input.offsetInBytes, input.length, last));
+    }
+}
+
+/// Common lifetime rules for stateful encoder and decoder streams.
+class ZlibStream {
+    /// Native history retained until finish, close or collection.
+    final Object handle;
+    /// Bind a validated stream to this wrapper.
+    ZlibStream(this.handle);
+
+    /// Process one chunk. A valid result can contain zero bytes.
+    Uint8List add(Uint8List input) => ZlibBridge.push(this.handle, input, false);
+
+    /// Supply optional final input and require a complete stream including its trailer.
+    Uint8List finish({Uint8List? input = null}) {
+        if (input != null) { return ZlibBridge.push(this.handle, input!, true); }
+        return ZlibBridge.bytes(cz_drain(this.handle, true));
+    }
+
+    /// Abandon a stream without emitting or checking a trailer. Idempotent.
+    void close() { cz_close(this.handle); }
+
+    /// True after a successful finish, an error or an explicit close.
+    bool isClosed() => cz_error(this.handle) != "";
+}
+
+/// Stateful compression. Concatenate each add, flush and finish result in order.
+final class ZlibEncoder inherit ZlibStream {
+    /// Use level -1 for the engine default or 0 through 9 for an explicit level.
+    ZlibEncoder({int format = 0, int level = -1, int strategy = 0, Uint8List? dictionary = null})
+        : super(ZlibBridge.open(true, format, level, strategy, 9223372036854775807, dictionary));
+
+    /// Make all current input available to a decoder while retaining the history window.
+    Uint8List flush() => ZlibBridge.bytes(cz_drain(this.handle, false));
+}
+
+/// Stateful decompression. Always finish to detect incomplete input.
+final class ZlibDecoder inherit ZlibStream {
+    /// The limit covers the whole stream, including every concatenated gzip member.
+    ZlibDecoder({int format = 0, int maxOutputBytes = 67108864, Uint8List? dictionary = null})
+        : super(ZlibBridge.open(false, format, -1, 0, maxOutputBytes, dictionary));
+}

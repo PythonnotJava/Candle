@@ -1,0 +1,150 @@
+/// Provides XML whitespace, qualified name and reserved namespace checks shared by readers and writers.
+/// XML 1.0 第五版 NameStartChar 和 NameChar，限定名由一到两个 NCName 组成。
+final class XmlNames {
+    /// Returns the namespace permanently associated with the xml prefix.
+    static String xmlUri() => "http://www.w3.org/XML/1998/namespace";
+    /// Returns the namespace used by xmlns declaration attributes.
+    static String xmlnsUri() => "http://www.w3.org/2000/xmlns/";
+
+    /// Tests whether the entire value consists of XML whitespace characters.
+    static bool whitespace(String value) {
+        Iterator<char> chars = value.iterator();
+        when (chars.moveNext()) {
+            int c = ord(chars.current);
+            if (c != 32 && c != 9 && c != 10 && c != 13) { return false; }
+        }
+        return true;
+    }
+
+    /// Returns the portion before a name's colon, or an empty string when unprefixed.
+    static String prefix(String name) {
+        int colon = name.indexOf(":");
+        return colon < 0 ? "" : name.substring(0, colon);
+    }
+
+    /// Returns the name after the colon or the full unprefixed name.
+    static String local(String name) {
+        int colon = name.indexOf(":");
+        return colon < 0 ? name : name.substring(colon + 1, name.length);
+    }
+
+    /// Tests whether a Unicode code point can begin a prefix or local name.
+    private static bool initial(int c) {
+        return c == 95 || (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+            || (c >= 192 && c <= 214) || (c >= 216 && c <= 246)
+            || (c >= 248 && c <= 767) || (c >= 880 && c <= 893)
+            || (c >= 895 && c <= 8191) || c == 8204 || c == 8205
+            || (c >= 8304 && c <= 8591) || (c >= 11264 && c <= 12271)
+            || (c >= 12289 && c <= 55295) || (c >= 63744 && c <= 64975)
+            || (c >= 65008 && c <= 65533) || (c >= 65536 && c <= 983039);
+    }
+
+    /// Checks for one or two nonempty name components separated by at most one colon.
+    static bool valid(String name) {
+        bool first = true;
+        bool colon = false;
+        for (int i = 0; i < name.length; i++) {
+            int c = ord(name[i]);
+            if (c == 58) {
+                if (first || colon) { return false; }
+                colon = true;
+                first = true;
+            } else {
+                if (!XmlNames.initial(c) && (first || !(c == 45 || c == 46 || c == 183
+                    || (c >= 48 && c <= 57) || (c >= 768 && c <= 879)
+                    || c == 8255 || c == 8256))) { return false; }
+                first = false;
+            }
+        }
+        return !first;
+    }
+
+    /// Checks element bindings, permitting the unprefixed name xmlns but rejecting it as a prefix.
+    /// xmlns 作为普通元素名合法，只有用作前缀时才受限。
+    static bool validElement(String name, String namespaceUri) {
+        if (name == "xmlns") {
+            return namespaceUri != XmlNames.xmlUri() && namespaceUri != XmlNames.xmlnsUri();
+        }
+        return !name.startsWith("xmlns:") && XmlNames.validBinding(name, namespaceUri);
+    }
+
+    /// Validates a qualified name and its URI against reserved prefix and namespace rules.
+    static bool validBinding(String name, String namespaceUri) {
+        if (!XmlNames.valid(name)) { return false; }
+        String p = XmlNames.prefix(name);
+        if (p == "xmlns" || name == "xmlns") { return namespaceUri == XmlNames.xmlnsUri(); }
+        if (p == "xml") { return namespaceUri == XmlNames.xmlUri(); }
+        return (p.isEmpty || !namespaceUri.isEmpty)
+            && namespaceUri != XmlNames.xmlUri() && namespaceUri != XmlNames.xmlnsUri();
+    }
+}
+
+/// Stores an attribute's qualified spelling, expanded name and decoded value.
+final class XmlAttribute {
+    /// Original qualified attribute name.
+    String name;
+    /// Attribute content before escaping for serialization.
+    String value;
+    /// Bound URI, empty for ordinary attributes without a prefix.
+    String namespaceUri;
+    /// Prefix parsed from the qualified name.
+    String prefix;
+    /// Attribute name with its prefix removed.
+    String localName;
+
+    /// Splits the qualified name while retaining its value and namespace URI.
+    XmlAttribute(this.name, this.value, this.namespaceUri) {
+        this.prefix = XmlNames.prefix(this.name);
+        this.localName = XmlNames.local(this.name);
+    }
+}
+
+/// Holds one parsed XML event, including declaration fields or start-tag attributes when applicable.
+/// 游标事件不会引用原生解析器。下次读取和关闭后，已经返回的事件仍可使用。
+final class XmlEvent {
+    /// Event category used by readers and document builders.
+    String kind = "";
+    /// Qualified tag name or target identifier for a named event.
+    String name = "";
+    /// Local name without any namespace prefix.
+    String localName = "";
+    /// Namespace prefix present in the original spelling.
+    String prefix = "";
+    /// Namespace URI resolved in the current scope.
+    String namespaceUri = "";
+    /// Content of a character, comment, processing instruction or document type event.
+    String value = "";
+    /// Version string from an XML declaration.
+    String version = "";
+    /// Encoding label given in an XML declaration.
+    String encoding = "";
+    /// Standalone flag as declared, or an empty string when absent.
+    String standalone = "";
+    /// One-based line at the start of this event.
+    int line = 1;
+    /// One-based column at the start of this event.
+    int column = 1;
+    /// Ordered attributes and namespace declarations of a start event.
+    List<XmlAttribute> attributes = [];
+}
+
+/// Describes invalid XML operations, malformed paths and serialization failures.
+class XmlError {
+    /// Human-readable reason for the XML failure.
+    final String message;
+    /// Wraps an XML diagnostic for propagation to the caller.
+    XmlError(this.message);
+    /// Returns the stored message for display.
+    String toString() => this.message;
+}
+
+/// Extends XML errors with the source location at which parsing failed.
+class XmlParseError inherit XmlError {
+    /// One-based source line of the parse failure.
+    int line;
+    /// One-based column on the failing line.
+    int column;
+
+    /// Attaches the failing line and column to the parser's diagnostic.
+    XmlParseError(String message, this.line, this.column) : super(message);
+}

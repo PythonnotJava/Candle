@@ -1,0 +1,438 @@
+/// YAML value types for the core schema subset. Timestamps remain strings.
+
+/// Discriminants for YAML values.
+final class YKind {
+    /// Explicit or implicit null.
+    static final int Null = 0;
+    /// Boolean scalar.
+    static final int Bool = 1;
+    /// Signed integer scalar.
+    static final int Int = 2;
+    /// Floating-point scalar.
+    static final int Float = 3;
+    /// Unicode string.
+    static final int Str = 4;
+    /// Ordered sequence.
+    static final int Seq = 5;
+    /// Ordered mapping.
+    static final int Map = 6;
+
+    /// Return a readable name for a kind.
+    static String nameOf(int kind) {
+        if (kind == YKind.Null) {
+            return "null";
+        }
+        if (kind == YKind.Bool) {
+            return "bool";
+        }
+        if (kind == YKind.Int) {
+            return "int";
+        }
+        if (kind == YKind.Float) {
+            return "float";
+        }
+        if (kind == YKind.Str) {
+            return "string";
+        }
+        if (kind == YKind.Seq) {
+            return "sequence";
+        }
+        if (kind == YKind.Map) {
+            return "mapping";
+        }
+        return "unknown";
+    }
+}
+
+/// A YAML syntax or file error.
+class YamlError {
+    /// Description of the failure.
+    final String message;
+    /// One-based input line when available.
+    int line;
+    /// One-based character column when available.
+    int column;
+
+    /// Record a diagnostic and its source location.
+    YamlError(this.message, this.line, this.column);
+
+    /// Format the diagnostic with its location.
+    String toString() {
+        if (this.line <= 0) {
+            return this.message;
+        }
+        return this.message + " at line " + this.line.toString()
+            + ", column " + this.column.toString();
+    }
+}
+
+/// A tagged scalar, sequence or insertion-ordered mapping.
+class YValue {
+    /// Active YAML kind.
+    int kind;
+    /// Boolean payload.
+    bool boolValue;
+    /// Integer payload.
+    int intValue;
+    /// Floating-point payload.
+    double floatValue;
+    /// String payload.
+    String text;
+    /// Sequence elements.
+    List<YValue> items;
+    /// Mapping keys in insertion order.
+    List<String> order;
+    /// Values indexed by mapping key.
+    Map<String, YValue> fields;
+
+    /// Create an empty null value.
+    YValue() {
+        this.kind = YKind.Null;
+        this.boolValue = false;
+        this.intValue = 0;
+        this.floatValue = 0.0;
+        this.text = "";
+        this.items = List<YValue>();
+        this.order = List<String>();
+        this.fields = Map<String, YValue>();
+    }
+
+    // Constructors
+
+    /// Construct a null node.
+    static YValue nullValue() {
+        return YValue();
+    }
+
+    /// Wrap a Boolean.
+    static YValue ofBool(bool value) {
+        YValue v = YValue();
+        v.kind = YKind.Bool;
+        v.boolValue = value;
+        return v;
+    }
+
+    /// Wrap a signed integer.
+    static YValue ofInt(int value) {
+        YValue v = YValue();
+        v.kind = YKind.Int;
+        v.intValue = value;
+        return v;
+    }
+
+    /// Wrap a double.
+    static YValue ofFloat(double value) {
+        YValue v = YValue();
+        v.kind = YKind.Float;
+        v.floatValue = value;
+        return v;
+    }
+
+    /// Keep text as a string without inferring a type.
+    static YValue ofStr(String value) {
+        YValue v = YValue();
+        v.kind = YKind.Str;
+        v.text = value;
+        return v;
+    }
+
+    /// Create an empty sequence.
+    static YValue ofSeq() {
+        YValue v = YValue();
+        v.kind = YKind.Seq;
+        return v;
+    }
+
+    /// Create an empty mapping.
+    static YValue ofMap() {
+        YValue v = YValue();
+        v.kind = YKind.Map;
+        return v;
+    }
+
+    // Type predicates
+
+    /// Test for null.
+    bool isNull() => this.kind == YKind.Null;
+    /// Test for a Boolean.
+    bool isBool() => this.kind == YKind.Bool;
+    /// Test for an integer.
+    bool isInt() => this.kind == YKind.Int;
+    /// Test for a double.
+    bool isFloat() => this.kind == YKind.Float;
+    /// Test for a string.
+    bool isStr() => this.kind == YKind.Str;
+    /// Test for a sequence.
+    bool isSeq() => this.kind == YKind.Seq;
+    /// Test for a mapping.
+    bool isMap() => this.kind == YKind.Map;
+
+    /// Test for either numeric kind.
+    bool isNumber() => this.kind == YKind.Int || this.kind == YKind.Float;
+
+    /// Test for any non-collection value.
+    bool isScalar() => this.kind != YKind.Seq && this.kind != YKind.Map;
+
+    // Conversions
+
+    /// Coerce common Boolean spellings and numeric values.
+    bool asBool() {
+        if (this.kind == YKind.Bool) {
+            return this.boolValue;
+        }
+        if (this.kind == YKind.Int) {
+            return this.intValue != 0;
+        }
+        if (this.kind == YKind.Str) {
+            String t = this.text.toLowerCase();
+            return t == "true" || t == "yes" || t == "on" || t == "1";
+        }
+        return false;
+    }
+
+    /// Truncate a numeric value or parse a decimal string, falling back to zero.
+    int asInt() {
+        if (this.kind == YKind.Int) {
+            return this.intValue;
+        }
+        if (this.kind == YKind.Float) {
+            double d = this.floatValue;
+            if (d == -9223372036854775808.0) { return -9223372036854775807 - 1; }
+            bool negative = d < 0.0;
+            if (negative) {
+                d = 0.0 - d;
+            }
+            int whole = YValue.doubleToInt(d);
+            if (negative) {
+                return 0 - whole;
+            }
+            return whole;
+        }
+        if (this.kind == YKind.Str) {
+            return YValue.parseDecimal(this.text);
+        }
+        return 0;
+    }
+
+    /// Convert numbers or numeric strings to a double.
+    double asDouble() {
+        if (this.kind == YKind.Float) {
+            return this.floatValue;
+        }
+        if (this.kind == YKind.Int) {
+            return this.intValue;
+        }
+        if (this.kind == YKind.Str) {
+            return YValue.parseReal(this.text);
+        }
+        return 0.0;
+    }
+
+    /// Render scalar text or a compact representation of a collection.
+    String asStr() {
+        if (this.kind == YKind.Str) {
+            return this.text;
+        }
+        if (this.kind == YKind.Null) {
+            return "";
+        }
+        if (this.kind == YKind.Bool) {
+            if (this.boolValue) {
+                return "true";
+            }
+            return "false";
+        }
+        if (this.kind == YKind.Int) {
+            return this.intValue.toString();
+        }
+        if (this.kind == YKind.Float) {
+            return this.floatValue.toString();
+        }
+        return this.dump();
+    }
+
+    /// Return sequence elements or an empty list.
+    List<YValue> asSeq() {
+        if (this.kind == YKind.Seq) {
+            return this.items;
+        }
+        return List<YValue>();
+    }
+
+    // Mapping operations
+
+    /// Check for an existing key even when its value is null.
+    bool has(String key) {
+        if (this.kind != YKind.Map) {
+            return false;
+        }
+        return this.fields.containsKey(key);
+    }
+
+    /// Look up a key or return a null node.
+    YValue get(String key) {
+        if (this.kind != YKind.Map) {
+            return YValue.nullValue();
+        }
+        if (!this.fields.containsKey(key)) {
+            return YValue.nullValue();
+        }
+        return this.fields[key];
+    }
+
+    /// Read a key with a caller-provided fallback.
+    String getOr(String key, String fallback) {
+        if (!this.has(key)) {
+            return fallback;
+        }
+        return this.fields[key].asStr();
+    }
+
+    /// Return the ordered mapping keys.
+    List<String> keys() {
+        if (this.kind != YKind.Map) {
+            return List<String>();
+        }
+        return this.order;
+    }
+
+    /// Count entries in a collection.
+    int size() {
+        if (this.kind == YKind.Map) {
+            return this.order.length;
+        }
+        if (this.kind == YKind.Seq) {
+            return this.items.length;
+        }
+        return 0;
+    }
+
+    /// Assign a key without moving existing entries.
+    void put(String key, YValue value) {
+        if (this.kind != YKind.Map) {
+            return;
+        }
+        if (!this.fields.containsKey(key)) {
+            this.order.add(key);
+        }
+        this.fields[key] = value;
+    }
+
+    /// Append one element to a sequence.
+    void add(YValue value) {
+        if (this.kind == YKind.Seq) {
+            this.items.add(value);
+        }
+    }
+
+    /// Follow a dotted path through nested values.
+    /// @param dotted Mapping keys and decimal sequence indices separated by dots.
+    /// @return The selected node or a null node for an invalid path.
+    YValue path(String dotted) {
+        YValue current = this;
+        List<String> parts = dotted.splitBy(".");
+        int i = 0;
+        when (i < parts.length) {
+            String part = parts[i];
+            if (current.kind == YKind.Map) {
+                if (!current.fields.containsKey(part)) {
+                    return YValue.nullValue();
+                }
+                current = current.fields[part];
+            } else if (current.kind == YKind.Seq) {
+                if (part == "") {
+                    return YValue.nullValue();
+                }
+                for (int j = 0; j < part.length; j++) {
+                    if (part[j] < '0' || part[j] > '9') { return YValue.nullValue(); }
+                }
+                int index = part.toIntOr(-1);
+                if (index < 0 || index >= current.items.length) {
+                    return YValue.nullValue();
+                }
+                current = current.items[index];
+            } else {
+                return YValue.nullValue();
+            }
+            i = i + 1;
+        }
+        return current;
+    }
+
+    // Diagnostics
+
+    /// Render a compact diagnostic representation.
+    String dump() {
+        if (this.kind == YKind.Null) {
+            return "null";
+        }
+        if (this.kind == YKind.Bool) {
+            if (this.boolValue) {
+                return "true";
+            }
+            return "false";
+        }
+        if (this.kind == YKind.Int) {
+            return this.intValue.toString();
+        }
+        if (this.kind == YKind.Float) {
+            return this.floatValue.toString();
+        }
+        if (this.kind == YKind.Str) {
+            return "\"" + this.text + "\"";
+        }
+        if (this.kind == YKind.Seq) {
+            String out = "[";
+            int i = 0;
+            when (i < this.items.length) {
+                if (i > 0) {
+                    out = out + ", ";
+                }
+                out = out + this.items[i].dump();
+                i = i + 1;
+            }
+            return out + "]";
+        }
+        String out = "{";
+        int i = 0;
+        when (i < this.order.length) {
+            if (i > 0) {
+                out = out + ", ";
+            }
+            String key = this.order[i];
+            out = out + key + ": " + this.fields[key].dump();
+            i = i + 1;
+        }
+        return out + "}";
+    }
+
+    // Numeric helpers
+
+    /// Truncate a nonnegative finite double to an integer.
+    static int doubleToInt(double value) {
+        if (!value.isFinite || value < 1.0 || value >= 9223372036854775808.0) { return 0; }
+        // The largest representable signed magnitude has at most 63 bits.
+        double weight = 4611686018427387904.0;
+        int bit = 4611686018427387904;
+        int out = 0;
+        when (bit > 0) {
+            if (value >= weight) {
+                out = out + bit;
+                value = value - weight;
+            }
+            weight = weight / 2.0;
+            bit = bit ~/ 2;
+        }
+        return out;
+    }
+
+    /// Read a signed decimal string with a zero fallback.
+    static int parseDecimal(String text) {
+        return text.trim().toIntOr(0);
+    }
+
+    /// Parse decimal and exponent notation with a zero fallback.
+    static double parseReal(String text) {
+        return text.trim().toDoubleOr(0.0);
+    }
+}

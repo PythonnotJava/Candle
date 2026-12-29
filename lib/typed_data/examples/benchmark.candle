@@ -1,0 +1,21 @@
+import typed_data;
+
+/// Time batch operations on a 4K RGBA buffer with a checked result.
+int main() {
+    int count = 3840 * 2160 * 4;
+    Uint8List frame = Uint8List(count);
+    frame.fillRange(0, count, 255);
+    if (frame.sum() != count * 255) { throw StateError("Warmup failed"); }
+    int checksum = 0;
+    int start = now();
+    for (int n = 1; n <= 16; n++) {
+        frame.fillRange(0, count, n);
+        checksum += frame.sum();
+    }
+    int elapsed = now() - start;
+    if (checksum != count * 136) { throw StateError("Incorrect sum"); }
+    print("payload bytes = " + frame.lengthInBytes.toString());
+    print("16 fills + 16 sums in ms = " + elapsed.toString());
+    print("checksum = " + checksum.toString());
+    return 0;
+}

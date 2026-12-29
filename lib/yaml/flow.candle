@@ -1,0 +1,202 @@
+import yaml.types;
+import yaml.scalars;
+
+/// Cursor over a flow sequence or mapping.
+class YamlFlow {
+    /// Joined source lines.
+    String text;
+    /// Current character offset.
+    int pos;
+    /// Current nesting depth.
+    int depth;
+
+    /// Start at the first character.
+    YamlFlow(this.text) {
+        this.pos = 0;
+        this.depth = 0;
+    }
+
+    /// Construct a flow reader for the supplied text.
+    static YamlFlow forText(String text) {
+        return YamlFlow(text);
+    }
+
+    /// Read a scalar or nested collection with a depth limit.
+    YValue parseValue() {
+        this.skipSpace();
+        if (this.pos >= this.text.length) {
+            return YValue.nullValue();
+        }
+        if (this.depth > 64) {
+            throw YamlError("flow nesting too deep", 1, 1);
+        }
+        this.depth = this.depth + 1;
+        int c = ord(this.text[this.pos]);
+        YValue out = YValue.nullValue();
+        if (c == 91) {
+            out = this.parseSeq();
+        } else if (c == 123) {
+            out = this.parseMap();
+        } else if (c == 34 || c == 39) {
+            out = YValue.ofStr(this.parseQuoted());
+        } else {
+            String plain = this.readPlain();
+            if (plain == "") { throw YamlError("expected flow value", 1, this.pos + 1); }
+            out = Scalars.scalarValue(plain);
+        }
+        this.depth = this.depth - 1;
+        return out;
+    }
+
+    /// Advance over horizontal whitespace.
+    void skipSpace() {
+        when (this.pos < this.text.length) {
+            char c = this.text[this.pos];
+            if (c != ' ' && c != '\t') { break; }
+            this.pos++;
+        }
+    }
+
+    /// Read comma-separated elements through the matching bracket.
+    YValue parseSeq() {
+        YValue seq = YValue.ofSeq();
+        this.pos = this.pos + 1;   // Consume the opening bracket.
+        bool more = true;
+        when (more) {
+            this.skipSpace();
+            if (this.pos >= this.text.length) {
+                throw YamlError("unterminated flow collection", 1, this.pos + 1);
+            } else if (ord(this.text[this.pos]) == 93) {
+                this.pos = this.pos + 1;
+                more = false;
+            } else {
+                YValue item = this.parseValue();
+                seq.items.add(item);
+                this.skipSpace();
+                if (this.pos < this.text.length && ord(this.text[this.pos]) == 44) {
+                    this.pos = this.pos + 1;
+                } else if (this.pos < this.text.length && ord(this.text[this.pos]) == 93) {
+                    this.pos = this.pos + 1;
+                    more = false;
+                } else {
+                    throw YamlError("expected comma or closing delimiter", 1, this.pos + 1);
+                }
+            }
+        }
+        return seq;
+    }
+
+    /// Read mapping pairs through the matching brace.
+    YValue parseMap() {
+        YValue map = YValue.ofMap();
+        this.pos = this.pos + 1;   // Consume the opening brace.
+        bool more = true;
+        when (more) {
+            this.skipSpace();
+            if (this.pos >= this.text.length) {
+                throw YamlError("unterminated flow collection", 1, this.pos + 1);
+            } else if (ord(this.text[this.pos]) == 125) {
+                this.pos = this.pos + 1;
+                more = false;
+            } else {
+                // Read the key before interpreting its separator.
+                String key = "";
+                if (ord(this.text[this.pos]) == 34 || ord(this.text[this.pos]) == 39) {
+                    key = this.parseQuoted();
+                } else {
+                    key = this.readPlainKey();
+                    if (key == "" || key.indexOf("]") >= 0) {
+                        throw YamlError("invalid flow key", 1, this.pos + 1);
+                    }
+                }
+                this.skipSpace();
+                YValue value = YValue.nullValue();
+                if (this.pos < this.text.length && ord(this.text[this.pos]) == 58) {
+                    // A missing value following the colon represents null.
+                    this.pos = this.pos + 1;
+                    this.skipSpace();
+                    if (this.pos < this.text.length) {
+                        int c = ord(this.text[this.pos]);
+                        if (c != 44 && c != 125) {
+                            value = this.parseValue();
+                        }
+                    }
+                }
+                if (map.has(key)) { throw YamlError("duplicate mapping key " + key, 1, this.pos + 1); }
+                map.put(key, value);
+                this.skipSpace();
+                if (this.pos < this.text.length && ord(this.text[this.pos]) == 44) {
+                    this.pos = this.pos + 1;
+                } else if (this.pos < this.text.length && ord(this.text[this.pos]) == 125) {
+                    this.pos = this.pos + 1;
+                    more = false;
+                } else {
+                    throw YamlError("expected comma or closing delimiter", 1, this.pos + 1);
+                }
+            }
+        }
+        return map;
+    }
+
+    /// Consume one complete quoted string with its escapes.
+    String parseQuoted() {
+        int quote = ord(this.text[this.pos]);
+        int start = this.pos;
+        this.pos = this.pos + 1;
+        bool closed = false;
+        when (this.pos < this.text.length && !closed) {
+            int c = ord(this.text[this.pos]);
+            if (quote == 34 && c == 92) {
+                this.pos = this.pos + 2;
+            } else if (quote == 39 && c == quote && this.pos + 1 < this.text.length
+                       && ord(this.text[this.pos + 1]) == quote) {
+                this.pos += 2;
+            } else if (c == quote) {
+                this.pos = this.pos + 1;
+                closed = true;
+            } else {
+                this.pos = this.pos + 1;
+            }
+        }
+        if (!closed) { throw YamlError("unterminated quoted string", 1, start + 1); }
+        return Scalars.quotedText(this.text.substring(start, this.pos));
+    }
+
+    /// Read a plain value up to a separator or closing delimiter.
+    String readPlain() {
+        int start = this.pos;
+        bool more = true;
+        when (more) {
+            if (this.pos >= this.text.length) {
+                more = false;
+            } else {
+                int c = ord(this.text[this.pos]);
+                if (c == 44 || c == 93 || c == 125) {
+                    more = false;
+                } else {
+                    this.pos = this.pos + 1;
+                }
+            }
+        }
+        return this.text.substring(start, this.pos).trim();
+    }
+
+    /// Read an unquoted key up to a colon or separator.
+    String readPlainKey() {
+        int start = this.pos;
+        bool more = true;
+        when (more) {
+            if (this.pos >= this.text.length) {
+                more = false;
+            } else {
+                int c = ord(this.text[this.pos]);
+                if (c == 58 || c == 44 || c == 125) {
+                    more = false;
+                } else {
+                    this.pos = this.pos + 1;
+                }
+            }
+        }
+        return this.text.substring(start, this.pos).trim();
+    }
+}

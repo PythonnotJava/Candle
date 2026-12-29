@@ -1,0 +1,64 @@
+import web;
+import typed_data;
+
+final class Reading {
+    final int id;
+    final String name;
+    final bool done;
+    final double amount;
+    Reading(this.id, this.name, this.done, this.amount);
+}
+Uint8List crop(Uint8List pixels, int start, int count) {
+    return Uint8List.sublistView(pixels,start:start,end:start + count);
+}
+Reading echo(Reading value) { return value; }
+Map<String,int> flip(Map<String,int> values) { values["more"] = values["start"] + 1; return values; }
+Array<double> sumone(Array<double> input) { input._set_flat(2, input._get_flat(2) + 1.25); return input; }
+String? maybe(bool keep, String? name) { if (keep) {return name;} return null; }
+int? maybeInt(int? n) { return n; }
+char letter(char v) { return v; }
+Float64List typed(Float64List values) { return values; }
+
+Future<int> main() async {
+    Web.setComputeWorkers(1);
+    Reading x = Reading(9007199254740993,"XYZ中文😀",true,1.25);
+    Reading y = await Web.compute(echo,[x]);
+    if (y.id != x.id || y.name != x.name || y.done != x.done || y.amount != x.amount) {return 1;}
+    Map<String,int> m = {"start":40};
+    Map<String,int> mm = await Web.compute(flip,[m]);
+    if (mm["more"] != 41 || m.length != 1) {return 2;}
+    Array<double> a = Array<double>.zeros([2,3]);
+    a._set_flat(2,2.25);
+    Array<double> b = await Web.compute(sumone,[a]);
+    if (b.shape[0] != 2 || b.shape[1] != 3 || b._get_flat(2) != 3.5) {return 3;}
+    String? s = await Web.compute(maybe,[true,"你好"]);
+    String? t = await Web.compute(maybe,[false,null]);
+    if (s != "你好" || t != null) {return 4;}
+    int? v = await Web.compute(maybeInt,[993]);
+    int? z = await Web.compute(maybeInt,[null]);
+    if (v != 993 || z != null) {return 5;}
+    char c = await Web.compute(letter,['界']);
+    if (c != '界') {return 6;}
+    Float64List data = Float64List.fromList([3.25,-4.25]);
+    Float64List other = await Web.compute(typed,[data]);
+    if (other[1] != -4.25) {return 7;}
+    for (int i = 0; i < 20; i++) {
+        Reading again = await Web.compute(echo,[x]);
+        if (again.id != x.id) { return 8; }
+    }
+    Float32List f = Float32List.fromList([7.0, 1.5, -2.25, 9.5]);
+    Float32List fv = Float32List.sublistView(f, start:1, end:3);
+    fv.scaleInPlace(2.0);
+    if (f[0] != 7.0 || fv.sum() != -1.5 || f[3] != 9.5) {return 9;}
+    other.scaleInPlace(-2.0);
+    if (other.sum() != 2.0) {return 10;}
+    if (Int8List.fromList([-128, 127]).sum() != -1 || Uint8List.fromList([255,1]).sum() != 256) {return 11;}
+    if (Int16List.fromList([-32768, 32767]).sum() != -1 || Uint16List.fromList([65535,1]).sum() != 65536) {return 12;}
+    if (Int32List.fromList([-2147483648, 2147483647]).sum() != -1 || Uint32List.fromList([4294967295,1]).sum() != 4294967296) {return 13;}
+    Uint8List image = Uint8List.fromList([10,20,30,40,50]);
+    Uint8List sub = Uint8List.sublistView(image,start:1,end:5);
+    Uint8List cropped = await Web.compute(crop,[sub,1,2]);
+    if (cropped.length != 2 || cropped[0] != 30 || cropped[1] != 40) {return 14;}
+    print("complex-ok");
+    return 0;
+}

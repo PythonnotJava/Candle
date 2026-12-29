@@ -1,0 +1,86 @@
+import csv.types;
+
+/// Encode CSV records using a single-character dialect.
+class CsvWriter {
+    /// Delimiter, quoting and record settings for this writer.
+    CsvOptions options;
+
+    /// Keep the chosen dialect for subsequent operations.
+    CsvWriter(this.options) {
+    }
+
+    /// Emit an optional header followed by terminated records.
+    static String dump(CsvTable table, CsvOptions options) {
+        List<String> lines = List<String>();
+        if (!table.headerless && table.header.length > 0) {
+            lines.add(CsvWriter.rowText(table.header, options));
+        }
+        int i = 0;
+        when (i < table.rows.length) {
+            lines.add(CsvWriter.rowText(table.rows[i], options));
+            i = i + 1;
+        }
+        String ending = "\n";
+        if (options.crlf) {
+            ending = "\r\n";
+        }
+        if (lines.length == 0) {
+            return "";
+        }
+        return stringJoin(lines, ending) + ending;
+    }
+
+    /// Join escaped fields without losing a single empty cell or a comment-like first field.
+    static String rowText(List<String> fields, CsvOptions options) {
+        String separator = "" + options.delimiter;
+        List<String> parts = List<String>();
+        int i = 0;
+        when (i < fields.length) {
+            String value = fields[i];
+            bool protect = i == 0 && ((fields.length == 1 && value == "")
+                || (options.comment != "" && value.startsWith(options.comment))
+                || (value.length > 0 && ord(value[0]) == 65279));
+            if (protect) {
+                String quote = "" + options.quote;
+                parts.add(quote + value.replaceAll(quote, quote + quote) + quote);
+            } else {
+                parts.add(CsvWriter.fieldText(value, options));
+            }
+            i = i + 1;
+        }
+        return stringJoin(parts, separator);
+    }
+
+    /// Double embedded quotes inside a quoted field.
+    static String fieldText(String value, CsvOptions options) {
+        if (options.quoteAll || CsvWriter.needsQuote(value, options)) {
+            String quote = "" + options.quote;
+            String escaped = value.replaceAll(quote, quote + quote);
+            return quote + escaped + quote;
+        }
+        return value;
+    }
+
+    /// Detect delimiters, quotes, line breaks and edge whitespace.
+    static bool needsQuote(String value, CsvOptions options) {
+        int n = value.length;
+        if (n == 0) {
+            return false;
+        }
+        // Protect edge whitespace from readers that trim plain fields.
+        char first = value[0];
+        char last = value[n - 1];
+        if (first == ' ' || first == '\t' || last == ' ' || last == '\t') {
+            return true;
+        }
+        int i = 0;
+        when (i < n) {
+            char c = value[i];
+            if (c == options.delimiter || c == options.quote || c == '\n' || c == '\r') {
+                return true;
+            }
+            i = i + 1;
+        }
+        return false;
+    }
+}

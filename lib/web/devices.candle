@@ -1,0 +1,85 @@
+import typed_data;
+import web.bytes;
+import web.dom;
+import web.native;
+
+/// Asynchronous text clipboard. Permission failures raise StateError.
+final class WebClipboard {
+    /// Read UTF-8 text from the system clipboard via the browser.
+    static Future<String> readText() => cweb_action(null, null, "clipboard-read", "", null, 0, 0, 0);
+    /// Write from a user gesture. Resolves after the browser accepts the write.
+    static Future<bool> writeText(String text) async {
+        await cweb_action(null, null, "clipboard-write", text, null, 0, 0, 0);
+        return true;
+    }
+}
+
+/// Browser-granted file, media stream or device. Call close when finished.
+final class WebDevice {
+    /// Opaque page-local reference, never a native descriptor.
+    final Object handle;
+    /// Wrap a browser resource.
+    WebDevice(this.handle);
+    /// File name or device label, when supplied by the browser.
+    String name() => cweb_device_name(this.handle);
+    /// Attach a media stream to an audio or video element.
+    Future<bool> attach(Element target) async {
+        await cweb_action(this.handle, target.handle, "attach", "", null, 0, 0, 0);
+        return true;
+    }
+    /// Read a file, serial chunk or Bluetooth characteristic. USB requires endpoint and length.
+    Future<Uint8List> read({int endpoint = 0, int length = 0}) async {
+        Object data = await cweb_device_read(this.handle, endpoint, length);
+        return WebBytes.adopt(data);
+    }
+    /// Write one view to a save destination or device. Specify an OUT endpoint for USB.
+    Future<bool> write(Uint8List bytes, {int endpoint = 0}) async {
+        await cweb_action(this.handle, null, "write", "", bytes.buffer.storage, bytes.offsetInBytes, bytes.length, endpoint);
+        return true;
+    }
+    /// Release a device or stop all media tracks. Safe to call repeatedly.
+    Future<bool> close() async {
+        await cweb_action(this.handle, null, "close", "", null, 0, 0, 0);
+        return true;
+    }
+}
+
+/// Explicit access to devices exposed by this browser. Call from a user gesture.
+final class WebDevices {
+    /// Convert a pending browser grant to a managed handle.
+    static Future<WebDevice> wrap(Future<Object> pending) async {
+        Object handle = await pending;
+        return WebDevice(handle);
+    }
+    /// Capture video with optional audio.
+    static Future<WebDevice> camera({bool audio = false}) => WebDevices.wrap(cweb_request("camera", audio ? "audio" : ""));
+    /// Capture an audio stream.
+    static Future<WebDevice> microphone() => WebDevices.wrap(cweb_request("microphone", ""));
+    /// Choose and open a serial port.
+    static Future<WebDevice> serial({int baudRate = 115200}) => WebDevices.wrap(cweb_request("serial", baudRate.toString()));
+    /// Choose a matching device, select a configuration and claim its USB interface.
+    static Future<WebDevice> usb(int vendorId, {int configuration = 1, int interfaceNumber = 0}) {
+        String options = vendorId.toString() + "," + configuration.toString() + "," + interfaceNumber.toString();
+        return WebDevices.wrap(cweb_request("usb", options));
+    }
+    /// Connect to one Bluetooth GATT characteristic by standard names or UUIDs.
+    static Future<WebDevice> bluetooth(String service, String characteristic) {
+        return WebDevices.wrap(cweb_request("bluetooth", service + "," + characteristic));
+    }
+}
+
+/// WebGPU compute with a single read-write storage buffer at group 0, binding 0.
+final class WebGPU {
+    /// Run WGSL entry point main and copy the resulting bytes back to Candle.
+    /// Input must contain a nonzero multiple of four bytes.
+    static Future<Uint8List> compute(String wgsl, Uint8List data, {int groups = 1}) async {
+        Object gpu = await cweb_request("gpu", "");
+        try {
+            await cweb_action(gpu, null, "dispatch", wgsl, data.buffer.storage, data.offsetInBytes, data.length, groups);
+            Object output = await cweb_device_read(gpu, 0, 0);
+            return WebBytes.adopt(output);
+        } final {
+            await cweb_action(gpu, null, "close", "", null, 0, 0, 0);
+        }
+    }
+}

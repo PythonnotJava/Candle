@@ -1,0 +1,47 @@
+import web;
+import typed_data;
+
+Future<int> main() async {
+    if (!Web.supports("clipboard-write") || !Web.supports("filePicker") || Web.supports("bogus")) {return 1;}
+    String unsupported = await Web.permission("bogus");
+    if (unsupported != "unsupported") {return 2;}
+    await WebClipboard.writeText("你好 Candle");
+    String message = await WebClipboard.readText();
+    if (message != "你好 Candle") {return 3;}
+    WebDevice file = await WebFiles.pickOpen();
+    if (file.name() != "test.bin") {return 4;}
+    Uint8List bytes = await file.read();
+    await file.close();
+    await file.close();
+    bool rejected = false;
+    try { Uint8List ignored = await file.read(); } catch (StateError e) { rejected = true; }
+    if (!rejected || bytes.length != 4 || bytes[1] != 42) {return 5;}
+    WebDevice dest = await WebFiles.pickSave(name:"output.bin");
+    Uint8List view = Uint8List.sublistView(bytes,start:1,end:3);
+    await dest.write(view);
+    await dest.close();
+    WebDevice port = await WebDevices.serial(baudRate:9600);
+    await port.write(view);
+    Uint8List read = await port.read();
+    await port.close();
+    if (read.length != 2 || read[0] != 42) {return 6;}
+    WebDevice usb = await WebDevices.usb(1234,interfaceNumber:1);
+    await usb.write(view,endpoint:2);
+    Uint8List usbData = await usb.read(endpoint:1,length:2);
+    await usb.close();
+    if (usbData[1] != 43) {return 7;}
+    WebDevice bt = await WebDevices.bluetooth("battery_service","battery_level");
+    await bt.write(view);
+    Uint8List btData = await bt.read();
+    await bt.close();
+    if (btData[1] != 43) {return 8;}
+    WebDevice media = await WebDevices.camera(audio:true);
+    Element video = document.createElement("video");
+    await media.attach(video);
+    await media.close();
+    bool denied = false;
+    try { WebDevice mic = await WebDevices.microphone(); } catch (StateError e) {denied = e.message.contains("NotAllowedError");}
+    if (!denied) {return 9;}
+    print("devices-ok");
+    return 0;
+}

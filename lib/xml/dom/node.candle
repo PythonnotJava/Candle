@@ -1,0 +1,318 @@
+import xml.types;
+import xml.dom.document export XmlDocument;
+import xml.dom.query;
+import xml.writer export XmlWriter;
+
+/// Represents an XML element, text, CDATA, comment, processing instruction or document type.
+/// 直接读取 children、attributes，修改结构时用 append、remove 或 detach 维护父子关系。
+final class XmlNode {
+    /// Node category used to distinguish element structure from leaf content.
+    String kind;
+    /// Qualified element name or target name for a named node.
+    String name;
+    /// Character data or other leaf content, stored before XML escaping.
+    String value;
+    /// Part before the colon in the qualified name, empty for unprefixed names.
+    String prefix;
+    /// Name without the optional namespace prefix.
+    String localName;
+    /// Resolved namespace URI, independent of the spelling of the prefix.
+    String namespaceUri;
+    /// Source line when parsed. Programmatically created nodes start at zero.
+    int line = 0;
+    /// Source column when parsed. Programmatically created nodes start at zero.
+    int column = 0;
+    /// Enclosing element, or null for detached and document-level nodes.
+    XmlNode parent = null;
+    /// Ordered children, including text nodes interleaved with elements.
+    List<XmlNode> children = [];
+    /// Attributes and explicit namespace declarations in insertion order.
+    List<XmlAttribute> attributes = [];
+    // 仅顶层节点记录文档，移动整棵子树时无需更新后代。
+    /// Owning document link held only by a top-level node.
+    XmlDocument topDocument = null;
+
+    /// Validates the node kind and name. A prefixed element may acquire its binding when attached.
+    XmlNode(String kind, String name, String value, {String namespaceUri = ""}) {
+        if (kind != "element" && kind != "text" && kind != "cdata"
+            && kind != "comment" && kind != "pi" && kind != "doctype") {
+            throw XmlError("unknown XML node kind " + kind);
+        }
+        this.kind = kind;
+        this.name = name;
+        this.value = value;
+        this.prefix = XmlNames.prefix(name);
+        this.localName = XmlNames.local(name);
+        this.namespaceUri = namespaceUri;
+        if (kind == "element") {
+            if (this.prefix == "xml" && namespaceUri.isEmpty) { this.namespaceUri = XmlNames.xmlUri(); }
+            bool pendingPrefix = !this.prefix.isEmpty && this.namespaceUri.isEmpty;
+            if (pendingPrefix ? this.prefix == "xmlns" || !XmlNames.valid(name)
+                              : !XmlNames.validElement(name, this.namespaceUri)) {
+                throw XmlError("invalid XML element name or binding " + name);
+            }
+        }
+    }
+
+    /// Creates a detached element with an optional explicit namespace URI.
+    static XmlNode element(String name, {String namespaceUri = ""}) {
+        return XmlNode("element", name, "", namespaceUri: namespaceUri);
+    }
+
+    /// Creates a detached text node from unescaped character data.
+    static XmlNode textNode(String value) => XmlNode("text", "", value);
+
+    /// Follows parent links to the topmost node, rejecting cycles.
+    XmlNode top() {
+        XmlNode slow = this;
+        XmlNode fast = this;
+        when (fast != null && fast.parent != null) {
+            slow = slow.parent;
+            fast = fast.parent.parent;
+            if (identical(slow, fast)) { throw XmlError("cyclic XML parent chain"); }
+        }
+        when (slow.parent != null) { slow = slow.parent; }
+        return slow;
+    }
+
+    /// Returns the document linked to the topmost ancestor, or null for a detached tree.
+    XmlDocument ownerDocument() => this.top().topDocument;
+
+    /// Rejects element-only operations on text, comments and other leaves.
+    private void requireElement() {
+        if (this.kind != "element") { throw XmlError("operation requires an XML element"); }
+    }
+
+    /// Finds an attribute by its exact qualified spelling, or returns null.
+    XmlAttribute findAttribute(String name) {
+        for (int i = 0; i < this.attributes.length; i++) {
+            XmlAttribute a = this.attributes[i];
+            if (a.name == name) { return a; }
+        }
+        return null;
+    }
+
+    /// Finds an attribute by namespace URI and local name irrespective of its prefix.
+    XmlAttribute findAttributeNS(String namespaceUri, String localName) {
+        for (int i = 0; i < this.attributes.length; i++) {
+            XmlAttribute a = this.attributes[i];
+            if (a.localName == localName && a.namespaceUri == namespaceUri) { return a; }
+        }
+        return null;
+    }
+
+    /// Tests whether an attribute exists, including one with an empty value.
+    bool hasAttribute(String name) => this.findAttribute(name) != null;
+    /// Tests for an attribute by its expanded name.
+    bool hasAttributeNS(String namespaceUri, String localName) => this.findAttributeNS(namespaceUri, localName) != null;
+
+    /// Reads the attribute value or uses the fallback only when the name is absent.
+    String attribute(String name, {String fallback = ""}) {
+        XmlAttribute a = this.findAttribute(name);
+        return a == null ? fallback : a.value;
+    }
+
+    /// Reads the expanded-name attribute, using the fallback if no attribute matches.
+    String attributeNS(String namespaceUri, String localName, {String fallback = ""}) {
+        XmlAttribute a = this.findAttributeNS(namespaceUri, localName);
+        return a == null ? fallback : a.value;
+    }
+
+    /// Resolves the nearest prefix binding, including the default namespace for an empty prefix.
+    /// 空前缀查询默认命名空间。最近的声明优先，xmlns="" 会遮蔽祖先声明。
+    String lookupNamespace(String prefix) {
+        if (prefix == "xml") { return XmlNames.xmlUri(); }
+        if (prefix == "xmlns") { return XmlNames.xmlnsUri(); }
+        String declaration = prefix.isEmpty ? "xmlns" : "xmlns:" + prefix;
+        this.top();
+        XmlNode at = this;
+        when (at != null) {
+            XmlAttribute binding = at.findAttribute(declaration);
+            if (binding != null) { return binding.value; }
+            if (at.kind == "element" && at.prefix == prefix) { return at.namespaceUri; }
+            if (!prefix.isEmpty) {
+                for (int i = 0; i < at.attributes.length; i++) {
+                    XmlAttribute a = at.attributes[i];
+                    if (a.prefix == prefix) { return a.namespaceUri; }
+                }
+            }
+            at = at.parent;
+        }
+        return "";
+    }
+
+    /// Rejects reserved and conflicting namespace bindings before changing a declaration.
+    private void validateDeclaration(String key, String uri) {
+        if (key == "xmlns" || uri == XmlNames.xmlnsUri() || (key == "xml") != (uri == XmlNames.xmlUri())
+            || (!key.isEmpty && uri.isEmpty)) {
+            throw XmlError("invalid namespace declaration for " + key);
+        }
+        if (!key.isEmpty) {
+            for (int i = 0; i < this.attributes.length; i++) {
+                XmlAttribute a = this.attributes[i];
+                if (a.prefix == key && a.namespaceUri != uri) {
+                    throw XmlError("namespace declaration conflicts with " + a.name);
+                }
+            }
+        }
+    }
+
+    /// Adds or replaces an attribute after resolving its prefix and checking expanded-name uniqueness.
+    void setAttribute(String name, String value, {String namespaceUri = ""}) {
+        this.requireElement();
+        if (!XmlNames.valid(name)) { throw XmlError("invalid attribute name " + name); }
+        String p = XmlNames.prefix(name);
+        String local = XmlNames.local(name);
+        String uri = namespaceUri;
+        bool declaration = name == "xmlns" || p == "xmlns";
+        if (declaration) {
+            if (uri.isEmpty) { uri = XmlNames.xmlnsUri(); }
+            String key = name == "xmlns" ? "" : local;
+            this.validateDeclaration(key, value);
+        } else if (p.isEmpty) {
+            if (!uri.isEmpty) { throw XmlError("a namespaced attribute needs a prefix"); }
+        } else {
+            if (uri.isEmpty) { uri = this.lookupNamespace(p); }
+            XmlAttribute binding = this.findAttribute("xmlns:" + p);
+            if ((binding != null && binding.value != uri)
+                || (p == this.prefix && !this.namespaceUri.isEmpty && uri != this.namespaceUri)) {
+                throw XmlError("attribute conflicts with namespace binding for " + p);
+            }
+            for (XmlAttribute a in this.attributes) {
+                if (a.name != name && a.prefix == p && a.namespaceUri != uri) {
+                    throw XmlError("attribute conflicts with namespace binding for " + p);
+                }
+            }
+        }
+        if (!XmlNames.validBinding(name, uri)) {
+            throw XmlError("invalid or unbound XML attribute " + name);
+        }
+        XmlAttribute existing = this.findAttribute(name);
+        XmlAttribute other = this.findAttributeNS(uri, local);
+        if (other != null && !identical(existing, other)) {
+            throw XmlError("duplicate expanded attribute " + name);
+        }
+        if (declaration) {
+            String key = name == "xmlns" ? "" : local;
+            if (key == this.prefix) { this.namespaceUri = value; }
+        } else if (!p.isEmpty && p == this.prefix && this.namespaceUri.isEmpty) {
+            this.namespaceUri = uri;
+        }
+        if (existing != null) {
+            existing.value = value;
+            existing.namespaceUri = uri;
+        } else {
+            this.attributes.add(XmlAttribute(name, value, uri));
+        }
+    }
+
+    /// Removes the attribute with the specified qualified name and reports whether it existed.
+    bool removeAttribute(String name) {
+        XmlAttribute a = this.findAttribute(name);
+        if (a == null) { return false; }
+        List<XmlAttribute> items = this.attributes;
+        return items.remove(a);
+    }
+
+    /// Removes an attribute by namespace URI and local name.
+    bool removeAttributeNS(String namespaceUri, String localName) {
+        XmlAttribute a = this.findAttributeNS(namespaceUri, localName);
+        return a != null && this.removeAttribute(a.name);
+    }
+
+    /// Moves a child beneath this element after checking ancestry and any unbound prefix.
+    /// 移动已有节点。先完成环检查和前缀解析，失败时节点仍在原处。
+    XmlNode append(XmlNode node) {
+        this.requireElement();
+        if (node == null || node.kind == "doctype" || identical(this, node)) {
+            throw XmlError("invalid XML child");
+        }
+        if (!node.children.isEmpty) {
+            this.top();
+            XmlNode ancestor = this.parent;
+            when (ancestor != null) {
+                if (identical(ancestor, node)) { throw XmlError("cannot append an ancestor"); }
+                ancestor = ancestor.parent;
+            }
+        }
+        if (node.kind == "element" && !node.prefix.isEmpty && node.namespaceUri.isEmpty) {
+            String binding = this.lookupNamespace(node.prefix);
+            if (binding.isEmpty) { throw XmlError("unbound XML prefix " + node.prefix); }
+            node.namespaceUri = binding;
+        }
+        node.detach();
+        this.children.add(node);
+        node.parent = this;
+        return node;
+    }
+
+    /// Creates a child element using an explicit URI or the in-scope binding for its prefix.
+    /// 省略命名空间时沿用当前前缀绑定。要在默认命名空间下清空绑定，使用 append(XmlNode.element(name))。
+    XmlNode appendElement(String name, {String namespaceUri = ""}) {
+        String uri = namespaceUri;
+        if (uri.isEmpty) { uri = this.lookupNamespace(XmlNames.prefix(name)); }
+        return this.append(XmlNode.element(name, namespaceUri: uri));
+    }
+
+    /// Appends a new text node without interpreting the value as markup.
+    XmlNode appendText(String value) => this.append(XmlNode.textNode(value));
+
+    /// Unlinks a direct child and clears its parent pointer, returning false for other nodes.
+    bool remove(XmlNode node) {
+        if (node == null || !identical(this, node.parent)) { return false; }
+        List<XmlNode> items = this.children;
+        if (!items.remove(node)) { throw XmlError("broken XML parent link"); }
+        node.parent = null;
+        return true;
+    }
+
+    /// Removes the node from its parent or owning document. Already detached nodes return false.
+    bool detach() {
+        if (this.parent != null) { return this.parent.remove(this); }
+        if (this.topDocument != null) { return this.topDocument.remove(this); }
+        return false;
+    }
+
+    /// Updates text or CDATA in place, or replaces an element's children with the supplied text.
+    void setText(String value) {
+        if (this.kind == "text" || this.kind == "cdata") {
+            this.value = value;
+            return;
+        }
+        this.requireElement();
+        for (int i = 0; i < this.children.length; i++) {
+            XmlNode old = this.children[i];
+            old.parent = null;
+        }
+        this.children = [];
+        if (!value.isEmpty) { this.appendText(value); }
+    }
+
+    /// Returns the text of a character node or concatenates descendant text and CDATA in document order.
+    String text() {
+        if (this.kind == "text" || this.kind == "cdata") { return this.value; }
+        return XmlQuery.collectText(this.children);
+    }
+
+    /// Finds the first immediate child element with the given qualified name.
+    XmlNode child(String name) => XmlQuery.directChild(this.children, name, "", false);
+    /// Finds the first child matching a namespace URI and local name.
+    XmlNode childNS(String namespaceUri, String localName) => XmlQuery.directChild(this.children, localName, namespaceUri, true);
+    /// Lists child elements in order, restricting the qualified name when supplied.
+    List<XmlNode> elements(String name = "") => XmlQuery.listElements(this.children, name, "", false, false);
+    /// Lists direct child elements in a namespace, optionally matching a local name.
+    List<XmlNode> elementsNS(String namespaceUri, String localName = "") =>
+        XmlQuery.listElements(this.children, localName, namespaceUri, true, false);
+    /// Lists matching elements below this node in document order, excluding the node itself.
+    List<XmlNode> descendants(String name = "") => XmlQuery.listElements(this.children, name, "", false, true);
+    /// Searches descendants by namespace URI and optional local name.
+    List<XmlNode> descendantsNS(String namespaceUri, String localName = "") =>
+        XmlQuery.listElements(this.children, localName, namespaceUri, true, true);
+
+    /// Evaluates a path relative to this node or from the top of its tree for an absolute path.
+    List<XmlNode> select(String path) => XmlQuery.search(this.children, this, path);
+    /// Stops after the first matching element and returns null if the path has no matches.
+    XmlNode first(String path) => XmlQuery.firstMatch(this.children, this, path);
+    /// Serializes this node and its subtree, supplying necessary namespace bindings.
+    String toXml({bool pretty = false}) => XmlWriter.node(this, pretty: pretty);
+}

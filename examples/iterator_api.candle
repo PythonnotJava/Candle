@@ -1,9 +1,0 @@
-int main() {
-    List<int> values = [10, 20, 30];
-    Iterator<int> iterator = values.iterator();
-
-    when (iterator.moveNext()) {
-        print(iterator.current);
-    }
-    return 0;
-}

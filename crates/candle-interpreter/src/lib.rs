@@ -1,5 +1,7 @@
 //! Reference tree-walking interpreter for Candle MVP 0.
 
+pub use candle_wasm::is_wasm_primitive;
+
 include!("parts/part_001_atomicintvalue.rs");
 include!("parts/part_002_clone.rs");
 include!("parts/part_003_eq.rs");
@@ -24,3 +26,4 @@ include!("parts/part_017_run.rs");
 include!("parts/part_018_array.rs");
 include!("parts/part_019_stdlib_dispatch.rs");
 include!("parts/part_020_parallel.rs");
+mod package_ffi;

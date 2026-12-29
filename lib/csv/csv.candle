@@ -1,0 +1,176 @@
+/// CSV parsing and writing in Candle. Input is read in full.
+/// Fields support doubled quotes and embedded line breaks. Delimiters are single characters.
+/// ```candle
+/// import csv.csv;
+///
+/// CsvTable table = Csv.parse("name,age\nalice,30\nbob,25\n");
+/// print(table.field(0, "name"));        // alice
+/// print(table.intAt(1, 1).toString());  // 25
+/// print(Csv.dump(table));
+/// ```
+import csv.types;
+import csv.reader;
+import csv.writer;
+
+/// Result of parsing a CSV document without throwing.
+class CsvParseResult {
+    /// Parsed table, empty on failure.
+    CsvTable table;
+    /// First parsing error, or null on success.
+    CsvError error;
+
+    /// Start with an empty table and no error.
+    CsvParseResult() {
+        this.table = CsvTable();
+        this.error = null;
+    }
+
+    /// Return true if parsing succeeded.
+    bool valid() => this.error == null;
+}
+
+/// Read, edit and serialize tables of string fields.
+class Csv {
+    /// Parse comma-separated text with a header.
+    static CsvTable parse(String text) {
+        return Csv.parseWith(text, CsvOptions.standard());
+    }
+
+    /// Apply the dialect and synthesize numeric column names for headerless input.
+    /// @param text Complete CSV document with an optional UTF-8 BOM.
+    /// @param options Dialect and header settings.
+    /// @return A table of string fields in record order.
+    /// @throws CsvError If a quoted field is unterminated.
+    static CsvTable parseWith(String text, CsvOptions options) {
+        CsvReader reader = CsvReader(text, options);
+        List<List<String>> raw = reader.readAll();
+        CsvTable table = CsvTable();
+        table.headerless = !options.hasHeader;
+        if (raw.length == 0) {
+            return table;
+        }
+        int start = 0;
+        if (options.hasHeader) {
+            List<String> head = raw[0];
+            int i = 0;
+            when (i < head.length) {
+                table.header.add(head[i]);
+                i = i + 1;
+            }
+            start = 1;
+        } else {
+            int width = 0;
+            int i = 0;
+            when (i < raw.length) {
+                int n = raw[i].length;
+                if (n > width) {
+                    width = n;
+                }
+                i = i + 1;
+            }
+            int k = 0;
+            when (k < width) {
+                table.header.add(k.toString());
+                k = k + 1;
+            }
+        }
+        int r = start;
+        when (r < raw.length) {
+            table.rows.add(raw[r]);
+            r = r + 1;
+        }
+        return table;
+    }
+
+    /// Capture a default-dialect parse failure.
+    static CsvParseResult tryParse(String text) {
+        return Csv.tryParseWith(text, CsvOptions.standard());
+    }
+
+    /// Return a table or a diagnostic using the supplied options.
+    static CsvParseResult tryParseWith(String text, CsvOptions options) {
+        CsvParseResult result = CsvParseResult();
+        try {
+            result.table = Csv.parseWith(text, options);
+        } catch (CsvError error) {
+            result.error = error;
+        }
+        return result;
+    }
+
+    /// Read a UTF-8 file with a header.
+    static CsvTable parseFile(String path) {
+        return Csv.parseFileWith(path, CsvOptions.standard());
+    }
+
+    /// Read a UTF-8 file using a custom dialect.
+    static CsvTable parseFileWith(String path, CsvOptions options) {
+        if (path.isEmpty || !Fs.exists(path) || Fs.isDir(path)) {
+            throw CsvError("cannot read file " + path, 0, 0);
+        }
+        String text = Fs.readText(path);
+        if (text.isEmpty && Fs.size(path) != 0) {
+            throw CsvError("cannot read UTF-8 file " + path, 0, 0);
+        }
+        return Csv.parseWith(text, options);
+    }
+
+    /// Serialize with comma separators and LF endings.
+    static String dump(CsvTable table) {
+        return CsvWriter.dump(table, CsvOptions.standard());
+    }
+
+    /// Serialize without changing the table or its header mode.
+    static String dumpWith(CsvTable table, CsvOptions options) {
+        return CsvWriter.dump(table, options);
+    }
+
+    /// Write a default CSV file and report success.
+    static bool writeFile(String path, CsvTable table) {
+        return Fs.writeText(path, Csv.dump(table));
+    }
+
+    /// Write a file with the requested quoting and line endings.
+    static bool writeFileWith(String path, CsvTable table, CsvOptions options) {
+        return Fs.writeText(path, Csv.dumpWith(table, options));
+    }
+
+    /// Parse the first record without a header, treating empty input as one empty field.
+    static List<String> parseLine(String line) {
+        if (line == "") {
+            List<String> single = List<String>();
+            single.add("");
+            return single;
+        }
+        CsvOptions options = CsvOptions.noHeader();
+        CsvReader reader = CsvReader(line, options);
+        return reader.next();
+    }
+
+    /// Project each record onto the requested column order, filling missing cells with empty strings.
+    static CsvTable fromRecords(List<Map<String, String>> records, List<String> columns) {
+        CsvTable table = CsvTable.create(columns);
+        int i = 0;
+        when (i < records.length) {
+            Map<String, String> record = records[i];
+            List<String> line = List<String>();
+            int k = 0;
+            when (k < columns.length) {
+                String name = columns[k];
+                if (record.containsKey(name)) {
+                    line.add(record[name]);
+                } else {
+                    line.add("");
+                }
+                k = k + 1;
+            }
+            table.rows.add(line);
+            i = i + 1;
+        }
+        return table;
+    }
+}
+
+/// Public names available through the package entry point.
+export { Csv, CsvTable, CsvOptions, CsvError, CsvParseResult, CsvConv,
+         CsvReader, CsvWriter };

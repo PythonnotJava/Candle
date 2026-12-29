@@ -1,0 +1,201 @@
+import html.node;
+export { Html, HtmlNode };
+
+/// Non-executing HTML fragment reader for documents and user-interface content.
+final class Html {
+    /// Return a character or an empty string at EOF.
+    static String at(String s,int i) => i>=0 && i<s.length ? s.substring(i,i+1) : "";
+
+    /// Decode a single named or numeric reference. Keep unknown names intact.
+    static String entity(String name) {
+        if (name=="amp") { return "&"; }
+        if (name=="gt") { return ">"; }
+        if (name=="lt") { return "<"; }
+        if (name=="quot") { return "\""; }
+        if (name=="apos") { return "'"; }
+        if (name=="nbsp") { return " "; }
+        if (name=="copy") { return "©"; }
+        if (name=="reg") { return "®"; }
+        if (name=="ndash") { return "–"; }
+        if (name=="mdash") { return "—"; }
+        if (name=="hellip") { return "…"; }
+        if (name=="times") { return "×"; }
+        if (name=="middot") { return "·"; }
+        if (name.startsWith("#")) {
+            int radix = name.toLowerCase().startsWith("#x") ? 16 : 10;
+            int n=0;
+            int first=radix==16 ? 2 : 1;
+            if (first>=name.length) { return "&"+name+";"; }
+            for (int i=first;i<name.length;i++) {
+                int digit="0123456789abcdef".indexOf(Html.at(name,i).toLowerCase());
+                if (digit<0 || digit>=radix) { return "&"+name+";"; }
+                n=n*radix+digit;
+                if (n>1114111) { return "�"; }
+            }
+            if (n<=0 || (n>=55296 && n<=57343)) { return "�"; }
+            return ""+chr(n);
+        }
+        return "&"+name+";";
+    }
+
+    /// Resolve references once, preserving literal ampersands and unknown names.
+    static String decode(String s) {
+        if (!s.contains("&")) { return s; }
+        StringBuffer out=StringBuffer();
+        int start=0;
+        for (int i=0;i<s.length;i++) {
+            if (Html.at(s,i)!="&") { continue; }
+            int end=i+1;
+            when (end<s.length && end-i<32 && Html.at(s,end)!=";" && Html.at(s,end)!="&") { end++; }
+            if (Html.at(s,end)==";") {
+                out.write(s.substring(start,i));
+                out.write(Html.entity(s.substring(i+1,end)));
+                start=end+1;
+                i=end;
+            }
+        }
+        out.write(s.substring(start,s.length));
+        return out.toString();
+    }
+
+    /// Quoted greater-than signs are part of the attribute value.
+    static int tagEnd(String s,int start) {
+        String quote="";
+        for (int i=start+1;i<s.length;i++) {
+            String ch=Html.at(s,i);
+            if (quote!="") {
+                if (ch==quote) { quote=""; }
+            } else if (ch=="'" || ch=="\"") { quote=ch; }
+            else if (ch==">") { return i; }
+            else if (ch=="<") { return -1; }
+        }
+        return -1;
+    }
+
+    /// HTML void elements never take children.
+    static bool emptyElement(String name) {
+        return "|area|base|br|col|embed|hr|img|input|link|meta|param|source|track|wbr|".contains("|"+name+"|");
+    }
+
+    /// Read a start tag's attributes, using the first occurrence of each key.
+    static HtmlNode element(String body) {
+        int i=0;
+        when (i<body.length && !" \t\r\n/".contains(Html.at(body,i))) { i++; }
+        HtmlNode node=HtmlNode(body.substring(0,i).toLowerCase());
+        when (i<body.length) {
+            if (" \t\r\n/=".contains(Html.at(body,i))) { i++; continue; }
+            int start=i;
+            when (i<body.length && !" \t\r\n/=".contains(Html.at(body,i))) { i++; }
+            String key=body.substring(start,i).toLowerCase();
+            when (i<body.length && " \t\r\n".contains(Html.at(body,i))) { i++; }
+            String value="";
+            if (Html.at(body,i)=="=") {
+                i++;
+                when (i<body.length && " \t\r\n".contains(Html.at(body,i))) { i++; }
+                String quote=Html.at(body,i);
+                if (quote=="'" || quote=="\"") {
+                    i++; start=i;
+                    when (i<body.length && Html.at(body,i)!=quote) { i++; }
+                    value=body.substring(start,i);
+                    if (i<body.length) { i++; }
+                } else {
+                    start=i;
+                    when (i<body.length && !" \t\r\n".contains(Html.at(body,i))) { i++; }
+                    value=body.substring(start,i);
+                }
+            }
+            if (!node.has(key)) { node.attributes[key]=Html.decode(value); }
+        }
+        return node;
+    }
+
+    /// Add decoded text while keeping offsets in the original input.
+    static void literal(HtmlNode parent,String source,int a,int b) {
+        if (b<=a) { return; }
+        HtmlNode child=HtmlNode("#text");
+        child.start=a;child.end=b;
+        child.value=Html.decode(source.substring(a,b));
+        parent.children.add(child);
+    }
+
+    /// Parse an inert fragment. Unclosed elements end at EOF. Nesting is bounded.
+    static HtmlNode parse(String source) => Html.fragment(source,0,false);
+
+    /// Read only the element beginning at an opening tag. Offsets refer to
+    /// the original source, so callers can continue scanning without a copy.
+    static HtmlNode firstElement(String source,int start) {
+        if (start<0 || start>=source.length || Html.at(source,start)!="<") {
+            throw MathRangeError("Expected an HTML opening tag");
+        }
+        return Html.fragment(source,start,true);
+    }
+
+    /// Iterative parser shared by whole fragments and mixed Markdown runs.
+    static HtmlNode fragment(String source,int offset,bool firstOnly) {
+        HtmlNode root=HtmlNode("#document");
+        root.start=offset;
+        root.end=source.length;
+        List<HtmlNode> stack=[root];
+        int depth=0;
+        int textStart=offset;
+        int i=offset;
+        when (i<source.length) {
+            if (firstOnly && depth==0 && !root.children.isEmpty) {
+                root.end=i;
+                return root;
+            }
+            if (Html.at(source,i)!="<") { i++;continue; }
+            String ch=Html.at(source,i+1);
+            if (ch=="" || !"/!?abcdefghijklmnopqrstuvwxyz".contains(ch.toLowerCase())) { i++;continue; }
+            if (i+4<=source.length && source.substring(i,i+4)=="<!--") {
+                Html.literal(stack[depth],source,textStart,i);
+                int close=source.indexOfFrom("-->",i+4);
+                i=close<0 ? source.length : close+3;
+                textStart=i;
+                continue;
+            }
+            int end=Html.tagEnd(source,i);
+            if (end<0) { i++;continue; }
+            Html.literal(stack[depth],source,textStart,i);
+            String body=source.substring(i+1,end).trim();
+            int begin=i;
+            i=end+1;
+            textStart=i;
+            if (ch=="!" || ch=="?") { continue; }
+            if (ch=="/") {
+                String tag=body.substring(1,body.length).trim().toLowerCase();
+                int k=depth;
+                when (k>0 && stack[k].tag!=tag) { k--; }
+                if (k>0) {
+                    when (depth>=k) { stack[depth].end=i;depth--; }
+                }
+                continue;
+            }
+            bool single=body.endsWith("/");
+            if (single) { body=body.substring(0,body.length-1).trim(); }
+            HtmlNode node=Html.element(body);
+            if (node.tag=="") { continue; }
+            if (depth>0 && node.tag==stack[depth].tag && "|li|p|tr|td|th|option|".contains("|"+node.tag+"|")) {
+                stack[depth].end=begin;depth--;
+            }
+            node.start=begin;node.end=i;
+            stack[depth].children.add(node);
+            if (single || Html.emptyElement(node.tag)) { continue; }
+            if (node.tag=="style" || node.tag=="script") {
+                String tail=source.substring(i,source.length);
+                int stop=tail.toLowerCase().indexOf("</"+node.tag+">");
+                int length=stop<0 ? tail.length : stop;
+                Html.literal(node,source,i,i+length);
+                i=stop<0 ? source.length : i+length+node.tag.length+3;
+                textStart=i;node.end=i;
+                continue;
+            }
+            if (depth>=96) { throw MathRangeError("HTML nesting exceeds 96 levels"); }
+            depth++;
+            if (depth==stack.length) { stack.add(node); } else { stack[depth]=node; }
+        }
+        Html.literal(stack[depth],source,textStart,source.length);
+        when (depth>0) { stack[depth].end=source.length;depth--; }
+        return root;
+    }
+}

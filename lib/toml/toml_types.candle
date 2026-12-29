@@ -1,0 +1,847 @@
+/// TOML kinds and ordered value trees shared by the parser, writer and document API.
+import toml.toml_writer export TomlWriter;
+
+/// Stable kind names used throughout the TOML value API.
+final class TomlKind {
+    /// Unicode string.
+    static final String String = "string";
+    /// Signed 64-bit integer.
+    static final String Integer = "integer";
+    /// Floating-point number.
+    static final String Float = "float";
+    /// Boolean literal.
+    static final String Bool = "bool";
+    /// Date and time with a UTC offset.
+    static final String DateTime = "datetime";
+    /// Date and time without an offset.
+    static final String LocalDateTime = "datetime-local";
+    /// Calendar date without a time.
+    static final String LocalDate = "date-local";
+    /// Wall-clock time without a date.
+    static final String LocalTime = "time-local";
+    /// Ordered sequence of TOML values.
+    static final String Array = "array";
+    /// Keyed collection in insertion order.
+    static final String Table = "table";
+
+    /// Explicit alias for an offset date-time.
+    static final String OffsetDateTime = "datetime";
+    /// Long form of the Boolean kind.
+    static final String Boolean = "bool";
+}
+
+/// Base error for TOML operations.
+class TomlError {
+    /// Human-readable cause.
+    final String message;
+    /// Record the reason for failure.
+    TomlError(this.message);
+    /// Return the original error message.
+    String toString() => this.message;
+}
+
+/// TOML syntax diagnostic with source coordinates.
+class TomlParseError inherit TomlError {
+    /// One-based line number.
+    int line;
+    /// One-based column number.
+    int column;
+    /// Zero-based Unicode scalar offset.
+    int offset;
+
+    /// Attach source coordinates to an error message.
+    TomlParseError(String message, this.line, this.column, this.offset) : super(message);
+}
+
+/// Parsed TOML date or time preserving the original precision.
+final class TomlDateTime {
+    /// Temporal kind selected by the parser.
+    String kind = "";
+    /// Original literal including fractional seconds and offset.
+    String text = "";
+    /// Calendar year.
+    int year = 0;
+    /// Gregorian month from 1 through 12.
+    int month = 0;
+    /// Day of the month.
+    int day = 0;
+    /// Hour on a 24-hour clock.
+    int hour = 0;
+    /// Minute within the hour.
+    int minute = 0;
+    /// Whole seconds within the minute.
+    int second = 0;
+    /// Fractional digits kept as text to avoid rounding.
+    String fraction = "";
+    /// Signed UTC offset in minutes.
+    int offsetMinutes = 0;
+    /// Original zone suffix.
+    String offsetText = "";
+    /// True if the literal includes a calendar date.
+    bool hasDate = false;
+    /// True if the literal includes a time of day.
+    bool hasTime = false;
+    /// True if the literal specifies a UTC offset.
+    bool hasOffset = false;
+
+    /// Preserve the original date or time spelling.
+    String toString() => this.text;
+
+    /// Check for an ASCII decimal digit.
+    private static bool isDigit(int c) => c >= 48 && c <= 57;
+
+    /// Read a fixed-width decimal field.
+    private static int digits(String source, int start, int count) {
+        if (start < 0 || start + count > source.length) { return -1; }
+        int value = 0;
+        for (int i = 0; i < count; i++) {
+            int c = ord(source[start + i]);
+            if (!TomlDateTime.isDigit(c)) { return -1; }
+            value = value * 10 + (c - 48);
+        }
+        return value;
+    }
+
+    /// Apply Gregorian leap year rules.
+    private static bool leap(int year) {
+        return year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    }
+
+    /// Return the calendar length of the given month.
+    private static int daysInMonth(int year, int month) {
+        if (month == 2) { return TomlDateTime.leap(year) ? 29 : 28; }
+        if (month == 4 || month == 6 || month == 9 || month == 11) { return 30; }
+        return 31;
+    }
+
+    /// Read and validate the calendar portion.
+    private static bool readDate(String source, int start, TomlDateTime target) {
+        if (start + 10 > source.length) { return false; }
+        if (ord(source[start + 4]) != 45 || ord(source[start + 7]) != 45) { return false; }
+        int year = TomlDateTime.digits(source, start, 4);
+        int month = TomlDateTime.digits(source, start + 5, 2);
+        int day = TomlDateTime.digits(source, start + 8, 2);
+        if (year < 0 || month < 0 || day < 0) { return false; }
+        if (month < 1 || month > 12) { return false; }
+        if (day < 1 || day > TomlDateTime.daysInMonth(year, month)) { return false; }
+        target.year = year;
+        target.month = month;
+        target.day = day;
+        target.hasDate = true;
+        return true;
+    }
+
+    /// Parse hours, minutes, seconds and optional fractional digits.
+    private static int readTime(String source, int start, TomlDateTime target) {
+        if (start + 8 > source.length) { return -1; }
+        if (ord(source[start + 2]) != 58 || ord(source[start + 5]) != 58) { return -1; }
+        int hour = TomlDateTime.digits(source, start, 2);
+        int minute = TomlDateTime.digits(source, start + 3, 2);
+        int second = TomlDateTime.digits(source, start + 6, 2);
+        if (hour < 0 || minute < 0 || second < 0) { return -1; }
+        if (hour > 23 || minute > 59 || second > 59) { return -1; }
+        int pos = start + 8;
+        String fraction = "";
+        if (pos < source.length && ord(source[pos]) == 46) {
+            pos++;
+            int first = pos;
+            when (pos < source.length && TomlDateTime.isDigit(ord(source[pos]))) {
+                pos++;
+            }
+            if (pos == first) { return -1; }
+            fraction = source.substring(first, pos);
+        }
+        target.hour = hour;
+        target.minute = minute;
+        target.second = second;
+        target.fraction = fraction;
+        target.hasTime = true;
+        return pos;
+    }
+
+    /// Recognize UTC or a signed hour and minute offset.
+    private static bool readOffset(String source, int start, TomlDateTime target) {
+        int size = source.length - start;
+        if (size == 1) {
+            int c = ord(source[start]);
+            if (c != 90 && c != 122) { return false; }
+            target.offsetMinutes = 0;
+            target.offsetText = source.substring(start, source.length);
+            target.hasOffset = true;
+            return true;
+        }
+        if (size != 6) { return false; }
+        int sign = ord(source[start]);
+        if (sign != 43 && sign != 45) { return false; }
+        if (ord(source[start + 3]) != 58) { return false; }
+        int hours = TomlDateTime.digits(source, start + 1, 2);
+        int minutes = TomlDateTime.digits(source, start + 4, 2);
+        if (hours < 0 || minutes < 0 || hours > 23 || minutes > 59) { return false; }
+        int value = hours * 60 + minutes;
+        target.offsetMinutes = sign == 45 ? -value : value;
+        target.offsetText = source.substring(start, source.length);
+        target.hasOffset = true;
+        return true;
+    }
+
+    /// Parse a complete temporal literal, returning null on failure.
+    static TomlDateTime parse(String source) {
+        if (source.isEmpty) { return null; }
+        TomlDateTime value = TomlDateTime();
+        value.text = source;
+        int size = source.length;
+        if (size >= 10 && (ord(source[4]) == 45 || ord(source[7]) == 45)) {
+            if (!TomlDateTime.readDate(source, 0, value)) { return null; }
+            if (size == 10) {
+                value.kind = TomlKind.LocalDate;
+                return value;
+            }
+            int separator = ord(source[10]);
+            if (separator != 84 && separator != 116 && separator != 32) { return null; }
+            int pos = TomlDateTime.readTime(source, 11, value);
+            if (pos < 0) { return null; }
+            if (pos == size) {
+                value.kind = TomlKind.LocalDateTime;
+                return value;
+            }
+            if (!TomlDateTime.readOffset(source, pos, value)) { return null; }
+            value.kind = TomlKind.DateTime;
+            return value;
+        }
+        int pos = TomlDateTime.readTime(source, 0, value);
+        if (pos != size) { return null; }
+        value.kind = TomlKind.LocalTime;
+        return value;
+    }
+
+    /// Test whether an entire temporal literal is valid.
+    static bool isValid(String source) => TomlDateTime.parse(source) != null;
+}
+
+/// A tagged TOML scalar, ordered table or mutable array.
+final class TomlValue {
+    /// Active type tag.
+    String _kind = "";
+    /// String or original temporal text.
+    String _text = "";
+    /// Signed integer payload.
+    int _intValue = 0;
+    /// Double precision payload.
+    double _doubleValue = 0.0;
+    /// Boolean payload.
+    bool _boolValue = false;
+    /// Parsed temporal components.
+    TomlDateTime _dateValue = null;
+    /// Table keys in insertion order.
+    List<String> _tableKeys = [];
+    /// Table values by literal name.
+    Map<String, TomlValue> _tableValues = Map<String, TomlValue>();
+    /// Array elements in source order.
+    List<TomlValue> _arrayItems = [];
+    /// Whether the parser encountered an array-of-tables header.
+    bool _arrayOfTables = false;
+    /// Whether the table uses inline syntax and is closed to later definitions.
+    bool _frozen = false;
+    /// Parser state tracking the origin of a table.
+    int _tableState = 1;
+
+    /// Create an uninitialized node for the typed factories.
+    TomlValue();
+
+    /// Wrap a Unicode string.
+    static TomlValue ofString(String value) {
+        TomlValue item = TomlValue();
+        item._kind = TomlKind.String;
+        item._text = value ?? "";
+        return item;
+    }
+
+    /// Wrap a signed integer.
+    static TomlValue ofInteger(int value) {
+        TomlValue item = TomlValue();
+        item._kind = TomlKind.Integer;
+        item._intValue = value;
+        return item;
+    }
+
+    /// Wrap a double, including infinities and NaN.
+    static TomlValue ofFloat(double value) {
+        TomlValue item = TomlValue();
+        item._kind = TomlKind.Float;
+        item._doubleValue = value;
+        return item;
+    }
+
+    /// Wrap a Boolean.
+    static TomlValue ofBool(bool value) {
+        TomlValue item = TomlValue();
+        item._kind = TomlKind.Bool;
+        item._boolValue = value;
+        return item;
+    }
+
+    /// Parse and wrap a date or time literal.
+    static TomlValue ofDateTime(String text) {
+        TomlDateTime parsed = TomlDateTime.parse(text);
+        if (parsed == null) { throw TomlError("invalid TOML date or time: " + (text ?? "")); }
+        TomlValue item = TomlValue();
+        item._kind = parsed.kind;
+        item._text = parsed.text;
+        item._dateValue = parsed;
+        return item;
+    }
+
+    /// Create an empty array.
+    static TomlValue ofArray() {
+        TomlValue item = TomlValue();
+        item._kind = TomlKind.Array;
+        return item;
+    }
+
+    /// Create an ordered table.
+    static TomlValue ofTable() {
+        TomlValue item = TomlValue();
+        item._kind = TomlKind.Table;
+        item._tableState = 1;
+        return item;
+    }
+
+    /// Create a table that will be written inline.
+    static TomlValue inlineTable() {
+        TomlValue item = TomlValue();
+        item._kind = TomlKind.Table;
+        item._tableState = 3;
+        item._frozen = true;
+        return item;
+    }
+
+    /// Construct a string scalar.
+    static TomlValue string(String value) => TomlValue.ofString(value);
+    /// Short form of ofString.
+    static TomlValue ofStr(String value) => TomlValue.ofString(value);
+    /// Construct a signed integer scalar.
+    static TomlValue integer(int value) => TomlValue.ofInteger(value);
+    /// Short form of ofInteger.
+    static TomlValue ofInt(int value) => TomlValue.ofInteger(value);
+    /// Construct a floating-point scalar.
+    static TomlValue floating(double value) => TomlValue.ofFloat(value);
+    /// Construct a Boolean scalar.
+    static TomlValue boolean(bool value) => TomlValue.ofBool(value);
+    /// Construct a validated temporal scalar.
+    static TomlValue dateTime(String text) => TomlValue.ofDateTime(text);
+    /// Construct a new array.
+    static TomlValue array() => TomlValue.ofArray();
+    /// Construct a new table.
+    static TomlValue table() => TomlValue.ofTable();
+
+    /// Return the type tag.
+    String kind() => this._kind;
+
+    /// Test for a string.
+    bool isString() => this._kind == TomlKind.String;
+    /// Short form of isString.
+    bool isStr() => this.isString();
+    /// Test for an integer.
+    bool isInteger() => this._kind == TomlKind.Integer;
+    /// Short form of isInteger.
+    bool isInt() => this.isInteger();
+    /// Test for a floating-point value.
+    bool isFloat() => this._kind == TomlKind.Float;
+    /// Test for a Boolean.
+    bool isBool() => this._kind == TomlKind.Bool;
+    /// Long form of isBool.
+    bool isBoolean() => this.isBool();
+    /// Test for an integer or float.
+    bool isNumber() => this.isInteger() || this.isFloat();
+    /// Test for any of the four temporal kinds.
+    bool isDateTime() {
+        return this._kind == TomlKind.DateTime || this._kind == TomlKind.LocalDateTime
+            || this._kind == TomlKind.LocalDate || this._kind == TomlKind.LocalTime;
+    }
+    /// Test for an array.
+    bool isArray() => this._kind == TomlKind.Array;
+    /// Test for a table.
+    bool isTable() => this._kind == TomlKind.Table;
+
+    /// Render a scalar as text, returning an empty string for collections.
+    String asString() {
+        if (this._kind == TomlKind.String) { return this._text; }
+        if (this._kind == TomlKind.DateTime || this._kind == TomlKind.LocalDateTime
+            || this._kind == TomlKind.LocalDate || this._kind == TomlKind.LocalTime) {
+            return this._text;
+        }
+        if (this._kind == TomlKind.Integer) { return this._intValue.toString(); }
+        if (this._kind == TomlKind.Float) { return TomlWriter.formatFloat(this._doubleValue); }
+        if (this._kind == TomlKind.Bool) { return this._boolValue ? "true" : "false"; }
+        return "";
+    }
+
+    /// Read scalar text as with asString.
+    String asStr() => this.asString();
+    /// Coerce to double as with asDouble.
+    double asFloat() => this.asDouble();
+
+    /// Convert to an integer, truncating finite floats and returning zero on failure.
+    int asInt() {
+        if (this._kind == TomlKind.Integer) { return this._intValue; }
+        if (this._kind == TomlKind.Float) {
+            String text = TomlWriter.formatFloat(this._doubleValue);
+            if (text == "nan" || text == "inf" || text == "-inf") { return 0; }
+            int dot = text.indexOf(".");
+            if (dot >= 0) { text = text.substring(0, dot); }
+            return text.toIntOr(0);
+        }
+        if (this._kind == TomlKind.Bool) { return this._boolValue ? 1 : 0; }
+        if (this._kind == TomlKind.String) { return this._text.toIntOr(0); }
+        return 0;
+    }
+
+    /// Convert numeric, Boolean or numeric text values to a double.
+    double asDouble() {
+        if (this._kind == TomlKind.Float) { return this._doubleValue; }
+        if (this._kind == TomlKind.Integer) { return this._intValue * 1.0; }
+        if (this._kind == TomlKind.Bool) { return this._boolValue ? 1.0 : 0.0; }
+        if (this._kind == TomlKind.String) { return this._text.toDoubleOr(0.0); }
+        return 0.0;
+    }
+
+    /// Use nonzero numbers and nonempty text as true.
+    bool asBool() {
+        if (this._kind == TomlKind.Bool) { return this._boolValue; }
+        if (this._kind == TomlKind.Integer) { return this._intValue != 0; }
+        if (this._kind == TomlKind.Float) { return this._doubleValue != 0.0; }
+        if (this._kind == TomlKind.String) { return !this._text.isEmpty; }
+        return false;
+    }
+
+    /// Return the same Boolean conversion as asBool.
+    bool asBoolean() => this.asBool();
+
+    /// Return parsed temporal fields or null for other kinds.
+    TomlDateTime asDateTime() => this._dateValue;
+
+    /// Count table keys or array elements.
+    int len() {
+        if (this._kind == TomlKind.Array) { return this._arrayItems.length; }
+        if (this._kind == TomlKind.Table) { return this._tableKeys.length; }
+        return 0;
+    }
+
+    /// Return the collection length.
+    int count() => this.len();
+    /// Return the number of children.
+    int size() => this.len();
+    /// Test whether the collection has no children.
+    bool isEmpty() => this.len() == 0;
+    /// Short form of isEmpty.
+    bool empty() => this.isEmpty();
+
+    /// Get an array element by index or null if unavailable.
+    TomlValue at(int index) {
+        if (this._kind != TomlKind.Array || index < 0 || index >= this._arrayItems.length) {
+            return null;
+        }
+        return this._arrayItems[index];
+    }
+
+    /// Copy the ordered list of table keys.
+    List<String> keys() {
+        List<String> copy = [];
+        if (this._kind == TomlKind.Table) {
+            for (int i = 0; i < this._tableKeys.length; i++) {
+                copy.add(this._tableKeys[i]);
+            }
+        }
+        return copy;
+    }
+
+    /// Copy table values in key order.
+    List<TomlValue> values() {
+        List<TomlValue> copy = [];
+        if (this._kind == TomlKind.Table) {
+            for (int i = 0; i < this._tableKeys.length; i++) {
+                copy.add(this._tableValues[this._tableKeys[i]]);
+            }
+        }
+        return copy;
+    }
+
+    /// Copy array elements into a new list.
+    List<TomlValue> items() {
+        List<TomlValue> copy = [];
+        if (this._kind == TomlKind.Array) {
+            for (int i = 0; i < this._arrayItems.length; i++) {
+                copy.add(this._arrayItems[i]);
+            }
+        }
+        return copy;
+    }
+
+    /// Test for a literal key without interpreting path syntax.
+    bool has(String key) {
+        return this._kind == TomlKind.Table && this._tableValues.containsKey(key);
+    }
+
+    /// Check membership by literal key.
+    bool containsKey(String key) => this.has(key);
+
+    /// Prefer a literal key, then resolve dotted names and array indices.
+    TomlValue get(String path) {
+        if (this._kind != TomlKind.Table) { return null; }
+        if (this._tableValues.containsKey(path)) { return this._tableValues[path]; }
+        return TomlValue.lookupPath(this, path);
+    }
+
+    /// Resolve a name or path as with get.
+    TomlValue path(String path) => this.get(path);
+
+    /// Read a string at a path or use the supplied fallback.
+    String getString(String path, {String fallback = ""}) {
+        TomlValue found = this.get(path);
+        return found == null ? fallback : found.asString();
+    }
+
+    /// Read an integer at a path or use the supplied fallback.
+    int getInt(String path, {int fallback = 0}) {
+        TomlValue found = this.get(path);
+        return found == null ? fallback : found.asInt();
+    }
+
+    /// Read a double at a path or use the supplied fallback.
+    double getDouble(String path, {double fallback = 0.0}) {
+        TomlValue found = this.get(path);
+        return found == null ? fallback : found.asDouble();
+    }
+
+    /// Read a Boolean at a path or use the supplied fallback.
+    bool getBool(String path, {bool fallback = false}) {
+        TomlValue found = this.get(path);
+        return found == null ? fallback : found.asBool();
+    }
+
+    /// Follow a list of exact table keys, including keys containing dots.
+    TomlValue getPath(List<String> path) {
+        TomlValue current = this;
+        for (int i = 0; i < path.length; i++) {
+            if (current == null || !current.isTable() || !current.has(path[i])) { return null; }
+            current = current._tableValues[path[i]];
+        }
+        return current;
+    }
+
+    /// Return a direct child by literal key.
+    TomlValue child(String key) {
+        if (this._kind != TomlKind.Table || !this._tableValues.containsKey(key)) { return null; }
+        return this._tableValues[key];
+    }
+
+    /// Walk dotted segments and bracketed array indices without creating nodes.
+    private static TomlValue lookupPath(TomlValue start, String path) {
+        if (path.isEmpty) { return null; }
+        TomlValue current = start;
+        List<String> segments = path.split('.');
+        for (int s = 0; s < segments.length; s++) {
+            if (current == null) { return null; }
+            String segment = segments[s];
+            if (segment.isEmpty || segment.startsWith("[")) { return null; }
+            int open = segment.indexOf("[");
+            String name = open < 0 ? segment : segment.substring(0, open);
+            if (!name.isEmpty || open < 0) {
+                if (!current.isTable()) {
+                    // A numeric dotted segment can index an array, as in items.0.
+                    int numeric = name.toIntOr(-1);
+                    if (current.isArray() && numeric >= 0) {
+                        current = current.at(numeric);
+                    } else {
+                        return null;
+                    }
+                } else {
+                    if (!current.has(name)) { return null; }
+                    current = current._tableValues[name];
+                }
+            }
+            if (open >= 0) {
+                int cursor = open;
+                when (cursor < segment.length) {
+                    if (ord(segment[cursor]) != 91) { return null; }
+                    cursor++;
+                    int close = segment.indexOfFrom("]", cursor);
+                    if (close < 0 || current == null || !current.isArray()) { return null; }
+                    String indexText = segment.substring(cursor, close);
+                    for (int j = 0; j < indexText.length; j++) {
+                        if (indexText[j] < '0' || indexText[j] > '9') { return null; }
+                    }
+                    int index = indexText.toIntOr(-1);
+                    if (index < 0) { return null; }
+                    current = current.at(index);
+                    cursor = close + 1;
+                }
+            }
+        }
+        return current;
+    }
+
+    /// Assign a direct key without changing the order of existing keys.
+    TomlValue set(String key, TomlValue value) {
+        if (this._kind != TomlKind.Table) { throw TomlError("cannot set a key on a non-table value"); }
+        if (value == null) { throw TomlError("TOML value cannot be null"); }
+        if (!this._tableValues.containsKey(key)) { this._tableKeys.add(key); }
+        this._tableValues[key] = value;
+        return this;
+    }
+
+    /// Set a literal key and return the table.
+    TomlValue put(String key, TomlValue value) => this.set(key, value);
+
+    /// Store a string under a literal key.
+    TomlValue setString(String key, String value) => this.set(key, TomlValue.ofString(value));
+    /// Store an integer under a literal key.
+    TomlValue setInt(String key, int value) => this.set(key, TomlValue.ofInteger(value));
+    /// Store a double under a literal key.
+    TomlValue setDouble(String key, double value) => this.set(key, TomlValue.ofFloat(value));
+    /// Store a Boolean under a literal key.
+    TomlValue setBool(String key, bool value) => this.set(key, TomlValue.ofBool(value));
+    /// Store a validated date or time under a literal key.
+    TomlValue setDateTime(String key, String value) => this.set(key, TomlValue.ofDateTime(value));
+    /// Install and return a new child array.
+    TomlValue setArray(String key) {
+        TomlValue value = TomlValue.ofArray();
+        this.set(key, value);
+        return value;
+    }
+    /// Install and return a new child table.
+    TomlValue setTable(String key) {
+        TomlValue value = TomlValue.ofTable();
+        this.set(key, value);
+        return value;
+    }
+    /// Install and return an inline child table.
+    TomlValue setInlineTable(String key) {
+        TomlValue value = TomlValue.inlineTable();
+        this.set(key, value);
+        return value;
+    }
+
+    /// Remove a literal key and return its previous value or null.
+    TomlValue remove(String key) {
+        if (this._kind != TomlKind.Table || !this._tableValues.containsKey(key)) { return null; }
+        TomlValue old = this._tableValues[key];
+        this._tableValues.remove(key);
+        List<String> kept = [];
+        for (int i = 0; i < this._tableKeys.length; i++) {
+            if (this._tableKeys[i] != key) { kept.add(this._tableKeys[i]); }
+        }
+        this._tableKeys = kept;
+        return old;
+    }
+
+    /// Append a non-null element and return the array.
+    TomlValue add(TomlValue value) {
+        if (this._kind != TomlKind.Array) { throw TomlError("cannot add an item to a non-array value"); }
+        if (value == null) { throw TomlError("TOML array item cannot be null"); }
+        this._arrayItems.add(value);
+        return this;
+    }
+
+    /// Append a string scalar.
+    TomlValue addString(String value) => this.add(TomlValue.ofString(value));
+    /// Append an integer scalar.
+    TomlValue addInt(int value) => this.add(TomlValue.ofInteger(value));
+    /// Append a floating-point scalar.
+    TomlValue addDouble(double value) => this.add(TomlValue.ofFloat(value));
+    /// Append a Boolean scalar.
+    TomlValue addBool(bool value) => this.add(TomlValue.ofBool(value));
+    /// Append and return an empty nested array.
+    TomlValue addArray() {
+        TomlValue value = TomlValue.ofArray();
+        this.add(value);
+        return value;
+    }
+    /// Append and return a standard table.
+    TomlValue addTable() {
+        TomlValue value = TomlValue.ofTable();
+        this.add(value);
+        return value;
+    }
+    /// Append and return an inline table.
+    TomlValue addInlineTable() {
+        TomlValue value = TomlValue.inlineTable();
+        this.add(value);
+        return value;
+    }
+
+    /// Check the explicit array-of-tables flag.
+    bool isArrayOfTables() => this._kind == TomlKind.Array && this._arrayOfTables;
+
+    /// Test whether a table uses inline syntax.
+    bool isInline() => this._kind == TomlKind.Table && this._frozen;
+
+    /// Serialize this node as an inline value.
+    String stringify() => TomlWriter.stringifyValue(this);
+
+    /// Return inline TOML for this value.
+    String dump() => TomlWriter.stringifyValue(this);
+
+    /// Convert this value to TOML syntax.
+    String toToml() => this.stringify();
+
+    /// Display this value using TOML notation.
+    String toString() => TomlWriter.stringifyValue(this);
+}
+
+/// Editable TOML document whose root is always a table.
+final class TomlDocument {
+    /// Top-level assignments and child tables.
+    TomlValue root = TomlValue.ofTable();
+
+    /// Initialize an empty root table.
+    TomlDocument();
+
+    /// Wrap a validated table as a document.
+    static TomlDocument fromValue(TomlValue root) {
+        if (root == null || !root.isTable()) { throw TomlError("TOML document root must be a table"); }
+        TomlDocument document = TomlDocument();
+        document.root = root;
+        return document;
+    }
+
+    /// Return the type of the root.
+    String kind() => this.root.kind();
+
+    /// Count top-level keys.
+    int len() => this.root.len();
+    /// Return the number of top-level entries.
+    int size() => this.root.len();
+
+    /// Copy top-level names in source order.
+    List<String> keys() => this.root.keys();
+
+    /// Check whether a lookup succeeds.
+    bool has(String path) => this.get(path) != null;
+
+    /// Look up a key or nested path from the root.
+    TomlValue get(String path) => this.root.get(path);
+
+    /// Follow exact key segments from the root.
+    TomlValue getPath(List<String> path) => this.root.getPath(path);
+
+    /// Read a string with a fallback.
+    String getString(String path, {String fallback = ""}) => this.root.getString(path, fallback: fallback);
+    /// Read an integer with a fallback.
+    int getInt(String path, {int fallback = 0}) => this.root.getInt(path, fallback: fallback);
+    /// Read a double with a fallback.
+    double getDouble(String path, {double fallback = 0.0}) => this.root.getDouble(path, fallback: fallback);
+    /// Read a Boolean with a fallback.
+    bool getBool(String path, {bool fallback = false}) => this.root.getBool(path, fallback: fallback);
+
+    /// Set a path, creating missing containers without leaving gaps in arrays.
+    /// @param path Existing literal key or a dotted path with optional array indices.
+    /// @param value Non-null value to store.
+    /// @return This document for chained edits.
+    /// @throws TomlError If the path is invalid. A failed edit leaves the tree unchanged.
+    TomlDocument set(String path, TomlValue value) {
+        if (value == null) { throw TomlError("TOML value cannot be null"); }
+        if (path.isEmpty) { throw TomlError("TOML key cannot be empty for path assignment"); }
+        if (this.root.has(path)) {
+            this.root.set(path, value);
+            return this;
+        }
+        TomlValue current = this.root;
+        // Build a missing subtree off the document. Publish its first link only after
+        // every remaining key and array index has been validated.
+        TomlValue parent = null;
+        TomlValue pending = null;
+        String pendingKey = "";
+        int i = 0;
+        when (i < path.length) {
+            bool array = path[i] == '[';
+            int index = -1;
+            String key = "";
+            TomlValue child = null;
+            if (array) {
+                if (!current.isArray()) { throw TomlError("TOML path uses an index on a non-array value"); }
+                int start = i + 1;
+                i++;
+                when (i < path.length && path[i] >= '0' && path[i] <= '9') { i++; }
+                if (i == start || i >= path.length || path[i] != ']') {
+                    throw TomlError("TOML path requires a non-negative array index");
+                }
+                index = path.substring(start, i).toIntOr(-1);
+                if (index < 0 || index > current.len()) { throw TomlError("TOML array index out of range or leaves a gap"); }
+                child = current.at(index);
+                i++;
+            } else {
+                if (!current.isTable()) { throw TomlError("TOML path crosses a non-table value"); }
+                int start = i;
+                when (i < path.length && path[i] != '.' && path[i] != '[') {
+                    if (path[i] == ']') { throw TomlError("unexpected closing bracket in TOML path"); }
+                    i++;
+                }
+                if (start == i) { throw TomlError("TOML path contains an empty key segment"); }
+                key = path.substring(start, i);
+                child = current.child(key);
+            }
+            if (i == path.length) {
+                if (!array) { current.set(key, value); }
+                else if (index == current.len()) { current.add(value); }
+                else { current._arrayItems[index] = value; }
+                if (parent != null) {
+                    if (parent.isArray()) { parent.add(pending); }
+                    else { parent.set(pendingKey, pending); }
+                }
+                return this;
+            }
+            bool nextArray = path[i] == '[';
+            if (!nextArray) {
+                if (path[i] != '.') { throw TomlError("unexpected characters after TOML array index"); }
+                i++;
+                if (i == path.length || path[i] == '.' || path[i] == '[') {
+                    throw TomlError("TOML path contains an empty key segment");
+                }
+            }
+            if (child == null) {
+                child = nextArray ? TomlValue.ofArray() : TomlValue.ofTable();
+                if (parent == null) {
+                    parent = current;
+                    pending = child;
+                    pendingKey = key;
+                } else if (array) {
+                    current.add(child);
+                } else {
+                    current.set(key, child);
+                }
+            }
+            current = child;
+        }
+        return this;
+    }
+
+    /// Assign a string through a path.
+    TomlDocument setString(String path, String value) => this.set(path, TomlValue.ofString(value));
+    /// Assign an integer through a path.
+    TomlDocument setInt(String path, int value) => this.set(path, TomlValue.ofInteger(value));
+    /// Assign a float through a path.
+    TomlDocument setDouble(String path, double value) => this.set(path, TomlValue.ofFloat(value));
+    /// Assign a Boolean through a path.
+    TomlDocument setBool(String path, bool value) => this.set(path, TomlValue.ofBool(value));
+    /// Assign a validated date or time through a path.
+    TomlDocument setDateTime(String path, String value) => this.set(path, TomlValue.ofDateTime(value));
+
+    /// Store a literal root key without parsing dots or brackets.
+    TomlDocument setDirect(String key, TomlValue value) {
+        this.root.set(key, value);
+        return this;
+    }
+
+    /// Write the complete document as TOML.
+    String toToml() => TomlWriter.stringify(this);
+
+    /// Serialize the complete document.
+    String dump() => this.toToml();
+
+    /// Encode the document in canonical order.
+    String stringify() => this.toToml();
+
+    /// Display the document as TOML text.
+    String toString() => this.toToml();
+}

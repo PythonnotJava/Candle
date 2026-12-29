@@ -1,0 +1,127 @@
+import typed_data.buffer;
+import typed_data.native;
+
+/// A byte-aligned view supporting unaligned scalar reads and writes in either order.
+final class ByteData inherit TypedData {
+    /// Create a byte-addressed region.
+    ByteData(int length, {ByteBuffer? buffer = null, int offsetInBytes = 0})
+        : super(length,1,buffer,offsetInBytes);
+
+    /// View a byte range of an existing allocation.
+    static ByteData view(ByteBuffer buffer, {int offsetInBytes = 0, int length = -1}) {
+        return ByteData(TypedData.countView(buffer,offsetInBytes,1,length),buffer:buffer,offsetInBytes:offsetInBytes);
+    }
+
+    /// Share a range specified in source elements.
+    static ByteData sublistView(TypedData data, {int start = 0, int end = -1}) {
+        int n=data.byteCount(start,end == -1 ? data.length : end);
+        return ByteData(n,buffer:data.buffer,offsetInBytes:data.offsetInBytes+start*data.elementSizeInBytes);
+    }
+
+    /// Check a scalar access against the view, not just the backing allocation.
+    private int checkedOffset(int offset, int n, int order) {
+        if (order != 0 && order != 1) { throw RangeError("Unknown byte order"); }
+        if (offset<0 || offset>this.lengthInBytes-n) { throw RangeError("ByteData access outside view"); }
+        return this.offsetInBytes+offset;
+    }
+
+    /// Read Int8 at a byte offset.
+    int getInt8(int offset) {
+        return td_get_i(this.buffer.storage,this.checkedOffset(offset,1,0),-1,0);
+    }
+
+    /// Store Int8 at a byte offset.
+    void setInt8(int offset, int value) {
+        td_put_i(this.buffer.storage,this.checkedOffset(offset,1,0),-1,0,value);
+    }
+
+    /// Read Uint8 at a byte offset.
+    int getUint8(int offset) {
+        return td_get_i(this.buffer.storage,this.checkedOffset(offset,1,0),1,0);
+    }
+
+    /// Store Uint8 at a byte offset.
+    void setUint8(int offset, int value) {
+        td_put_i(this.buffer.storage,this.checkedOffset(offset,1,0),1,0,value);
+    }
+
+    /// Read Int16 at a byte offset.
+    int getInt16(int offset, {int endian = 0}) {
+        return td_get_i(this.buffer.storage,this.checkedOffset(offset,2,endian),-2,endian);
+    }
+
+    /// Store Int16 at a byte offset.
+    void setInt16(int offset, int value, {int endian = 0}) {
+        td_put_i(this.buffer.storage,this.checkedOffset(offset,2,endian),-2,endian,value);
+    }
+
+    /// Read Uint16 at a byte offset.
+    int getUint16(int offset, {int endian = 0}) {
+        return td_get_i(this.buffer.storage,this.checkedOffset(offset,2,endian),2,endian);
+    }
+
+    /// Store Uint16 at a byte offset.
+    void setUint16(int offset, int value, {int endian = 0}) {
+        td_put_i(this.buffer.storage,this.checkedOffset(offset,2,endian),2,endian,value);
+    }
+
+    /// Read Int32 at a byte offset.
+    int getInt32(int offset, {int endian = 0}) {
+        return td_get_i(this.buffer.storage,this.checkedOffset(offset,4,endian),-4,endian);
+    }
+
+    /// Store Int32 at a byte offset.
+    void setInt32(int offset, int value, {int endian = 0}) {
+        td_put_i(this.buffer.storage,this.checkedOffset(offset,4,endian),-4,endian,value);
+    }
+
+    /// Read Uint32 at a byte offset.
+    int getUint32(int offset, {int endian = 0}) {
+        return td_get_i(this.buffer.storage,this.checkedOffset(offset,4,endian),4,endian);
+    }
+
+    /// Store Uint32 at a byte offset.
+    void setUint32(int offset, int value, {int endian = 0}) {
+        td_put_i(this.buffer.storage,this.checkedOffset(offset,4,endian),4,endian,value);
+    }
+
+    /// Read Int64 at a byte offset.
+    int getInt64(int offset, {int endian = 0}) {
+        return td_get_i(this.buffer.storage,this.checkedOffset(offset,8,endian),-8,endian);
+    }
+
+    /// Store Int64 at a byte offset.
+    void setInt64(int offset, int value, {int endian = 0}) {
+        td_put_i(this.buffer.storage,this.checkedOffset(offset,8,endian),-8,endian,value);
+    }
+
+    /// Read Uint64 at a byte offset.
+    int getUint64(int offset, {int endian = 0}) {
+        return td_get_i(this.buffer.storage,this.checkedOffset(offset,8,endian),8,endian);
+    }
+
+    /// Store Uint64 at a byte offset.
+    void setUint64(int offset, int value, {int endian = 0}) {
+        td_put_i(this.buffer.storage,this.checkedOffset(offset,8,endian),8,endian,value);
+    }
+
+    /// Read Float32 at a byte offset.
+    double getFloat32(int offset, {int endian = 0}) {
+        return td_get_f(this.buffer.storage,this.checkedOffset(offset,4,endian),4,endian);
+    }
+
+    /// Store Float32 at a byte offset.
+    void setFloat32(int offset, double value, {int endian = 0}) {
+        td_put_f(this.buffer.storage,this.checkedOffset(offset,4,endian),4,endian,value);
+    }
+
+    /// Read Float64 at a byte offset.
+    double getFloat64(int offset, {int endian = 0}) {
+        return td_get_f(this.buffer.storage,this.checkedOffset(offset,8,endian),8,endian);
+    }
+
+    /// Store Float64 at a byte offset.
+    void setFloat64(int offset, double value, {int endian = 0}) {
+        td_put_f(this.buffer.storage,this.checkedOffset(offset,8,endian),8,endian,value);
+    }
+}

@@ -1,0 +1,13 @@
+[package]
+name = "candle-runtime-wasm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version = "1.88"
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+candle-runtime = { path = "../candle-runtime" }
+candle-wasm.workspace = true

@@ -1,0 +1,13 @@
+import wasm;
+
+/// Compile a module once, bind an exported function and call it in Candle.
+int main() {
+    WasmModule module = WasmModule.fromWat("(module (func (export \"add\") (param i32 i32) (result i32) local.get 0 local.get 1 i32.add))");
+    WasmInstance instance = module.instantiate();
+    print(instance.callInt("add", [10, 20]));
+    int Function(int, int) add = instance.bindInt2("add");
+    print(add(21, 21));
+    instance.close();
+    module.close();
+    return 0;
+}

@@ -1,0 +1,43 @@
+/// 无窗口，只计入分段和测量。原生无窗口时使用 Grandeur 的估算字宽。
+import grandeur.abstraction.ffi;
+import grandeur.streamingwidget.stream_view;
+
+int main() {
+    StreamView view = StreamView();
+    view.height = 240.0;
+    view.fadeInOver(0.0);
+    String token = "一段连续输出的文字";
+    double begin = grandeur_clock_ms();
+    int i = 0;
+    when (i < 2000) {
+        view.push(token);
+        view.measure(440.0);
+        i = i + 1;
+    }
+    double single = grandeur_clock_ms() - begin;
+    if (view.doc.blockCount() != 1 || view.doc.textAt(0).length != token.length * 2000) {
+        throw "lost text";
+    }
+
+    StreamView many = StreamView();
+    many.height = 240.0;
+    many.fadeInOver(0.0);
+    String batch = (token + "\n\n").repeat(4000);
+    begin = grandeur_clock_ms();
+    many.push(batch);
+    many.measure(440.0);
+    double bulk = grandeur_clock_ms() - begin;
+    if (many.doc.blockCount() != 4000) { throw "lost paragraphs"; }
+
+    int sum = 0;
+    i = 0;
+    begin = grandeur_clock_ms();
+    when (i < 10000) {
+        many.measure(440.0);
+        sum = sum + many.firstVisible((i % 4000) * many.doc.heightAt(0));
+        i = i + 1;
+    }
+    double cached = grandeur_clock_ms() - begin;
+    print("STREAM " + single.toString() + " " + bulk.toString() + " " + cached.toString() + " " + sum.toString());
+    return 0;
+}

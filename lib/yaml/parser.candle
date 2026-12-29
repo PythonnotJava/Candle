@@ -1,0 +1,529 @@
+import yaml.types;
+import yaml.scalars;
+import yaml.flow;
+
+/// A physical source line with indentation removed.
+class YamlLine {
+    /// One-based line number.
+    int number;
+    /// Count of leading spaces.
+    int indent;
+    /// Remaining characters after indentation.
+    String content;
+
+    /// Record the source location and content.
+    YamlLine(this.number, this.indent, this.content);
+}
+
+/// Parse block collections and delegate inline values to the scalar and flow readers.
+class YamlParser {
+    /// Normalized source lines.
+    List<YamlLine> lines;
+    /// Index of the next physical line.
+    int pos;
+    /// Anchors defined in the current document.
+    Map<String, YValue> anchors;
+    /// Maximum permitted block nesting.
+    int maxDepth;
+    /// Number of open block and anchor frames.
+    int depth = 0;
+
+    /// Initialize a document reader.
+    YamlParser(this.lines) {
+        this.pos = 0;
+        this.anchors = Map<String, YValue>();
+        this.maxDepth = 128;
+    }
+
+    // Entry points
+
+    /// Read the first YAML document.
+    static YValue parse(String text) {
+        YamlParser parser = YamlParser(YamlParser.splitLines(text));
+        return parser.parseDocument();
+    }
+
+    /// Return all documents in input order.
+    static List<YValue> parseAll(String text) {
+        List<YValue> out = List<YValue>();
+        YamlParser parser = YamlParser(YamlParser.splitLines(text));
+        bool more = true;
+        when (more) {
+            parser.skipDirectivesAndSeparators();
+            if (parser.pos >= parser.lines.length) {
+                more = false;
+            } else {
+                parser.anchors = Map<String, YValue>();
+                out.add(parser.parseBlock(0));
+                parser.skipToNextDocument();
+            }
+        }
+        return out;
+    }
+
+    /// Normalize line endings and measure indentation in spaces.
+    static List<YamlLine> splitLines(String text) {
+        List<YamlLine> out = List<YamlLine>();
+        String normalized = text.replaceAll("\r\n", "\n");
+        normalized = normalized.replaceAll("\r", "\n");
+        if (normalized.length > 0 && ord(normalized[0]) == 65279) {
+            normalized = normalized.substring(1, normalized.length);
+        }
+        List<String> raw = normalized.splitBy("\n");
+        int i = 0;
+        when (i < raw.length) {
+            String line = raw[i];
+            int indent = 0;
+            int n = line.length;
+            when (indent < n && ord(line[indent]) == 32) {
+                indent = indent + 1;
+            }
+            String content = "";
+            if (indent < n) {
+                content = line.substring(indent, n);
+            }
+            out.add(YamlLine(i + 1, indent, content));
+            i = i + 1;
+        }
+        return out;
+    }
+
+    // Cursor movement
+
+    /// Identify blank and comment-only lines outside block scalars.
+    static bool skipLine(YamlLine line) {
+        String t = line.content.trim();
+        if (t == "") {
+            return true;
+        }
+        if (t.startsWith("#")) {
+            return true;
+        }
+        return false;
+    }
+
+    /// Move to the next significant line.
+    void skipBlanks() {
+        when (this.pos < this.lines.length && YamlParser.skipLine(this.lines[this.pos])) {
+            this.pos = this.pos + 1;
+        }
+    }
+
+    /// Consume leading directives and document markers.
+    void skipDirectivesAndSeparators() {
+        bool more = true;
+        when (more) {
+            this.skipBlanks();
+            if (this.pos >= this.lines.length) {
+                more = false;
+            } else {
+                String t = this.lines[this.pos].content.trim();
+                if (t.startsWith("%")) {
+                    this.pos = this.pos + 1;
+                } else if (t == "---" || t.startsWith("--- ")) {
+                    String rest = Scalars.stripComment(t.substring(3, t.length)).trim();
+                    if (rest != "") {
+                        this.lines[this.pos] = YamlLine(this.lines[this.pos].number, 0, rest);
+                        return;
+                    }
+                    this.pos++;
+                    this.skipBlanks();
+                    // A marker followed by another boundary introduces a null document.
+                    bool empty = this.pos >= this.lines.length;
+                    if (!empty && this.lines[this.pos].indent == 0) {
+                        String next = Scalars.stripComment(this.lines[this.pos].content).trim();
+                        empty = next == "---" || next.startsWith("--- ") || next == "...";
+                    }
+                    if (empty) {
+                        this.pos--;
+                        this.lines[this.pos] = YamlLine(this.lines[this.pos].number, 0, "null");
+                    }
+                    return;
+                } else {
+                    more = false;
+                }
+            }
+        }
+    }
+
+    /// Advance past the current document terminator.
+    void skipToNextDocument() {
+        this.skipBlanks();
+        if (this.pos >= this.lines.length) { return; }
+        YamlLine line = this.lines[this.pos];
+        String t = Scalars.stripComment(line.content).trim();
+        if (line.indent == 0 && (t == "---" || t.startsWith("--- "))) { return; }
+        if (line.indent == 0 && t == "...") { this.pos++; return; }
+        throw YamlError("unexpected content after root node", line.number, line.indent + 1);
+    }
+
+    /// Read the root node after optional directives.
+    YValue parseDocument() {
+        this.skipDirectivesAndSeparators();
+        if (this.pos >= this.lines.length) {
+            return YValue.nullValue();
+        }
+        YValue root = this.parseBlock(0);
+        this.skipToNextDocument();
+        return root;
+    }
+
+    // Block parsing
+
+    /// Parse a node at or beyond the required indentation.
+    YValue parseBlock(int minIndent) {
+        if (this.depth >= this.maxDepth) {
+            throw YamlError("block nesting too deep", this.pos + 1, 1);
+        }
+        this.depth++;
+        YValue node = this.readBlock(minIndent);
+        this.depth--;
+        return node;
+    }
+
+    /// Dispatch a single indentation level after the depth check.
+    YValue readBlock(int minIndent) {
+        this.skipBlanks();
+        if (this.pos >= this.lines.length) {
+            return YValue.nullValue();
+        }
+        YamlLine line = this.lines[this.pos];
+        if (line.indent < minIndent) {
+            return YValue.nullValue();
+        }
+        int indent = line.indent;
+        if (line.content.startsWith("\t")) { throw YamlError("tab indentation", line.number, indent + 1); }
+        if (YamlParser.isSeqEntry(line.content)) {
+            return this.parseSequence(indent);
+        }
+        if (Scalars.findKeyColon(line.content) >= 0) {
+            return this.parseMapping(indent);
+        }
+        // Read a scalar on its own line.
+        this.pos = this.pos + 1;
+        return this.parseValueAfterColon(line.content, indent, line.number);
+    }
+
+    /// Recognize the dash that introduces a sequence item.
+    static bool isSeqEntry(String content) {
+        if (content == "-") {
+            return true;
+        }
+        if (content.startsWith("- ")) {
+            return true;
+        }
+        return false;
+    }
+
+    /// Read siblings at the same sequence indentation.
+    YValue parseSequence(int indent) {
+        YValue seq = YValue.ofSeq();
+        bool more = true;
+        when (more) {
+            this.skipBlanks();
+            if (this.pos >= this.lines.length) {
+                more = false;
+            } else {
+                YamlLine line = this.lines[this.pos];
+                if (line.indent != indent || !YamlParser.isSeqEntry(line.content)) {
+                    more = false;
+                } else {
+                    String rest = line.content.substring(1, line.content.length);
+                    int lead = 0;
+                    when (lead < rest.length && ord(rest[lead]) == 32) {
+                        lead = lead + 1;
+                    }
+                    rest = Scalars.stripComment(rest);
+                    String itemText = rest.trim();
+                    if (itemText.startsWith("|") || itemText.startsWith(">")) {
+                        this.pos++;
+                        seq.items.add(this.parseBlockScalar(itemText, indent, line.number));
+                    } else if (itemText == "") {
+                        this.pos = this.pos + 1;
+                        YValue item = this.parseBlock(indent + 1);
+                        seq.items.add(item);
+                    } else {
+                        // Reuse the remainder as the first line of the nested block.
+                        this.lines[this.pos] = YamlLine(
+                            line.number, indent + 1 + lead, rest.substring(lead, rest.length)
+                        );
+                        YValue item = this.parseBlock(indent + 1);
+                        seq.items.add(item);
+                    }
+                }
+            }
+        }
+        return seq;
+    }
+
+    /// Read key and value pairs at one indentation level.
+    YValue parseMapping(int indent) {
+        YValue map = YValue.ofMap();
+        bool more = true;
+        when (more) {
+            this.skipBlanks();
+            if (this.pos >= this.lines.length) {
+                more = false;
+            } else {
+                YamlLine line = this.lines[this.pos];
+                bool stop = false;
+                if (line.indent != indent) {
+                    stop = true;
+                }
+                if (!stop && YamlParser.isSeqEntry(line.content)) {
+                    stop = true;
+                }
+                int colon = -1;
+                if (!stop) {
+                    colon = Scalars.findKeyColon(line.content);
+                    if (colon < 0) {
+                        stop = true;
+                    }
+                }
+                if (stop) {
+                    more = false;
+                } else {
+                    String keyRaw = line.content.substring(0, colon).trim();
+                    String key = Scalars.keyText(keyRaw);
+                    if (map.has(key)) { throw YamlError("duplicate mapping key " + key, line.number, indent + 1); }
+                    String rest = line.content.substring(colon + 1, line.content.length);
+                    int lead = 0;
+                    when (lead < rest.length && ord(rest[lead]) == 32) {
+                        lead = lead + 1;
+                    }
+                    rest = rest.substring(lead, rest.length);
+                    this.pos = this.pos + 1;
+                    YValue value = this.parseValueAfterColon(rest, indent, line.number);
+                    map.put(key, value);
+                }
+            }
+        }
+        return map;
+    }
+
+    /// Resolve a value on this line or in a following nested block.
+    YValue parseValueAfterColon(String rest, int indent, int lineNumber) {
+        String cleaned = Scalars.stripComment(rest);
+        String trimmed = cleaned.trim();
+        if (trimmed == "") {
+            // A missing inline value can introduce a nested node.
+            this.skipBlanks();
+            if (this.pos >= this.lines.length) {
+                return YValue.nullValue();
+            }
+            YamlLine next = this.lines[this.pos];
+            if (next.indent == indent && YamlParser.isSeqEntry(next.content)) {
+                return this.parseBlock(indent);
+            }
+            if (next.indent > indent) {
+                return this.parseBlock(indent + 1);
+            }
+            return YValue.nullValue();
+        }
+        // Block scalar header
+        if (trimmed.startsWith("|") || trimmed.startsWith(">")) {
+            return this.parseBlockScalar(trimmed, indent, lineNumber);
+        }
+        return this.parseInline(cleaned, indent, lineNumber);
+    }
+
+    // Inline values
+
+    /// Resolve anchors, aliases, flow collections and scalars.
+    YValue parseInline(String rawText, int indent, int lineNumber) {
+        String text = Scalars.stripComment(rawText).trim();
+        if (text == "") {
+            return YValue.nullValue();
+        }
+        // An anchor may precede an inline or a nested node.
+        if (ord(text[0]) == 38) {
+            // Ampersand
+            int space = text.indexOf(" ");
+            String name = "";
+            String rest = "";
+            if (space < 0) {
+                name = text.substring(1, text.length);
+            } else {
+                name = text.substring(1, space);
+                rest = text.substring(space + 1, text.length).trim();
+            }
+            YValue value = YValue.nullValue();
+            if (rest != "") {
+                if (this.depth >= this.maxDepth) { throw YamlError("anchor nesting too deep", lineNumber, 1); }
+                this.depth++;
+                value = this.parseValueAfterColon(rest, indent, lineNumber);
+                this.depth--;
+            } else {
+                this.skipBlanks();
+                if (this.pos < this.lines.length && this.lines[this.pos].indent > indent) {
+                    value = this.parseBlock(indent + 1);
+                }
+            }
+            this.anchors[name] = value;
+            return value;
+        }
+        // Look up a previously defined anchor.
+        if (ord(text[0]) == 42) {
+            // Asterisk
+            String name = text.substring(1, text.length).trim();
+            if (this.anchors.containsKey(name)) {
+                return this.anchors[name];
+            }
+            throw YamlError("unknown alias *" + name, lineNumber, 1);
+        }
+        // Flow collections
+        if (ord(text[0]) == 91 || ord(text[0]) == 123) {
+            // Opening bracket or brace
+            return this.parseFlow(text, indent, lineNumber);
+        }
+        try {
+            return Scalars.scalarValue(text);
+        } catch (YamlError e) {
+            throw YamlError(e.message, lineNumber, e.column);
+        }
+    }
+
+    /// Join continuation lines until the flow collection closes.
+    YValue parseFlow(String firstText, int indent, int lineNumber) {
+        String text = firstText;
+        // Continue a collection across physical lines.
+        bool more = true;
+        when (more) {
+            int depth = Scalars.flowDepth(text);
+            if (depth <= 0) {
+                more = false;
+            } else if (this.pos >= this.lines.length) {
+                throw YamlError("unterminated flow collection", lineNumber, 1);
+            } else {
+                text = text + " " + Scalars.stripComment(this.lines[this.pos].content).trim();
+                this.pos = this.pos + 1;
+            }
+        }
+        YamlFlow flow = YamlFlow.forText(text);
+        try {
+            YValue value = flow.parseValue();
+            flow.skipSpace();
+            if (flow.pos != text.length) { throw YamlError("trailing flow content", 1, flow.pos + 1); }
+            return value;
+        } catch (YamlError e) {
+            throw YamlError(e.message, lineNumber, e.column);
+        }
+    }
+
+    // Block scalars
+
+    /// Decode literal or folded lines using indentation and chomping indicators.
+    YValue parseBlockScalar(String header, int parentIndent, int lineNumber) {
+        bool folded = ord(header[0]) == 62;
+        bool strip = header.indexOf("-") >= 0;
+        bool keep = header.indexOf("+") >= 0;
+        int explicitIndent = 0;
+        bool chomping = false;
+        int i = 1;
+        when (i < header.length) {
+            int c = ord(header[i]);
+            if (c >= 49 && c <= 57 && explicitIndent == 0) {
+                explicitIndent = c - 48;
+            } else if ((c == 43 || c == 45) && !chomping) {
+                chomping = true;
+            } else {
+                throw YamlError("invalid block scalar header", lineNumber, i + 1);
+            }
+            i = i + 1;
+        }
+        List<String> body = List<String>();
+        int baseIndent = -1;
+        if (explicitIndent > 0) {
+            baseIndent = parentIndent + explicitIndent;
+        }
+        bool more = true;
+        when (more) {
+            if (this.pos >= this.lines.length) {
+                more = false;
+            } else {
+                YamlLine line = this.lines[this.pos];
+                bool blank = line.content.trim() == "";
+                if (!blank) {
+                    if (baseIndent < 0) {
+                        if (line.indent <= parentIndent) {
+                            more = false;
+                        } else {
+                            baseIndent = line.indent;
+                        }
+                    }
+                    if (more && line.indent < baseIndent) {
+                        more = false;
+                    }
+                }
+                if (more) {
+                    if (blank) {
+                        body.add("");
+                    } else {
+                        int extra = line.indent - baseIndent;
+                        String piece = "";
+                        int k = 0;
+                        when (k < extra) {
+                            piece = piece + " ";
+                            k = k + 1;
+                        }
+                        body.add(piece + line.content);
+                    }
+                    this.pos = this.pos + 1;
+                }
+            }
+        }
+        // Separate trailing blank lines for the chomping rule.
+        // The last split element can represent the final line break.
+        // Preserve significant empty lines inside the body.
+        int trail = 0;
+        int endCount = body.length;
+        when (endCount > 0 && body[endCount - 1] == "") {
+            endCount = endCount - 1;
+            trail = trail + 1;
+        }
+        List<String> kept = List<String>();
+        int copyIndex = 0;
+        when (copyIndex < endCount) {
+            kept.add(body[copyIndex]);
+            copyIndex = copyIndex + 1;
+        }
+        body = kept;
+        String text = "";
+        if (folded) {
+            int b = 0;
+            when (b < body.length) {
+                String piece = body[b];
+                if (piece == "") {
+                    text = text + "\n";
+                } else {
+                    if (text != "" && !text.endsWith("\n")) {
+                        text = text + " ";
+                    }
+                    text = text + piece;
+                }
+                b = b + 1;
+            }
+        } else {
+            int b = 0;
+            when (b < body.length) {
+                if (b > 0) {
+                    text = text + "\n";
+                }
+                text = text + body[b];
+                b = b + 1;
+            }
+        }
+        // A final split segment at EOF represents a terminator rather than a new line.
+        bool eof = this.pos == this.lines.length;
+        if (keep) {
+            int breaks = trail;
+            if (!eof && endCount > 0) { breaks++; }
+            if (eof && endCount == 0 && breaks > 0) { breaks--; }
+            when (breaks > 0) { text = text + "\n"; breaks--; }
+        } else if (!strip && text != "" && (!eof || trail > 0)) {
+            text = text + "\n";
+        }
+        return YValue.ofStr(text);
+    }
+
+}

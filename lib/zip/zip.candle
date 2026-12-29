@@ -1,0 +1,108 @@
+/// Read classic ZIP and ZIP64 archives with the standard zlib codec.
+/// Stored and deflated members are decoded on demand and checked against their CRC-32.
+/// ```candle
+/// import zip;
+///
+/// int main() {
+///     ZipArchive archive = Zip.openFile("bundle.zip");
+///     for (ZipEntry entry in archive.entries) {
+///         if (!entry.isDirectory()) {
+///             print(entry.name + " " + archive.text(entry.name).length.toString());
+///         }
+///     }
+///     return 0;
+/// }
+/// ```
+import zip.zip_types;
+import zip.zip_crc;
+import zip.zip_inflate;
+import zip.zip_archive;
+
+/// Result of opening a ZIP archive without throwing.
+final class ZipOpenResult {
+    /// Parsed archive on success.
+    ZipArchive archive = null;
+    /// Cause of failure when opening the archive.
+    ZipError error = null;
+
+    /// Test whether an archive was opened.
+    bool valid() => this.archive != null;
+}
+
+/// Read ZIP and ZIP64 archives and decode raw DEFLATE streams.
+final class Zip {
+    /// Copy and validate archive bytes within the configured entry and output limits.
+    /// @param bytes Input bytes in the range 0 through 255.
+    /// @param maxEntries Limit on central directory entries.
+    /// @param maxOutput Maximum size in bytes of one decoded entry.
+    /// @return An archive with metadata ready for lookup.
+    /// @throws ZipError If the directory is invalid or exceeds a limit.
+    static ZipArchive openBytes(List<int> bytes, {int maxEntries = 1000000, int maxOutput = 268435456}) {
+        return ZipArchive.openBytes(bytes, maxEntries: maxEntries, maxOutput: maxOutput);
+    }
+
+    /// Capture an archive parsing failure in a ZipOpenResult.
+    static ZipOpenResult tryOpenBytes(List<int> bytes, {int maxEntries = 1000000, int maxOutput = 268435456}) {
+        ZipOpenResult result = ZipOpenResult();
+        try {
+            result.archive = Zip.openBytes(bytes, maxEntries: maxEntries, maxOutput: maxOutput);
+        } catch (ZipError error) {
+            result.error = error;
+        }
+        return result;
+    }
+
+    /// Read an archive from a local file and parse its directory.
+    static ZipArchive openFile(String path, {int maxEntries = 1000000, int maxOutput = 268435456}) {
+        if (path.isEmpty || !Fs.exists(path) || Fs.isDir(path)) {
+            throw ZipError("cannot read ZIP file: " + path);
+        }
+        List<int> bytes = Bytes.fromRaw(Fs.readBytes(path));
+        return Zip.openBytes(bytes, maxEntries: maxEntries, maxOutput: maxOutput);
+    }
+
+    /// Open a file with the same limits as openFile.
+    static ZipArchive open(String path, {int maxEntries = 1000000, int maxOutput = 268435456}) {
+        return Zip.openFile(path, maxEntries: maxEntries, maxOutput: maxOutput);
+    }
+
+    /// Parse an archive from a file path.
+    static ZipArchive parseFile(String path, {int maxEntries = 1000000, int maxOutput = 268435456}) {
+        return Zip.openFile(path, maxEntries: maxEntries, maxOutput: maxOutput);
+    }
+
+    /// Parse an archive from in-memory bytes.
+    static ZipArchive parseBytes(List<int> bytes, {int maxEntries = 1000000, int maxOutput = 268435456}) {
+        return Zip.openBytes(bytes, maxEntries: maxEntries, maxOutput: maxOutput);
+    }
+
+    /// Open archive bytes using the same validation as openBytes.
+    static ZipArchive parse(List<int> bytes, {int maxEntries = 1000000, int maxOutput = 268435456}) {
+        return Zip.openBytes(bytes, maxEntries: maxEntries, maxOutput: maxOutput);
+    }
+
+    /// Capture a file or format failure without throwing.
+    static ZipOpenResult tryOpenFile(String path, {int maxEntries = 1000000, int maxOutput = 268435456}) {
+        ZipOpenResult result = ZipOpenResult();
+        try {
+            result.archive = Zip.openFile(path, maxEntries: maxEntries, maxOutput: maxOutput);
+        } catch (ZipError error) {
+            result.error = error;
+        }
+        return result;
+    }
+
+    /// Compute the unsigned ZIP CRC-32 of all bytes.
+    static int crc32(List<int> bytes) => ZipCrc32.compute(bytes);
+
+    /// Decode one raw DEFLATE stream with an output limit.
+    static List<int> inflate(List<int> compressed, {int maxOutput = 268435456}) {
+        return ZipInflater.inflate(compressed, maxOutput: maxOutput);
+    }
+
+    /// Return the package version.
+    static String version() => "0.1.0";
+}
+
+export { Zip, ZipArchive, ZipEntry, ZipError, ZipOpenResult,
+         ZipCrc32, ZipInflater, ZipHuffman, ZipBitReader };

@@ -1,0 +1,84 @@
+import web.native;
+import web.dom;
+
+/// A drawing context for one HTML canvas. Browser drawing state survives across calls.
+final class Canvas2D {
+    /// Underlying canvas element, available for DOM composition and events.
+    final Element element;
+    /// Bind an existing canvas, rejecting elements without a 2D context.
+    Canvas2D(this.element) { this.draw(0); }
+
+    /// Create a detached HTML canvas with a backing size in pixels.
+    static Canvas2D create(int width, int height) {
+        if (width <= 0 || height <= 0) { throw StateError("Canvas size must be positive"); }
+        Element canvas = document.createElement("canvas");
+        canvas.setAttribute("width", width.toString());
+        canvas.setAttribute("height", height.toString());
+        return Canvas2D(canvas);
+    }
+
+    /// Dispatch a drawing command with up to five numeric arguments.
+    private void draw(int op, {double x = 0.0, double y = 0.0, double w = 0.0,
+            double h = 0.0, double extra = 0.0, String text = ""}) {
+        cweb_draw(this.element.handle, op, x, y, w, h, extra, text);
+    }
+
+    /// Set the CSS color used to fill shapes and text.
+    void setFillStyle(String color) { this.draw(1, text:color); }
+    /// Set the CSS color used to stroke paths and text.
+    void setStrokeStyle(String color) { this.draw(2, text:color); }
+    /// Set the stroke width in user space.
+    void setLineWidth(double width) { this.draw(3, x:width); }
+    /// Set the active CSS font shorthand.
+    void setFont(String font) { this.draw(4, text:font); }
+    /// Select the horizontal anchor of text.
+    void setTextAlign(String alignment) { this.draw(5, text:alignment); }
+    /// Erase a rectangle to transparent black.
+    void clearRect(double x, double y, double width, double height) { this.draw(6, x:x, y:y, w:width, h:height); }
+    /// Paint a rectangle.
+    void fillRect(double x, double y, double width, double height) { this.draw(7, x:x, y:y, w:width, h:height); }
+    /// Stroke the outline of a rectangle.
+    void strokeRect(double x, double y, double width, double height) { this.draw(8, x:x, y:y, w:width, h:height); }
+    /// Draw filled text using the current font.
+    void fillText(String text, double x, double y) { this.draw(9, x:x, y:y, text:text); }
+    /// Stroke the outlines of a text run.
+    void strokeText(String text, double x, double y) { this.draw(10, x:x, y:y, text:text); }
+    /// Return a text run's width in CSS pixels at the current font.
+    double measureText(String text) => cweb_measure(this.element.handle, text);
+    /// Start a new path.
+    void beginPath() { this.draw(11); }
+    /// Close the current subpath.
+    void closePath() { this.draw(12); }
+    /// Move to an absolute position.
+    void moveTo(double x, double y) { this.draw(13, x:x, y:y); }
+    /// Append a straight segment to the current path.
+    void lineTo(double x, double y) { this.draw(14, x:x, y:y); }
+    /// Add a circular arc with angles in radians.
+    void arc(double x, double y, double radius, double start, double end, {bool anticlockwise = false}) {
+        this.draw(anticlockwise ? 16 : 15, x:x, y:y, w:radius, h:start, extra:end);
+    }
+    /// Fill the current path.
+    void fill() { this.draw(17); }
+    /// Stroke the current path.
+    void stroke() { this.draw(18); }
+    /// Push the drawing state.
+    void save() { this.draw(19); }
+    /// Pop a saved drawing state.
+    void restore() { this.draw(20); }
+    /// Translate the origin.
+    void translate(double x, double y) { this.draw(21, x:x, y:y); }
+    /// Scale the current transform.
+    void scale(double x, double y) { this.draw(22, x:x, y:y); }
+    /// Rotate by radians.
+    void rotate(double angle) { this.draw(23, x:angle); }
+    /// Restore the identity transform.
+    void resetTransform() { this.draw(24); }
+    /// Set opacity in the range from zero to one.
+    void setGlobalAlpha(double opacity) { this.draw(25, x:opacity); }
+    /// Add a quadratic curve through one control point.
+    void quadraticCurveTo(double cx, double cy, double x, double y) { this.draw(26, x:cx, y:cy, w:x, h:y); }
+    /// Choose the stroke cap style.
+    void setLineCap(String cap) { this.draw(27, text:cap); }
+    /// Choose the stroke join style.
+    void setLineJoin(String join) { this.draw(28, text:join); }
+}

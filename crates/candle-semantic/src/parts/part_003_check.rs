@@ -48,13 +48,18 @@ pub struct FieldInfo {
 }
 
 pub fn check(unit: &CompilationUnit) -> SemanticResult {
-    Checker::new().check(unit).0
+    Checker::new().check(unit, true).0
 }
 
 /// Resolve operator protocols against the actual receiver types, then
 /// materialize method calls in the same unit consumed by either backend.
 pub fn check_and_lower(unit: &mut CompilationUnit) -> SemanticResult {
-    let (semantic, plans) = Checker::new().check(unit);
+    check_module_and_lower(unit, true)
+}
+
+/// A library may omit main, but an explicitly declared main must still be valid.
+pub fn check_module_and_lower(unit: &mut CompilationUnit, executable: bool) -> SemanticResult {
+    let (semantic, plans) = Checker::new().check(unit, executable);
     if !semantic
         .diagnostics
         .iter()

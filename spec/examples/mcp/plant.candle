@@ -1,0 +1,69 @@
+// 普通 Candle 库，独立于 MCP。需要本机 SCIP 9.x。
+import sciple;
+
+/// 根据开机台数和单台转速计算总成本。
+/// @param machines 开机台数，取 1 到 5 的整数
+/// @param speed 单台转速，范围 0 到 15
+/// @return 总成本
+/// @example operatingCost(4, 3.75)
+double operatingCost(int machines, double speed) {
+    if (machines < 1 || machines > 5 || !(speed >= 0.0 && speed <= 15.0)) {
+        throw MathRangeError("Invalid machine count or speed");
+    }
+    return machines * (16.0 + speed * speed);
+}
+
+/// 对外返回的求解结果。
+final class Plan {
+    final int machines;
+    final double speed;
+    final double cost;
+
+    Plan(this.machines, this.speed, this.cost);
+}
+
+/// 仅保留需求量和检修安排。每次求解都根据当前设置建立模型。
+final class Plant {
+    final double demand;
+    private int fixedMachines = 0;
+
+    Plant(this.demand) {
+        if (!(this.demand > 0.0 && this.demand <= 75.0)) {
+            throw MathRangeError("Demand must be in (0, 75]");
+        }
+    }
+
+    void setMachines(int count) {
+        if (count < 0 || count > 5 || (count > 0 && count * 15.0 < this.demand)) {
+            throw MathRangeError("Invalid or insufficient machine count");
+        }
+        this.fixedMachines = count;
+    }
+
+    Plan solve(int threads) {
+        if (threads < 1 || threads > 16) {
+            throw MathRangeError("Threads must be in [1, 16]");
+        }
+        Model model = Model();
+        model.params.threads = threads;
+        model.params.timeLimit = 25.0;
+        Expr n = model.integer("machines", lower: 1.0, upper: 5.0);
+        Expr v = model.continuous("speed", upper: 15.0);
+        model.addConstraint(n * v >= this.demand);
+        if (this.fixedMachines != 0) {
+            model.addConstraint(n == this.fixedMachines);
+        }
+        SolverResult result = model.minimize(n * (16.0 + v ** 2.0));
+        if (result.status != "optimal" || !result.hasSolution || !result.verified) {
+            throw MathRangeError("Solve failed: " + result.status);
+        }
+        // 求解器的整数列也以 double 返回，按允许的台数检查数值误差。
+        double raw = result.value(n.index);
+        for (int count = 1; count <= 5; count++) {
+            if ((raw - count).abs() < 0.00001) {
+                return Plan(count, result.value(v.index), result.objective());
+            }
+        }
+        throw MathRangeError("Invalid integer solution");
+    }
+}

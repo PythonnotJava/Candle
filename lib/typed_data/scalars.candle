@@ -1,0 +1,810 @@
+import typed_data.buffer;
+import typed_data.native;
+
+/// A compact fixed-length view of Int8 elements, 1 byte per entry.
+final class Int8List inherit TypedData {
+    /// Allocate zeroed elements or share a properly aligned byte range.
+    Int8List(int count, {ByteBuffer? buffer = null, int offsetInBytes = 0})
+        : super(count,1,buffer,offsetInBytes);
+
+    /// Interpret bytes directly, without allocating another payload.
+    static Int8List view(ByteBuffer buffer, {int offsetInBytes = 0, int length = -1}) {
+        int count = TypedData.countView(buffer,offsetInBytes,1,length);
+        return Int8List(count,buffer:buffer,offsetInBytes:offsetInBytes);
+    }
+
+    /// Alias a range expressed in elements of the original view.
+    static Int8List sublistView(TypedData data, {int start = 0, int end = -1}) {
+        int bytes = data.byteCount(start,end == -1 ? data.length : end);
+        int offset = data.offsetInBytes + start * data.elementSizeInBytes;
+        return Int8List(TypedData.countBytes(bytes,1),buffer:data.buffer,offsetInBytes:offset);
+    }
+
+    /// Copy values from a regular list.
+    static Int8List fromList(List<int> values) {
+        Object raw=td_pack_i(values,1,false);
+        ByteBuffer b=ByteBuffer(td_length(raw),source:raw);
+        return Int8List.view(b);
+    }
+
+    /// Copy the half-open element interval into an independent allocation.
+    Int8List sublist(int start, int end) {
+        int bytes = this.byteCount(start,end);
+        Int8List out = Int8List(bytes ~/ 1);
+        out.copyElements(0,out.length,this,start);
+        return out;
+    }
+
+    /// Copy a range, preserving the original values even for overlapping aliases.
+    void setRange(int start, int end, Int8List source, {int skip = 0}) {
+        this.copyElements(start,end,source,skip);
+    }
+
+    /// Materialize an ordinary Candle list on explicit request.
+    List<int> toList() {
+        List<int> out = [];
+        for (int i=0; i<this.length; i++) { out.add(this[i]); }
+        return out;
+    }
+
+    /// Read an element after checking the view boundary.
+    @operator
+    int __get__(int i) {
+        if (i<0 || i>=this.length) { throw RangeError("Int8List read out of range"); }
+        return td_get_i(this.buffer.storage,this.offsetInBytes+i*1,-1,1);
+    }
+
+    /// Store one element with the list's numeric conversion rules.
+    @operator
+    void __set__(int i, int value) {
+        if (i<0 || i>=this.length) { throw RangeError("Int8List write out of range"); }
+        td_put_i(this.buffer.storage,this.offsetInBytes+i*1,-1,1,value);
+    }
+
+    /// Fill the selected range with one native call.
+    void fillRange(int start, int end, int value) {
+        this.byteCount(start,end);
+        td_fill_i(this.buffer.storage,this.offsetInBytes+start*1,end-start,-1,value);
+    }
+
+    /// Reduce the view without allocating boxed elements.
+    int sum() => td_sum_i(this.buffer.storage,this.offsetInBytes,this.length,-1);
+}
+
+/// A compact fixed-length view of Uint8 elements, 1 byte per entry.
+final class Uint8List inherit TypedData {
+    /// Allocate zeroed elements or share a properly aligned byte range.
+    Uint8List(int count, {ByteBuffer? buffer = null, int offsetInBytes = 0})
+        : super(count,1,buffer,offsetInBytes);
+
+    /// Interpret bytes directly, without allocating another payload.
+    static Uint8List view(ByteBuffer buffer, {int offsetInBytes = 0, int length = -1}) {
+        int count = TypedData.countView(buffer,offsetInBytes,1,length);
+        return Uint8List(count,buffer:buffer,offsetInBytes:offsetInBytes);
+    }
+
+    /// Alias a range expressed in elements of the original view.
+    static Uint8List sublistView(TypedData data, {int start = 0, int end = -1}) {
+        int bytes = data.byteCount(start,end == -1 ? data.length : end);
+        int offset = data.offsetInBytes + start * data.elementSizeInBytes;
+        return Uint8List(TypedData.countBytes(bytes,1),buffer:data.buffer,offsetInBytes:offset);
+    }
+
+    /// Copy values from a regular list.
+    static Uint8List fromList(List<int> values) {
+        Object raw=td_pack_i(values,1,false);
+        ByteBuffer b=ByteBuffer(td_length(raw),source:raw);
+        return Uint8List.view(b);
+    }
+
+    /// Copy the half-open element interval into an independent allocation.
+    Uint8List sublist(int start, int end) {
+        int bytes = this.byteCount(start,end);
+        Uint8List out = Uint8List(bytes ~/ 1);
+        out.copyElements(0,out.length,this,start);
+        return out;
+    }
+
+    /// Copy a range, preserving the original values even for overlapping aliases.
+    void setRange(int start, int end, Uint8List source, {int skip = 0}) {
+        this.copyElements(start,end,source,skip);
+    }
+
+    /// Materialize an ordinary Candle list on explicit request.
+    List<int> toList() {
+        List<int> out = [];
+        for (int i=0; i<this.length; i++) { out.add(this[i]); }
+        return out;
+    }
+
+    /// Read an element after checking the view boundary.
+    @operator
+    int __get__(int i) {
+        if (i<0 || i>=this.length) { throw RangeError("Uint8List read out of range"); }
+        return td_get_i(this.buffer.storage,this.offsetInBytes+i*1,1,1);
+    }
+
+    /// Store one element with the list's numeric conversion rules.
+    @operator
+    void __set__(int i, int value) {
+        if (i<0 || i>=this.length) { throw RangeError("Uint8List write out of range"); }
+        td_put_i(this.buffer.storage,this.offsetInBytes+i*1,1,1,value);
+    }
+
+    /// Fill the selected range with one native call.
+    void fillRange(int start, int end, int value) {
+        this.byteCount(start,end);
+        td_fill_i(this.buffer.storage,this.offsetInBytes+start*1,end-start,1,value);
+    }
+
+    /// Reduce the view without allocating boxed elements.
+    int sum() => td_sum_i(this.buffer.storage,this.offsetInBytes,this.length,1);
+
+    /// Adopt a native result without copying bytes across the ABI.
+    static Uint8List adopt(Object data) {
+        int size=td_length(data);
+        return Uint8List.view(ByteBuffer(size,source:data));
+    }
+
+    /// Encode a string without allocating an intermediate List<int>.
+    static Uint8List fromUtf8(String text) => Uint8List.adopt(td_utf8(text));
+
+    /// Decode only this view. Set strict to false to replace malformed input.
+    String toUtf8({bool strict = true}) {
+        String result = td_text(this.buffer.storage, this.offsetInBytes, this.length, strict);
+        if (strict && this.length > 0 && result == "") { throw StateError("Invalid UTF-8"); }
+        return result;
+    }
+
+    /// Read all file bytes into a packed allocation.
+    static Uint8List readFile(String path) => Uint8List.adopt(td_read_file(path));
+
+    /// Write exactly this view, omitting prefix and suffix bytes.
+    void writeFile(String path) {
+        String error=td_write_file(this.buffer.storage,this.offsetInBytes,this.length,path);
+        if (error!="") { throw StateError(error); }
+    }
+}
+
+/// A compact fixed-length view of Uint8Clamped elements, 1 byte per entry.
+final class Uint8ClampedList inherit TypedData {
+    /// Allocate zeroed elements or share a properly aligned byte range.
+    Uint8ClampedList(int count, {ByteBuffer? buffer = null, int offsetInBytes = 0})
+        : super(count,1,buffer,offsetInBytes);
+
+    /// Interpret bytes directly, without allocating another payload.
+    static Uint8ClampedList view(ByteBuffer buffer, {int offsetInBytes = 0, int length = -1}) {
+        int count = TypedData.countView(buffer,offsetInBytes,1,length);
+        return Uint8ClampedList(count,buffer:buffer,offsetInBytes:offsetInBytes);
+    }
+
+    /// Alias a range expressed in elements of the original view.
+    static Uint8ClampedList sublistView(TypedData data, {int start = 0, int end = -1}) {
+        int bytes = data.byteCount(start,end == -1 ? data.length : end);
+        int offset = data.offsetInBytes + start * data.elementSizeInBytes;
+        return Uint8ClampedList(TypedData.countBytes(bytes,1),buffer:data.buffer,offsetInBytes:offset);
+    }
+
+    /// Copy values from a regular list.
+    static Uint8ClampedList fromList(List<int> values) {
+        Object raw=td_pack_i(values,1,true);
+        ByteBuffer b=ByteBuffer(td_length(raw),source:raw);
+        return Uint8ClampedList.view(b);
+    }
+
+    /// Copy the half-open element interval into an independent allocation.
+    Uint8ClampedList sublist(int start, int end) {
+        int bytes = this.byteCount(start,end);
+        Uint8ClampedList out = Uint8ClampedList(bytes ~/ 1);
+        out.copyElements(0,out.length,this,start);
+        return out;
+    }
+
+    /// Copy a range, preserving the original values even for overlapping aliases.
+    void setRange(int start, int end, Uint8ClampedList source, {int skip = 0}) {
+        this.copyElements(start,end,source,skip);
+    }
+
+    /// Materialize an ordinary Candle list on explicit request.
+    List<int> toList() {
+        List<int> out = [];
+        for (int i=0; i<this.length; i++) { out.add(this[i]); }
+        return out;
+    }
+
+    /// Read an element after checking the view boundary.
+    @operator
+    int __get__(int i) {
+        if (i<0 || i>=this.length) { throw RangeError("Uint8ClampedList read out of range"); }
+        return td_get_i(this.buffer.storage,this.offsetInBytes+i*1,1,1);
+    }
+
+    /// Store one element with the list's numeric conversion rules.
+    @operator
+    void __set__(int i, int value) {
+        if (i<0 || i>=this.length) { throw RangeError("Uint8ClampedList write out of range"); }
+        td_put_i(this.buffer.storage,this.offsetInBytes+i*1,1,1,value.clamp(0,255));
+    }
+
+    /// Fill the selected range with one native call.
+    void fillRange(int start, int end, int value) {
+        this.byteCount(start,end);
+        td_fill_i(this.buffer.storage,this.offsetInBytes+start*1,end-start,1,value.clamp(0,255));
+    }
+
+    /// Reduce the view without allocating boxed elements.
+    int sum() => td_sum_i(this.buffer.storage,this.offsetInBytes,this.length,1);
+}
+
+/// A compact fixed-length view of Int16 elements, 2 bytes per entry.
+final class Int16List inherit TypedData {
+    /// Allocate zeroed elements or share a properly aligned byte range.
+    Int16List(int count, {ByteBuffer? buffer = null, int offsetInBytes = 0})
+        : super(count,2,buffer,offsetInBytes);
+
+    /// Interpret bytes directly, without allocating another payload.
+    static Int16List view(ByteBuffer buffer, {int offsetInBytes = 0, int length = -1}) {
+        int count = TypedData.countView(buffer,offsetInBytes,2,length);
+        return Int16List(count,buffer:buffer,offsetInBytes:offsetInBytes);
+    }
+
+    /// Alias a range expressed in elements of the original view.
+    static Int16List sublistView(TypedData data, {int start = 0, int end = -1}) {
+        int bytes = data.byteCount(start,end == -1 ? data.length : end);
+        int offset = data.offsetInBytes + start * data.elementSizeInBytes;
+        return Int16List(TypedData.countBytes(bytes,2),buffer:data.buffer,offsetInBytes:offset);
+    }
+
+    /// Copy values from a regular list.
+    static Int16List fromList(List<int> values) {
+        Object raw=td_pack_i(values,2,false);
+        ByteBuffer b=ByteBuffer(td_length(raw),source:raw);
+        return Int16List.view(b);
+    }
+
+    /// Copy the half-open element interval into an independent allocation.
+    Int16List sublist(int start, int end) {
+        int bytes = this.byteCount(start,end);
+        Int16List out = Int16List(bytes ~/ 2);
+        out.copyElements(0,out.length,this,start);
+        return out;
+    }
+
+    /// Copy a range, preserving the original values even for overlapping aliases.
+    void setRange(int start, int end, Int16List source, {int skip = 0}) {
+        this.copyElements(start,end,source,skip);
+    }
+
+    /// Materialize an ordinary Candle list on explicit request.
+    List<int> toList() {
+        List<int> out = [];
+        for (int i=0; i<this.length; i++) { out.add(this[i]); }
+        return out;
+    }
+
+    /// Read an element after checking the view boundary.
+    @operator
+    int __get__(int i) {
+        if (i<0 || i>=this.length) { throw RangeError("Int16List read out of range"); }
+        return td_get_i(this.buffer.storage,this.offsetInBytes+i*2,-2,1);
+    }
+
+    /// Store one element with the list's numeric conversion rules.
+    @operator
+    void __set__(int i, int value) {
+        if (i<0 || i>=this.length) { throw RangeError("Int16List write out of range"); }
+        td_put_i(this.buffer.storage,this.offsetInBytes+i*2,-2,1,value);
+    }
+
+    /// Fill the selected range with one native call.
+    void fillRange(int start, int end, int value) {
+        this.byteCount(start,end);
+        td_fill_i(this.buffer.storage,this.offsetInBytes+start*2,end-start,-2,value);
+    }
+
+    /// Reduce the view without allocating boxed elements.
+    int sum() => td_sum_i(this.buffer.storage,this.offsetInBytes,this.length,-2);
+}
+
+/// A compact fixed-length view of Uint16 elements, 2 bytes per entry.
+final class Uint16List inherit TypedData {
+    /// Allocate zeroed elements or share a properly aligned byte range.
+    Uint16List(int count, {ByteBuffer? buffer = null, int offsetInBytes = 0})
+        : super(count,2,buffer,offsetInBytes);
+
+    /// Interpret bytes directly, without allocating another payload.
+    static Uint16List view(ByteBuffer buffer, {int offsetInBytes = 0, int length = -1}) {
+        int count = TypedData.countView(buffer,offsetInBytes,2,length);
+        return Uint16List(count,buffer:buffer,offsetInBytes:offsetInBytes);
+    }
+
+    /// Alias a range expressed in elements of the original view.
+    static Uint16List sublistView(TypedData data, {int start = 0, int end = -1}) {
+        int bytes = data.byteCount(start,end == -1 ? data.length : end);
+        int offset = data.offsetInBytes + start * data.elementSizeInBytes;
+        return Uint16List(TypedData.countBytes(bytes,2),buffer:data.buffer,offsetInBytes:offset);
+    }
+
+    /// Copy values from a regular list.
+    static Uint16List fromList(List<int> values) {
+        Object raw=td_pack_i(values,2,false);
+        ByteBuffer b=ByteBuffer(td_length(raw),source:raw);
+        return Uint16List.view(b);
+    }
+
+    /// Copy the half-open element interval into an independent allocation.
+    Uint16List sublist(int start, int end) {
+        int bytes = this.byteCount(start,end);
+        Uint16List out = Uint16List(bytes ~/ 2);
+        out.copyElements(0,out.length,this,start);
+        return out;
+    }
+
+    /// Copy a range, preserving the original values even for overlapping aliases.
+    void setRange(int start, int end, Uint16List source, {int skip = 0}) {
+        this.copyElements(start,end,source,skip);
+    }
+
+    /// Materialize an ordinary Candle list on explicit request.
+    List<int> toList() {
+        List<int> out = [];
+        for (int i=0; i<this.length; i++) { out.add(this[i]); }
+        return out;
+    }
+
+    /// Read an element after checking the view boundary.
+    @operator
+    int __get__(int i) {
+        if (i<0 || i>=this.length) { throw RangeError("Uint16List read out of range"); }
+        return td_get_i(this.buffer.storage,this.offsetInBytes+i*2,2,1);
+    }
+
+    /// Store one element with the list's numeric conversion rules.
+    @operator
+    void __set__(int i, int value) {
+        if (i<0 || i>=this.length) { throw RangeError("Uint16List write out of range"); }
+        td_put_i(this.buffer.storage,this.offsetInBytes+i*2,2,1,value);
+    }
+
+    /// Fill the selected range with one native call.
+    void fillRange(int start, int end, int value) {
+        this.byteCount(start,end);
+        td_fill_i(this.buffer.storage,this.offsetInBytes+start*2,end-start,2,value);
+    }
+
+    /// Reduce the view without allocating boxed elements.
+    int sum() => td_sum_i(this.buffer.storage,this.offsetInBytes,this.length,2);
+}
+
+/// A compact fixed-length view of Int32 elements, 4 bytes per entry.
+final class Int32List inherit TypedData {
+    /// Allocate zeroed elements or share a properly aligned byte range.
+    Int32List(int count, {ByteBuffer? buffer = null, int offsetInBytes = 0})
+        : super(count,4,buffer,offsetInBytes);
+
+    /// Interpret bytes directly, without allocating another payload.
+    static Int32List view(ByteBuffer buffer, {int offsetInBytes = 0, int length = -1}) {
+        int count = TypedData.countView(buffer,offsetInBytes,4,length);
+        return Int32List(count,buffer:buffer,offsetInBytes:offsetInBytes);
+    }
+
+    /// Alias a range expressed in elements of the original view.
+    static Int32List sublistView(TypedData data, {int start = 0, int end = -1}) {
+        int bytes = data.byteCount(start,end == -1 ? data.length : end);
+        int offset = data.offsetInBytes + start * data.elementSizeInBytes;
+        return Int32List(TypedData.countBytes(bytes,4),buffer:data.buffer,offsetInBytes:offset);
+    }
+
+    /// Copy values from a regular list.
+    static Int32List fromList(List<int> values) {
+        Object raw=td_pack_i(values,4,false);
+        ByteBuffer b=ByteBuffer(td_length(raw),source:raw);
+        return Int32List.view(b);
+    }
+
+    /// Copy the half-open element interval into an independent allocation.
+    Int32List sublist(int start, int end) {
+        int bytes = this.byteCount(start,end);
+        Int32List out = Int32List(bytes ~/ 4);
+        out.copyElements(0,out.length,this,start);
+        return out;
+    }
+
+    /// Copy a range, preserving the original values even for overlapping aliases.
+    void setRange(int start, int end, Int32List source, {int skip = 0}) {
+        this.copyElements(start,end,source,skip);
+    }
+
+    /// Materialize an ordinary Candle list on explicit request.
+    List<int> toList() {
+        List<int> out = [];
+        for (int i=0; i<this.length; i++) { out.add(this[i]); }
+        return out;
+    }
+
+    /// Read an element after checking the view boundary.
+    @operator
+    int __get__(int i) {
+        if (i<0 || i>=this.length) { throw RangeError("Int32List read out of range"); }
+        return td_get_i(this.buffer.storage,this.offsetInBytes+i*4,-4,1);
+    }
+
+    /// Store one element with the list's numeric conversion rules.
+    @operator
+    void __set__(int i, int value) {
+        if (i<0 || i>=this.length) { throw RangeError("Int32List write out of range"); }
+        td_put_i(this.buffer.storage,this.offsetInBytes+i*4,-4,1,value);
+    }
+
+    /// Fill the selected range with one native call.
+    void fillRange(int start, int end, int value) {
+        this.byteCount(start,end);
+        td_fill_i(this.buffer.storage,this.offsetInBytes+start*4,end-start,-4,value);
+    }
+
+    /// Reduce the view without allocating boxed elements.
+    int sum() => td_sum_i(this.buffer.storage,this.offsetInBytes,this.length,-4);
+}
+
+/// A compact fixed-length view of Uint32 elements, 4 bytes per entry.
+final class Uint32List inherit TypedData {
+    /// Allocate zeroed elements or share a properly aligned byte range.
+    Uint32List(int count, {ByteBuffer? buffer = null, int offsetInBytes = 0})
+        : super(count,4,buffer,offsetInBytes);
+
+    /// Interpret bytes directly, without allocating another payload.
+    static Uint32List view(ByteBuffer buffer, {int offsetInBytes = 0, int length = -1}) {
+        int count = TypedData.countView(buffer,offsetInBytes,4,length);
+        return Uint32List(count,buffer:buffer,offsetInBytes:offsetInBytes);
+    }
+
+    /// Alias a range expressed in elements of the original view.
+    static Uint32List sublistView(TypedData data, {int start = 0, int end = -1}) {
+        int bytes = data.byteCount(start,end == -1 ? data.length : end);
+        int offset = data.offsetInBytes + start * data.elementSizeInBytes;
+        return Uint32List(TypedData.countBytes(bytes,4),buffer:data.buffer,offsetInBytes:offset);
+    }
+
+    /// Copy values from a regular list.
+    static Uint32List fromList(List<int> values) {
+        Object raw=td_pack_i(values,4,false);
+        ByteBuffer b=ByteBuffer(td_length(raw),source:raw);
+        return Uint32List.view(b);
+    }
+
+    /// Copy the half-open element interval into an independent allocation.
+    Uint32List sublist(int start, int end) {
+        int bytes = this.byteCount(start,end);
+        Uint32List out = Uint32List(bytes ~/ 4);
+        out.copyElements(0,out.length,this,start);
+        return out;
+    }
+
+    /// Copy a range, preserving the original values even for overlapping aliases.
+    void setRange(int start, int end, Uint32List source, {int skip = 0}) {
+        this.copyElements(start,end,source,skip);
+    }
+
+    /// Materialize an ordinary Candle list on explicit request.
+    List<int> toList() {
+        List<int> out = [];
+        for (int i=0; i<this.length; i++) { out.add(this[i]); }
+        return out;
+    }
+
+    /// Read an element after checking the view boundary.
+    @operator
+    int __get__(int i) {
+        if (i<0 || i>=this.length) { throw RangeError("Uint32List read out of range"); }
+        return td_get_i(this.buffer.storage,this.offsetInBytes+i*4,4,1);
+    }
+
+    /// Store one element with the list's numeric conversion rules.
+    @operator
+    void __set__(int i, int value) {
+        if (i<0 || i>=this.length) { throw RangeError("Uint32List write out of range"); }
+        td_put_i(this.buffer.storage,this.offsetInBytes+i*4,4,1,value);
+    }
+
+    /// Fill the selected range with one native call.
+    void fillRange(int start, int end, int value) {
+        this.byteCount(start,end);
+        td_fill_i(this.buffer.storage,this.offsetInBytes+start*4,end-start,4,value);
+    }
+
+    /// Reduce the view without allocating boxed elements.
+    int sum() => td_sum_i(this.buffer.storage,this.offsetInBytes,this.length,4);
+}
+
+/// A compact fixed-length view of Int64 elements, 8 bytes per entry.
+final class Int64List inherit TypedData {
+    /// Allocate zeroed elements or share a properly aligned byte range.
+    Int64List(int count, {ByteBuffer? buffer = null, int offsetInBytes = 0})
+        : super(count,8,buffer,offsetInBytes);
+
+    /// Interpret bytes directly, without allocating another payload.
+    static Int64List view(ByteBuffer buffer, {int offsetInBytes = 0, int length = -1}) {
+        int count = TypedData.countView(buffer,offsetInBytes,8,length);
+        return Int64List(count,buffer:buffer,offsetInBytes:offsetInBytes);
+    }
+
+    /// Alias a range expressed in elements of the original view.
+    static Int64List sublistView(TypedData data, {int start = 0, int end = -1}) {
+        int bytes = data.byteCount(start,end == -1 ? data.length : end);
+        int offset = data.offsetInBytes + start * data.elementSizeInBytes;
+        return Int64List(TypedData.countBytes(bytes,8),buffer:data.buffer,offsetInBytes:offset);
+    }
+
+    /// Copy values from a regular list.
+    static Int64List fromList(List<int> values) {
+        Object raw=td_pack_i(values,8,false);
+        ByteBuffer b=ByteBuffer(td_length(raw),source:raw);
+        return Int64List.view(b);
+    }
+
+    /// Copy the half-open element interval into an independent allocation.
+    Int64List sublist(int start, int end) {
+        int bytes = this.byteCount(start,end);
+        Int64List out = Int64List(bytes ~/ 8);
+        out.copyElements(0,out.length,this,start);
+        return out;
+    }
+
+    /// Copy a range, preserving the original values even for overlapping aliases.
+    void setRange(int start, int end, Int64List source, {int skip = 0}) {
+        this.copyElements(start,end,source,skip);
+    }
+
+    /// Materialize an ordinary Candle list on explicit request.
+    List<int> toList() {
+        List<int> out = [];
+        for (int i=0; i<this.length; i++) { out.add(this[i]); }
+        return out;
+    }
+
+    /// Read an element after checking the view boundary.
+    @operator
+    int __get__(int i) {
+        if (i<0 || i>=this.length) { throw RangeError("Int64List read out of range"); }
+        return td_get_i(this.buffer.storage,this.offsetInBytes+i*8,-8,1);
+    }
+
+    /// Store one element with the list's numeric conversion rules.
+    @operator
+    void __set__(int i, int value) {
+        if (i<0 || i>=this.length) { throw RangeError("Int64List write out of range"); }
+        td_put_i(this.buffer.storage,this.offsetInBytes+i*8,-8,1,value);
+    }
+
+    /// Fill the selected range with one native call.
+    void fillRange(int start, int end, int value) {
+        this.byteCount(start,end);
+        td_fill_i(this.buffer.storage,this.offsetInBytes+start*8,end-start,-8,value);
+    }
+
+    /// Reduce the view without allocating boxed elements.
+    int sum() => td_sum_i(this.buffer.storage,this.offsetInBytes,this.length,-8);
+}
+
+/// A compact fixed-length view of Uint64 elements, 8 bytes per entry.
+final class Uint64List inherit TypedData {
+    /// Allocate zeroed elements or share a properly aligned byte range.
+    Uint64List(int count, {ByteBuffer? buffer = null, int offsetInBytes = 0})
+        : super(count,8,buffer,offsetInBytes);
+
+    /// Interpret bytes directly, without allocating another payload.
+    static Uint64List view(ByteBuffer buffer, {int offsetInBytes = 0, int length = -1}) {
+        int count = TypedData.countView(buffer,offsetInBytes,8,length);
+        return Uint64List(count,buffer:buffer,offsetInBytes:offsetInBytes);
+    }
+
+    /// Alias a range expressed in elements of the original view.
+    static Uint64List sublistView(TypedData data, {int start = 0, int end = -1}) {
+        int bytes = data.byteCount(start,end == -1 ? data.length : end);
+        int offset = data.offsetInBytes + start * data.elementSizeInBytes;
+        return Uint64List(TypedData.countBytes(bytes,8),buffer:data.buffer,offsetInBytes:offset);
+    }
+
+    /// Copy values from a regular list.
+    static Uint64List fromList(List<int> values) {
+        Object raw=td_pack_i(values,8,false);
+        ByteBuffer b=ByteBuffer(td_length(raw),source:raw);
+        return Uint64List.view(b);
+    }
+
+    /// Copy the half-open element interval into an independent allocation.
+    Uint64List sublist(int start, int end) {
+        int bytes = this.byteCount(start,end);
+        Uint64List out = Uint64List(bytes ~/ 8);
+        out.copyElements(0,out.length,this,start);
+        return out;
+    }
+
+    /// Copy a range, preserving the original values even for overlapping aliases.
+    void setRange(int start, int end, Uint64List source, {int skip = 0}) {
+        this.copyElements(start,end,source,skip);
+    }
+
+    /// Materialize an ordinary Candle list on explicit request.
+    List<int> toList() {
+        List<int> out = [];
+        for (int i=0; i<this.length; i++) { out.add(this[i]); }
+        return out;
+    }
+
+    /// Read an element after checking the view boundary.
+    @operator
+    int __get__(int i) {
+        if (i<0 || i>=this.length) { throw RangeError("Uint64List read out of range"); }
+        return td_get_i(this.buffer.storage,this.offsetInBytes+i*8,8,1);
+    }
+
+    /// Store one element with the list's numeric conversion rules.
+    @operator
+    void __set__(int i, int value) {
+        if (i<0 || i>=this.length) { throw RangeError("Uint64List write out of range"); }
+        td_put_i(this.buffer.storage,this.offsetInBytes+i*8,8,1,value);
+    }
+
+    /// Fill the selected range with one native call.
+    void fillRange(int start, int end, int value) {
+        this.byteCount(start,end);
+        td_fill_i(this.buffer.storage,this.offsetInBytes+start*8,end-start,8,value);
+    }
+
+    /// Reduce the view without allocating boxed elements.
+    int sum() => td_sum_i(this.buffer.storage,this.offsetInBytes,this.length,8);
+    /// Display the full unsigned range while indexing preserves all bits as Candle int.
+    String unsignedText(int i) => td_unsigned(this[i]);
+
+}
+
+/// A compact fixed-length view of Float32 elements, 4 bytes per entry.
+final class Float32List inherit TypedData {
+    /// Allocate zeroed elements or share a properly aligned byte range.
+    Float32List(int count, {ByteBuffer? buffer = null, int offsetInBytes = 0})
+        : super(count,4,buffer,offsetInBytes);
+
+    /// Interpret bytes directly, without allocating another payload.
+    static Float32List view(ByteBuffer buffer, {int offsetInBytes = 0, int length = -1}) {
+        int count = TypedData.countView(buffer,offsetInBytes,4,length);
+        return Float32List(count,buffer:buffer,offsetInBytes:offsetInBytes);
+    }
+
+    /// Alias a range expressed in elements of the original view.
+    static Float32List sublistView(TypedData data, {int start = 0, int end = -1}) {
+        int bytes = data.byteCount(start,end == -1 ? data.length : end);
+        int offset = data.offsetInBytes + start * data.elementSizeInBytes;
+        return Float32List(TypedData.countBytes(bytes,4),buffer:data.buffer,offsetInBytes:offset);
+    }
+
+    /// Copy values from a regular list.
+    static Float32List fromList(List<double> values) {
+        Object raw=td_pack_f(values,4);
+        ByteBuffer b=ByteBuffer(td_length(raw),source:raw);
+        return Float32List.view(b);
+    }
+
+    /// Copy the half-open element interval into an independent allocation.
+    Float32List sublist(int start, int end) {
+        int bytes = this.byteCount(start,end);
+        Float32List out = Float32List(bytes ~/ 4);
+        out.copyElements(0,out.length,this,start);
+        return out;
+    }
+
+    /// Copy a range, preserving the original values even for overlapping aliases.
+    void setRange(int start, int end, Float32List source, {int skip = 0}) {
+        this.copyElements(start,end,source,skip);
+    }
+
+    /// Materialize an ordinary Candle list on explicit request.
+    List<double> toList() {
+        List<double> out = [];
+        for (int i=0; i<this.length; i++) { out.add(this[i]); }
+        return out;
+    }
+
+    /// Read an element after checking the view boundary.
+    @operator
+    double __get__(int i) {
+        if (i<0 || i>=this.length) { throw RangeError("Float32List read out of range"); }
+        return td_get_f(this.buffer.storage,this.offsetInBytes+i*4,4,1);
+    }
+
+    /// Store one element with the list's numeric conversion rules.
+    @operator
+    void __set__(int i, double value) {
+        if (i<0 || i>=this.length) { throw RangeError("Float32List write out of range"); }
+        td_put_f(this.buffer.storage,this.offsetInBytes+i*4,4,1,value);
+    }
+
+    /// Fill the selected range with one native call.
+    void fillRange(int start, int end, double value) {
+        this.byteCount(start,end);
+        td_fill_f(this.buffer.storage,this.offsetInBytes+start*4,end-start,4,value);
+    }
+
+    /// Reduce the view without allocating boxed elements.
+    double sum() => td_sum_f(this.buffer.storage,this.offsetInBytes,this.length,4);
+    /// Multiply the entire view in place, without per-element call overhead.
+    void scaleInPlace(double factor) {
+        td_scale_f(this.buffer.storage,this.offsetInBytes,this.lengthInBytes,4,factor);
+    }
+
+}
+
+/// A compact fixed-length view of Float64 elements, 8 bytes per entry.
+final class Float64List inherit TypedData {
+    /// Allocate zeroed elements or share a properly aligned byte range.
+    Float64List(int count, {ByteBuffer? buffer = null, int offsetInBytes = 0})
+        : super(count,8,buffer,offsetInBytes);
+
+    /// Interpret bytes directly, without allocating another payload.
+    static Float64List view(ByteBuffer buffer, {int offsetInBytes = 0, int length = -1}) {
+        int count = TypedData.countView(buffer,offsetInBytes,8,length);
+        return Float64List(count,buffer:buffer,offsetInBytes:offsetInBytes);
+    }
+
+    /// Alias a range expressed in elements of the original view.
+    static Float64List sublistView(TypedData data, {int start = 0, int end = -1}) {
+        int bytes = data.byteCount(start,end == -1 ? data.length : end);
+        int offset = data.offsetInBytes + start * data.elementSizeInBytes;
+        return Float64List(TypedData.countBytes(bytes,8),buffer:data.buffer,offsetInBytes:offset);
+    }
+
+    /// Copy values from a regular list.
+    static Float64List fromList(List<double> values) {
+        Object raw=td_pack_f(values,8);
+        ByteBuffer b=ByteBuffer(td_length(raw),source:raw);
+        return Float64List.view(b);
+    }
+
+    /// Copy the half-open element interval into an independent allocation.
+    Float64List sublist(int start, int end) {
+        int bytes = this.byteCount(start,end);
+        Float64List out = Float64List(bytes ~/ 8);
+        out.copyElements(0,out.length,this,start);
+        return out;
+    }
+
+    /// Copy a range, preserving the original values even for overlapping aliases.
+    void setRange(int start, int end, Float64List source, {int skip = 0}) {
+        this.copyElements(start,end,source,skip);
+    }
+
+    /// Materialize an ordinary Candle list on explicit request.
+    List<double> toList() {
+        List<double> out = [];
+        for (int i=0; i<this.length; i++) { out.add(this[i]); }
+        return out;
+    }
+
+    /// Read an element after checking the view boundary.
+    @operator
+    double __get__(int i) {
+        if (i<0 || i>=this.length) { throw RangeError("Float64List read out of range"); }
+        return td_get_f(this.buffer.storage,this.offsetInBytes+i*8,8,1);
+    }
+
+    /// Store one element with the list's numeric conversion rules.
+    @operator
+    void __set__(int i, double value) {
+        if (i<0 || i>=this.length) { throw RangeError("Float64List write out of range"); }
+        td_put_f(this.buffer.storage,this.offsetInBytes+i*8,8,1,value);
+    }
+
+    /// Fill the selected range with one native call.
+    void fillRange(int start, int end, double value) {
+        this.byteCount(start,end);
+        td_fill_f(this.buffer.storage,this.offsetInBytes+start*8,end-start,8,value);
+    }
+
+    /// Reduce the view without allocating boxed elements.
+    double sum() => td_sum_f(this.buffer.storage,this.offsetInBytes,this.length,8);
+    /// Multiply the entire view in place, without per-element call overhead.
+    void scaleInPlace(double factor) {
+        td_scale_f(this.buffer.storage,this.offsetInBytes,this.lengthInBytes,8,factor);
+    }
+
+}

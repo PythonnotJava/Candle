@@ -1,0 +1,127 @@
+/// Low-level ZIP utilities retained for users inspecting individual codes.
+import zip.zip_types export ZipError;
+
+/// Read DEFLATE bits least significant bit first.
+final class ZipBitReader {
+    /// Raw compressed bytes.
+    List<int> data = [];
+    /// Absolute bit position of the next read.
+    int bitPosition = 0;
+    /// Number of available bits.
+    int totalBits = 0;
+
+    /// Initialize the cursor at the start of the input.
+    ZipBitReader(this.data) {
+        this.totalBits = this.data.length * 8;
+    }
+
+    /// Read the requested low-order bits and advance the cursor.
+    int readBits(int count) {
+        if (count < 0) { throw ZipError("negative DEFLATE bit count"); }
+        if (count > 63 || this.bitPosition < 0 || this.bitPosition > this.totalBits - count) {
+            throw ZipError.at("unexpected end of DEFLATE stream", this.bitPosition / 8);
+        }
+        int value = 0;
+        for (int i = 0; i < count; i++) {
+            int index = this.bitPosition >>> 3;
+            int shift = this.bitPosition & 7;
+            int bit = ((this.data[index] & 255) >>> shift) & 1;
+            value = value | (bit << i);
+            this.bitPosition = this.bitPosition + 1;
+        }
+        return value;
+    }
+
+    /// Skip padding to the next byte boundary.
+    void alignByte() {
+        int rest = this.bitPosition & 7;
+        if (rest != 0) { this.bitPosition = this.bitPosition + (8 - rest); }
+    }
+}
+
+/// Canonical Huffman decoder indexed by code length.
+final class ZipHuffman {
+    /// Symbol rows indexed by reversed code bits.
+    List<List<int>> tables = [];
+    /// Longest assigned code in bits.
+    int maxBits = 0;
+
+    /// Construct decoding tables, allowing an empty distance tree only on request.
+    static ZipHuffman build(List<int> lengths, {int maxAllowed = 15, bool allowEmpty = false}) {
+        if (maxAllowed < 1 || maxAllowed > 15) { throw ZipError("invalid Huffman bit limit"); }
+        ZipHuffman tree = ZipHuffman();
+        List<int> counts = [];
+        for (int i = 0; i <= maxAllowed; i++) { counts.add(0); }
+        for (int symbol = 0; symbol < lengths.length; symbol++) {
+            int length = lengths[symbol];
+            if (length < 0 || length > maxAllowed) { throw ZipError("invalid Huffman code length"); }
+            counts[length] = counts[length] + 1;
+            if (length > tree.maxBits) { tree.maxBits = length; }
+        }
+        if (tree.maxBits == 0) {
+            if (allowEmpty) { return tree; }
+            throw ZipError("empty Huffman code");
+        }
+        int left = 1;
+        for (int bits = 1; bits <= tree.maxBits; bits++) {
+            left = left * 2 - counts[bits];
+            if (left < 0) { throw ZipError("oversubscribed Huffman code"); }
+        }
+        if (left > 0 && (maxAllowed == 7 || tree.maxBits != 1)) {
+            throw ZipError("incomplete Huffman code");
+        }
+        // Symbols with zero length have no code and do not advance the canonical index.
+        counts[0] = 0;
+        List<int> next = [];
+        for (int bits = 0; bits <= tree.maxBits; bits++) { next.add(0); }
+        int code = 0;
+        for (int bits = 1; bits <= tree.maxBits; bits++) {
+            code = (code + counts[bits - 1]) * 2;
+            next[bits] = code;
+        }
+        for (int bits = 0; bits <= tree.maxBits; bits++) {
+            List<int> row = [];
+            if (counts[bits] > 0) {
+                int size = 1 << bits;
+                for (int i = 0; i < size; i++) { row.add(-1); }
+            }
+            tree.tables.add(row);
+        }
+        for (int symbol = 0; symbol < lengths.length; symbol++) {
+            int length = lengths[symbol];
+            if (length == 0) { continue; }
+            int current = next[length];
+            next[length] = current + 1;
+            int reversed = ZipHuffman.reverseBits(current, length);
+            List<int> row = tree.tables[length];
+            if (reversed < 0 || reversed >= row.length) { throw ZipError("invalid Huffman table index"); }
+            row[reversed] = symbol;
+        }
+        return tree;
+    }
+
+    /// Reverse the active bits for the DEFLATE transmission order.
+    private static int reverseBits(int code, int length) {
+        int value = code;
+        int reversed = 0;
+        for (int i = 0; i < length; i++) {
+            reversed = (reversed << 1) | (value & 1);
+            value = value >>> 1;
+        }
+        return reversed;
+    }
+
+    /// Read one symbol or reject an unassigned code.
+    int decode(ZipBitReader bits) {
+        int code = 0;
+        for (int length = 1; length <= this.maxBits; length++) {
+            code = code | (bits.readBits(1) << (length - 1));
+            List<int> row = this.tables[length];
+            if (row.length > 0) {
+                int symbol = row[code];
+                if (symbol >= 0) { return symbol; }
+            }
+        }
+        throw ZipError("invalid Huffman code in DEFLATE stream");
+    }
+}

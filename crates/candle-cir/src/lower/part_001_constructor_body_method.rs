@@ -319,6 +319,13 @@ pub fn lower(unit: &CompilationUnit) -> Result<Module, LowerError> {
         } else {
             Some("Error".to_string())
         };
+        // Both runtimes create a single message slot. Match core/exceptions.candle:
+        // derived errors forward the argument to super instead of shadowing it.
+        let mut own_fields = HashMap::new();
+        if name == "Exception" {
+            own_fields.insert("message".to_string(), (0usize, CirType::String));
+        }
+        let own_count = own_fields.len();
         classes.insert(
             name.to_string(),
             ClassLayout {
@@ -329,18 +336,22 @@ pub fn lower(unit: &CompilationUnit) -> Result<Module, LowerError> {
                 element_type: None,
                 key_type: None,
                 value_type: None,
-                fields: HashMap::from([("message".to_string(), (0usize, CirType::String))]),
+                fields: own_fields.clone(),
                 static_fields: HashMap::new(),
                 field_function_types: HashMap::new(),
-                own_fields: HashMap::from([("message".to_string(), (0usize, CirType::String))]),
-                own_field_count: 1,
-                field_count: 1,
-                reference_mask: 1,
+                own_fields,
+                own_field_count: own_count,
+                field_count: own_count,
+                reference_mask: own_count as u64,
                 constructor: vec![CirType::String],
                 constructor_names: vec!["message".to_string()],
-                constructor_fields: vec![Some(0)],
+                constructor_fields: vec![(name == "Exception").then_some(0)],
                 field_defaults: vec![],
-                super_arguments: None,
+                // The synthetic exception classes mirror Error(message) : super(message).
+                super_arguments: (name != "Exception").then(|| vec![Expression::Name(Name {
+                    text: "message".into(),
+                    span: unit.span,
+                })]),
                 operators: Default::default(),
                 methods: HashMap::from([(
                     "toString".to_string(),
@@ -760,7 +771,7 @@ pub fn lower(unit: &CompilationUnit) -> Result<Module, LowerError> {
             Ret::Bool => CirType::Bool,
             Ret::String => CirType::String,
             Ret::Char => CirType::Char,
-            Ret::StringList | Ret::IntList => CirType::Ptr,
+            Ret::StringList | Ret::IntList | Ret::DoubleList => CirType::Ptr,
             Ret::HttpResponse => {
                 CirType::Object(classes.get("HttpResponse").map(|c| c.id).unwrap_or(0))
             }
@@ -934,19 +945,7 @@ pub fn lower(unit: &CompilationUnit) -> Result<Module, LowerError> {
                     &parallel_plans,
                     None,
                 );
-                if function.mode == FunctionMode::SyncGenerator {
-                    functions.extend(builder.lower_sync_generator()?);
-                } else if function.mode == FunctionMode::Async {
-                    functions.extend(builder.lower_async()?);
-                } else if function.mode == FunctionMode::AsyncGenerator {
-                    functions.extend(builder.lower_async_generator()?);
-                } else {
-                    let mut lowered = builder.lower()?;
-                    // `ellipsis T f(...);` declares a symbol from a linked
-                    // library: mark it so codegen emits `declare`, not `define`.
-                    lowered.is_external = function.is_external;
-                    functions.push(lowered);
-                }
+                builder.lower_callable_into(&mut functions)?;
             }
             Declaration::TypeAlias(_) => {}
             Declaration::Extension(extension) => {
@@ -965,17 +964,7 @@ pub fn lower(unit: &CompilationUnit) -> Result<Module, LowerError> {
                         &extensions,
                         &parallel_plans,
                     );
-                    if method.function.mode == FunctionMode::SyncGenerator {
-                        functions.extend(builder.lower_sync_generator()?);
-                    } else if method.function.mode == FunctionMode::Async {
-                        functions.extend(builder.lower_async()?);
-                    } else if method.function.mode == FunctionMode::AsyncGenerator {
-                        functions.extend(builder.lower_async_generator()?);
-                    } else if method.function.mode == FunctionMode::AsyncGenerator {
-                        functions.extend(builder.lower_async_generator()?);
-                    } else {
-                        functions.push(builder.lower()?);
-                    }
+                    builder.lower_callable_into(&mut functions)?;
                 }
                 for field in extension.fields.iter().filter(|field| field.is_getter) {
                     let expression = field
@@ -1027,13 +1016,7 @@ pub fn lower(unit: &CompilationUnit) -> Result<Module, LowerError> {
                         &extensions,
                         &parallel_plans,
                     );
-                    if method.function.mode == FunctionMode::SyncGenerator {
-                        functions.extend(builder.lower_sync_generator()?);
-                    } else if method.function.mode == FunctionMode::Async {
-                        functions.extend(builder.lower_async()?);
-                    } else {
-                        functions.push(builder.lower()?);
-                    }
+                    builder.lower_callable_into(&mut functions)?;
                 }
                 for field in class.fields.iter().filter(|field| field.is_static) {
                     let (static_name, ty, is_getter) =

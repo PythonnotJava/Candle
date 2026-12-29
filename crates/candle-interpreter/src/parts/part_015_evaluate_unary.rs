@@ -137,6 +137,15 @@ impl<'a> Interpreter<'a, '_> {
         class_name: &str,
         arguments: Vec<Value>,
     ) -> Result<(), RuntimeError> {
+        // User exceptions may inherit a synthetic base with no AST body.
+        if !self.decls.classes.contains_key(class_name)
+            && self.is_runtime_subclass(class_name, "Exception")
+        {
+            if let [Value::String(message)] = arguments.as_slice() {
+                self.world.objects[id].fields.insert("message".into(), Value::String(message.clone()));
+                return Ok(());
+            }
+        }
         // The built-in root class has no AST declaration or constructor body.
         if class_name == "Object" && arguments.is_empty() && !self.decls.classes.contains_key(class_name) {
             return Ok(());
@@ -399,6 +408,8 @@ impl<'a> Interpreter<'a, '_> {
         mutable: bool,
         ty: &TypeRef,
     ) -> Result<(), RuntimeError> {
+        // `void f(double x)` 收到 int 实参时也要转成 double。
+        let value = self.widen_declared(&Some(ty.clone()), value);
         self.define_slot(name, value, mutable, self.operand_type(ty))
     }
 
@@ -451,7 +462,11 @@ impl<'a> Interpreter<'a, '_> {
                 "cannot assign to immutable variable `{name}`"
             )));
         }
-        slot.value = value;
+        // 已经声明成 double 的变量再赋 int 时转成 double，和声明时一致。
+        slot.value = match (&slot.value, value) {
+            (Value::Double(_), Value::Int(n)) => Value::Double(n as f64),
+            (_, value) => value,
+        };
         Ok(())
     }
 

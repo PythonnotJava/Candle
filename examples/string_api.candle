@@ -1,9 +1,0 @@
-int main() {
-    String text = "烛光Candle";
-    print(text.length);
-    print(text.isEmpty);
-    print(text.codePointAt(0));
-    print(text.substring(0, 2));
-    print(text.contains("Candle"));
-    return 0;
-}

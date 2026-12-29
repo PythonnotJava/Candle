@@ -135,7 +135,7 @@ impl<'a> FunctionBuilder<'a> {fn lower_discarded(&mut self, expression: &Express
                     } else {
                         self.emit(Instruction::FileHandleClose { handle });
                     }
-                    self.check_pending_exception_now();
+                    self.propagate_pending_exception_now()?;
                     return Ok(());
                 }
                 if self.expression_type(object).ok() == Some(CirType::Object(30))
@@ -302,6 +302,11 @@ impl<'a> FunctionBuilder<'a> {fn lower_discarded(&mut self, expression: &Express
                             candle_stdlib::primitives::Ret::IntList => self
                                 .classes
                                 .get("List__int")
+                                .map(|class| class.id)
+                                .unwrap_or(0),
+                            candle_stdlib::primitives::Ret::DoubleList => self
+                                .classes
+                                .get("List__double")
                                 .map(|class| class.id)
                                 .unwrap_or(0),
                             _ => 0,

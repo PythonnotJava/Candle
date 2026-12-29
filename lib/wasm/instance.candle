@@ -1,0 +1,123 @@
+import wasm.native;
+import wasm.types;
+import wasm.imports;
+import wasm.memory;
+
+/// Shared calling convention for a single instance and a bounded pool.
+class WasmCalls {
+    /// Managed store or group of stores.
+    final Object handle;
+    /// Snapshot of callbacks referenced by this group.
+    final WasmImports hosts;
+    /// Bind the handle and rooted callbacks.
+    WasmCalls(this.handle, this.hosts);
+
+    /// Execute one function and translate traps into WasmError.
+    private Object invokeRaw(String name, int mode, List<int> slots) {
+        WasmImports bindings = this.hosts;
+        Object result = cw_call(this.handle, name, mode, slots,
+            lambda (int slot, int a, int b) => bindings.invoke(slot, a, b));
+        return WasmResult.check(result);
+    }
+
+    /// Require exactly one result for a scalar call.
+    private WasmValue single(Object result) {
+        if (cw_count(result) != 1) { throw WasmError("expected one return value"); }
+        return WasmValue.at(result, 0);
+    }
+
+    /// Call a function taking i32 or i64 arguments with one integer result.
+    int callInt(String name, List<int> args) {
+        return this.single(this.invokeRaw(name, 1, args)).asInt();
+    }
+
+    /// Call a function taking f32 or f64 arguments with one floating-point result.
+    double callDouble(String name, List<double> args) {
+        List<int> slots = List<int>();
+        for (double value in args) { slots.add(cw_bits(value, false)); }
+        return this.single(this.invokeRaw(name, 2, slots)).asDouble();
+    }
+
+    /// Call a void function with integer arguments.
+    void callVoid(String name, List<int> args) {
+        this.invokeRaw(name, 3, args);
+    }
+
+    /// Support mixed numeric argument lists and multiple numeric results.
+    List<WasmValue> call(String name, List<WasmValue> args) {
+        List<int> slots = List<int>();
+        for (WasmValue arg in args) {
+            slots.add(arg.kind);
+            slots.add(arg.bits);
+        }
+        Object result = this.invokeRaw(name, 0, slots);
+        List<WasmValue> values = List<WasmValue>();
+        int count = cw_count(result);
+        for (int i = 0; i < count; i++) { values.add(WasmValue.at(result, i)); }
+        return values;
+    }
+
+    /// Bind an export by name for repeated calls.
+    WasmFunction bind(String name) => WasmFunction(this, name);
+
+    /// Bind a two-integer function as a typed Candle closure.
+    int Function(int, int) bindInt2(String name) {
+        WasmCalls target = this;
+        return lambda (int a, int b) => target.callInt(name, [a, b]);
+    }
+
+    /// Test whether further calls are forbidden.
+    bool isClosed() => cw_closed(this.handle);
+
+    /// Release guest state. Previously returned byte snapshots remain valid.
+    void close() { cw_close(this.handle); }
+}
+
+/// A bound function whose owner determines the lifetime and execution policy.
+final class WasmFunction {
+    /// Instance or pool on which to run this export.
+    final WasmCalls target;
+    /// Exported function name.
+    final String name;
+    /// Bind a function to its owner.
+    WasmFunction(this.target, this.name);
+    /// Call with integer parameters and result.
+    int callInt(List<int> args) => this.target.callInt(this.name, args);
+    /// Call with floating-point parameters and result.
+    double callDouble(List<double> args) => this.target.callDouble(this.name, args);
+    /// Call with integer parameters and no return value.
+    void callVoid(List<int> args) { this.target.callVoid(this.name, args); }
+    /// Call with exact numeric kinds.
+    List<WasmValue> call(List<WasmValue> args) => this.target.call(this.name, args);
+}
+
+/// A single isolated guest store. Calls preserve global and linear memory state.
+final class WasmInstance inherit WasmCalls {
+    /// Conventional export named memory, resolved on first use.
+    final WasmMemory memory;
+    /// Retain the same managed instance for exports and memory operations.
+    WasmInstance(this.memory, WasmImports bindings) : super(memory.handle, bindings);
+    /// Select a memory exported under a non-default name.
+    WasmMemory memoryNamed(String name) => WasmMemory(this.handle, name);
+    /// Access an exported global.
+    WasmGlobal global(String name) => WasmGlobal(this.handle, name);
+    /// Access an exported table.
+    WasmTable table(String name) => WasmTable(this.handle, name);
+    /// Invoke the guest's own malloc export. Requires a compatible guest allocator.
+    int allocate(int length) {
+        if (length < 0) { throw WasmError("negative allocation length"); }
+        return this.callInt("malloc", [length]);
+    }
+    /// Invoke the guest's matching free export.
+    void free(int pointer) { this.callVoid("free", [pointer]); }
+    /// Remaining fuel after startup or the last invocation.
+    int remainingFuel() => WasmResult.number(cw_access(this.handle, "", 5, 0, 0));
+    /// Read captured WASI standard output without writing to the host console.
+    String stdout() => WasmResult.text(cw_access(this.handle, "", 6, 0, 0));
+    /// Read captured WASI error output.
+    String stderr() => WasmResult.text(cw_access(this.handle, "", 7, 0, 0));
+    /// Return the status supplied to WASI proc_exit or zero on normal completion.
+    int exitCode() => WasmResult.number(cw_access(this.handle, "", 8, 0, 0));
+    /// Discard previously captured WASI console output.
+    void clearOutput() { WasmResult.check(cw_access(this.handle, "", 9, 0, 0)); }
+}

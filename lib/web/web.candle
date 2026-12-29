@@ -1,0 +1,63 @@
+import web.native;
+import web.compute;
+import web.devices;
+import web.events;
+import web.dom;
+import web.canvas;
+import web.storage;
+import web.fetch;
+import web.files;
+import web.socket;
+
+export { Web, WebClipboard, WebDevices, WebDevice, WebGPU, document, Element, WebEvent, MouseEvent, WebSubscription, Canvas2D,
+    WebStorage, WebFiles, WebSocketClient, Fetch, WebHeaders, WebResponse, WebStreamResponse, WebError };
+
+/// Page-level browser facilities. Use these from the Web application's main thread.
+final class Web {
+    /// Check API availability in this page without asking the user for access.
+    static bool supports(String feature) => cweb_supports(feature);
+    /// Query permission without prompting. Returns granted, denied, prompt or unsupported.
+    static Future<String> permission(String name) => cweb_action(null, null, "permission", name, null, 0, 0, 0);
+    /// Persistent string storage scoped to this origin.
+    static final WebStorage localStorage = WebStorage(false);
+    /// String storage scoped to this tab and origin.
+    static final WebStorage sessionStorage = WebStorage(true);
+    /// Invoke an explicitly registered JavaScript function and await its UTF-8 result.
+    /// Missing functions, thrown errors and rejected promises raise StateError.
+    static Future<String> invoke(String name, String input) => cweb_invoke(name, input);
+    /// Run a synchronous top-level function in a Worker. Calling compute(fn, [args])
+    /// infers Future<R> and accepts timeoutMs, priority and onProgress. For void
+    /// functions the result acknowledges completion with true. The legacy
+    /// string form below runs an explicitly exported integer function.
+    /// A timeout of zero disables the deadline.
+    static Future<int> compute(String function, List<int> args, {int timeoutMs = 30000}) {
+        return cweb_compute(function, args, timeoutMs);
+    }
+    /// Stop a pending compute job. Its Future completes with a StateError.
+    /// Return false for finished, already cancelled or unrelated Futures.
+    static bool cancelCompute(Object task) => cweb_compute_cancel(task);
+    /// Limit concurrent typed jobs. Zero restores automatic sizing and retires idle workers.
+    static void setComputeWorkers(int count) { cweb_pool_size(count); }
+    /// Report a fraction between zero and one from the Worker entry thread.
+    static void reportProgress(double fraction) { cweb_progress(fraction); }
+    /// Current page URL, including the query and fragment.
+    static String url() => cweb_location(0, "")!;
+    /// Scheme, host and port of the current document.
+    static String origin() => cweb_location(1, "")!;
+    /// First decoded query parameter value, or null if absent.
+    static String? queryParameter(String name) => cweb_location(2, name);
+    /// Current number of physical pixels per CSS pixel.
+    static double devicePixelRatio() => cweb_measure(null, "");
+    /// Deliver one callback after at least the requested delay in milliseconds.
+    static WebSubscription setTimeout(int milliseconds, void Function() handler) {
+        return WebSubscription(cweb_timer(milliseconds, false, handler));
+    }
+    /// Deliver repeated callbacks until the returned subscription is cancelled.
+    static WebSubscription setInterval(int milliseconds, void Function() handler) {
+        return WebSubscription(cweb_timer(milliseconds, true, handler));
+    }
+    /// Deliver a single callback immediately before a future repaint.
+    static WebSubscription requestAnimationFrame(void Function(double) handler) {
+        return WebSubscription(cweb_frame(handler));
+    }
+}

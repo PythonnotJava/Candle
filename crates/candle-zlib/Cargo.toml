@@ -1,0 +1,10 @@
+[package]
+name = "candle-zlib"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+candle-typed-data.workspace = true
+zlib-rs = "0.6.10"

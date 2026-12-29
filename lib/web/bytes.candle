@@ -1,0 +1,10 @@
+import typed_data;
+import typed_data.native;
+
+/// Turn a freshly transferred browser buffer into a zero-copy typed view.
+final class WebBytes {
+    /// Adopt the native allocation. The owner is shared by all derived views.
+    static Uint8List adopt(Object storage) {
+        return Uint8List.view(ByteBuffer(td_length(storage), source:storage));
+    }
+}

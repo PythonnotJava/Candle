@@ -1,0 +1,57 @@
+import wasm.types;
+
+/// A host binding with zero, one or two integer inputs and an optional integer result.
+/// Missing input positions are zero. The result is ignored for a void import.
+final class WasmHostFunction {
+    /// Namespace and import name in the linker's registration order.
+    final String key;
+    /// Host code retained by the Candle object graph, never by guest memory.
+    final int Function(int, int) callback;
+    /// Store an explicit host binding.
+    WasmHostFunction(this.key, this.callback);
+
+    /// Invoke the callback on the thread currently running the guest.
+    int call(int a, int b) {
+        int Function(int, int) action = this.callback;
+        return action(a, b);
+    }
+}
+
+/// Explicit host imports. Instantiation snapshots the registration order.
+final class WasmImports {
+    /// Bindings in the order understood by the native linker.
+    private List<WasmHostFunction> entries;
+
+    /// Create an empty linker configuration.
+    WasmImports() { this.entries = List<WasmHostFunction>(); }
+
+    /// Bind an integer function under a module and field name.
+    WasmImports define(String moduleName, String name, int Function(int, int) callback) {
+        String both = moduleName + name;
+        if (both.contains("\n") || both.contains("\r") || both.contains("\t")) {
+            throw WasmError("host binding names cannot contain tabs or line breaks");
+        }
+        this.entries.add(WasmHostFunction(moduleName + "\t" + name, callback));
+        return this;
+    }
+
+    /// Preserve the host functions independently of later changes to the builder.
+    WasmImports snapshot() {
+        WasmImports copy = WasmImports();
+        for (WasmHostFunction entry in this.entries) { copy.entries.add(entry); }
+        return copy;
+    }
+
+    /// Encode the two name components of each import for linking.
+    String names() {
+        List<String> keys = List<String>();
+        for (WasmHostFunction entry in this.entries) { keys.add(entry.key); }
+        return stringJoin(keys, "\n");
+    }
+
+    /// Dispatch only previously registered imports by ordinal.
+    int invoke(int slot, int a, int b) {
+        if (slot < 0 || slot >= this.entries.length) { throw WasmError("invalid host import index"); }
+        return this.entries[slot].call(a, b);
+    }
+}

@@ -1,0 +1,34 @@
+/// Verify one bounded WebAssembly binary without running a start function.
+ellipsis bool cw_validate(Object b, int at, int len);
+/// Compile binary input into a managed module.
+ellipsis Object cw_compile(Object b, int at, int len);
+/// Parse and compile a WAT string.
+ellipsis Object cw_wat(String text);
+/// Fetch a diagnostic belonging to this operation.
+ellipsis String cw_error(Object r);
+/// Release a module, instance or pooled set of stores.
+ellipsis bool cw_close(Object r);
+/// Test whether a managed resource has been released.
+ellipsis bool cw_closed(Object r);
+/// Count numeric values in a completed call.
+ellipsis int cw_count(Object r);
+/// Read a result type tag or raw payload.
+ellipsis int cw_value(Object r, int index, bool tag);
+/// Read a metadata or console result.
+ellipsis String cw_text(Object r);
+/// Encode a scalar floating-point value as bits.
+ellipsis int cw_bits(double value, bool single);
+/// Decode a scalar floating-point result.
+ellipsis double cw_float(int raw, bool single);
+/// Inspect one field of an import or export.
+ellipsis Object cw_info(Object module, bool imports, int index, int field);
+/// Copy between a checked byte view and guest linear memory.
+ellipsis Object cw_transfer(Object r, String name, int offset, Object buffer, int at, int length, bool write);
+/// Access a memory, table, global or execution property.
+ellipsis Object cw_access(Object r, String name, int op, int tag, int bits);
+/// Construct stores with a scoped host callback for the start function.
+ellipsis Object cw_instantiate(Object module, List<int> settings, String bindings, String args,
+    int Function(int, int, int) callback);
+/// Call an export using raw numeric slots and a scoped host dispatcher.
+ellipsis Object cw_call(Object instance, String name, int mode, List<int> slots,
+    int Function(int, int, int) callback);

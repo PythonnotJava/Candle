@@ -1,0 +1,26 @@
+/// ZIP CRC-32 uses the reflected polynomial 0xEDB88320 and initial and final XOR masks of 0xFFFFFFFF.
+import typed_data;
+import zlib;
+import zip.zip_types export ZipError;
+
+/// Compute the reflected ZIP CRC-32 checksum.
+final class ZipCrc32 {
+    /// Construct the stateless checksum helper.
+    ZipCrc32();
+
+    /// Calculate the checksum of an entire byte list.
+    static int compute(List<int> bytes) {
+        if (bytes == null) { throw ZipError("CRC input cannot be null"); }
+        return Zlib.crc32(Uint8List.fromList(bytes));
+    }
+
+    /// Extend a finalized checksum over the half-open byte range from start to end.
+    static int update(int previous, List<int> bytes, int start, int end) {
+        if (bytes == null) { throw ZipError("CRC input cannot be null"); }
+        if (start < 0 || end < start || end > bytes.length) {
+            throw ZipError("CRC byte range is out of bounds");
+        }
+        Uint8List range = Uint8List.fromList(Bytes.slice(bytes, start, end));
+        return Zlib.crc32(range, initial:previous & 4294967295);
+    }
+}

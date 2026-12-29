@@ -1,0 +1,21 @@
+import typed_data;
+import wasm;
+
+/// Read two pixels from a byte view and apply an explicitly registered host function.
+int main() {
+    WasmModule module = WasmModule.fromWat("(module "
+        + "(import \"env\" \"blend\" (func $blend (param i32 i32) (result i32))) "
+        + "(memory (export \"memory\") 1 2) "
+        + "(func (export \"sample\") (param i32) (result i32) "
+        + "local.get 0 i32.load8_u local.get 0 i32.load8_u offset=1 call $blend))");
+
+    WasmImports host = WasmImports();
+    host.define("env", "blend", lambda (int a, int b) => (a + b) ~/ 2);
+    WasmInstance guest = module.instantiate(imports:host);
+    Uint8List bytes = Uint8List.fromList([0, 40, 160, 0]);
+    guest.memory.writeBytes(32, Uint8List.sublistView(bytes, start:1, end:3));
+    print(guest.callInt("sample", [32])); // 100
+    guest.close();
+    module.close();
+    return 0;
+}

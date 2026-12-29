@@ -26,16 +26,14 @@ candlec run add.candle --mcp --transport stdio
 {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}},"name":"add","arguments":{"a":20,"b":22}}}
 ```
 
-以下命令均使用仓库中的[完整示例](../examples/mcp_tools.candle)。它还演示了结构化输入输出、默认参数和进度。
+编译上面的加法工具并以 HTTP 方式启动服务。
 
 ```powershell
-candlec run examples/mcp_tools.candle
-candlec run examples/mcp_tools.candle --backend interpreter --mcp
-candlec build examples/mcp_tools.candle --release --mcp -o readings.exe
-.\readings.exe --transport http --host 127.0.0.1 --port 8080
+candlec build add.candle --release --mcp -o add-server.exe
+.\add-server.exe --transport http --host 127.0.0.1 --port 8080
 ```
 
-普通运行执行原有 `main()`。服务模式跳过本地入口，只有入口文件显式注册的工具可用。未指定输出名时，构建服务会为产物添加 `-mcp` 后缀。发布版可执行文件直接运行，无需再启动编译器。使用 Solver 等外部组件时仍要提供其运行依赖。
+普通运行执行原有 `main()`。服务模式跳过本地入口，只有入口文件显式注册的工具可用。未指定输出名时，构建服务会为产物添加 `-mcp` 后缀。发布版可执行文件直接运行，无需再启动编译器。使用 Sciple 等外部组件时仍要提供其运行依赖。
 
 ## 注册函数
 
@@ -48,8 +46,7 @@ candlec build examples/mcp_tools.candle --release --mcp -o readings.exe
 名称允许 1 到 128 个 ASCII 字母、数字、下划线、点或连字符，同一服务内必须唯一。所有工具都需要非空说明。`@param` 和 `@return` 会进入 JSON Schema。形参自己带有 `///` 时，优先使用形参的文档。包装函数必须按声明顺序原样传递同名同类型的参数，返回类型必须一致。改写参数、进行额外计算或组合调用时，用 `@register` 重新说明行为。
 
 ```candle
-/// 估算设备运行费用。
-double operatingCost(int machines, double speed) => machines * speed * 0.8;
+import plant;
 
 @registerWrapper(name: "estimate_cost", timeout: 1000)
 double estimateCost(int machines, double speed) => operatingCost(machines, speed);
@@ -105,6 +102,8 @@ void closeCounter(Handle<Counter> counter) {
 
 客户端将创建工具的返回值作为后续调用的普通参数传回。句柄默认空闲 30 分钟后过期，`ttl` 单位为毫秒。读取时检查类型、有效期和关闭状态，后续调用清理失效条目。每种句柄最多保留 4096 个实例。带句柄的调用共享一个串行工作进程，超时、运行中取消、崩溃或服务重启后，该进程中的全部句柄需要重新创建。普通工具使用独立的工作进程，HTTP 下按需最多启动四个。持久化状态请保存到应用自己的存储中。
 
+参见[机台调度案例](examples/mcp/README.md)，客户端可以创建模型、修改约束并再次求解。
+
 ## 传输、进度与取消
 
 - 默认使用 [stdio](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/stdio)。工具的普通打印输出转到标准错误。客户端可以发送 `notifications/cancelled`，在 `params.requestId` 中指定要取消的请求。
@@ -128,4 +127,4 @@ Invoke-RestMethod http://127.0.0.1:8080/mcp -Method Post -Headers $headers -Cont
 
 HTTP 支持通过环境变量 `CANDLE_MCP_TOKEN` 配置单个 Bearer 令牌。绑定非回环地址必须配置它。只在受信任的环境运行，远程访问需另外配置 TLS、访问控制与限流。客户端共享同一服务的访问权限，服务没有多租户隔离、独立用户身份或 OAuth 授权服务器。句柄需要保密。工具拥有服务进程的系统权限，工作进程只提供输入输出和故障隔离。
 
-当前服务只声明工具能力。客户端需支持 2026-07-28 协议。可使用 `python scripts/test-mcp.py --offline` 运行协议回归。
+当前服务只声明工具能力。客户端需支持 2026-07-28 协议。可使用 `python scripts/test-mcp.py --offline` 运行协议回归，加 `--with-scip` 验证求解器案例。

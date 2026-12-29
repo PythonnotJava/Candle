@@ -55,6 +55,91 @@ int main() {
 }
 
 #[test]
+fn synthetic_exception_subclasses_share_the_runtime_message_slot() {
+    let module = lower_source(r#"
+String readRange(RangeError e) { return e.message; }
+String readError(Error e) { return e.message; }
+String readException(Exception e) { return e.message; }
+int main() {
+    RangeError error = RangeError("range");
+    print(readRange(error));
+    print(readError(error));
+    print(readException(error));
+    return 0;
+}
+"#);
+    for name in ["readRange", "readError", "readException"] {
+        let f = module.functions.iter().find(|f| f.name == name).unwrap();
+        assert!(f.blocks.iter().flat_map(|b| &b.instructions)
+            .any(|op| matches!(op, Instruction::FieldGet { index: 0, .. })), "{name}");
+    }
+    let main = module.functions.iter().find(|f| f.name == "main").unwrap();
+    let ops = || main.blocks.iter().flat_map(|b| &b.instructions);
+    assert!(ops().any(|op| matches!(op, Instruction::ObjectNew {
+        field_count: 1, reference_mask: 1, ..
+    })));
+    assert_eq!(ops().filter(|op| matches!(op, Instruction::FieldSet { .. })).count(), 1);
+}
+
+#[test]
+fn nested_index_failures_leave_lifted_lambdas_before_the_outer_lookup() {
+    let module = lower_source(r#"
+String Function(int) makeLookup() {
+    Map<String, String> map = Map<String, String>();
+    List<String> list = ["key"];
+    return lambda (int i) => "" + map[list[i]];
+}
+int main() {
+    String Function(int) lookup = makeLookup();
+    try { print(lookup(2)); }
+    catch (RangeError error) { return 0; }
+    catch (KeyError error) { return 1; }
+    return 2;
+}
+"#);
+    let lambda = module.functions.iter()
+        .find(|f| f.name.starts_with("__candle_lambda_")).unwrap();
+    let first = lambda.blocks.iter().find(|b| {
+        b.instructions.iter().any(|op| matches!(op, Instruction::ListGet { .. }))
+    }).unwrap();
+    assert!(matches!(first.instructions.last_chunk::<2>(), Some([
+        Instruction::ListGet { .. }, Instruction::ExceptionHas { .. }
+    ])));
+    let Terminator::Branch { then_block, else_block, .. } = first.terminator else {
+        panic!("the list read must guard the map read")
+    };
+    assert!(matches!(lambda.blocks[then_block as usize].terminator, Terminator::ExceptionReturn));
+    let second = &lambda.blocks[else_block as usize];
+    assert!(matches!(second.instructions.last_chunk::<2>(), Some([
+        Instruction::MapGet { .. }, Instruction::ExceptionHas { .. }
+    ])));
+    let Terminator::Branch { then_block, .. } = second.terminator else {
+        panic!("the map read must guard the concatenation")
+    };
+    assert!(matches!(lambda.blocks[then_block as usize].terminator, Terminator::ExceptionReturn));
+}
+
+#[test]
+fn string_range_failures_are_propagated_before_using_the_result() {
+    let module = lower_source(r#"
+char stringIndex(String s, int i) { return s[i]; }
+char stringPoint(String s, int i) { return s.codePointAt(i); }
+String stringPart(String s, int i) { return s.substring(0, i); }
+int main() { return 0; }
+"#);
+    for name in ["stringIndex", "stringPoint", "stringPart"] {
+        let f = module.functions.iter().find(|f| f.name == name).unwrap();
+        let first = &f.blocks[0];
+        assert!(matches!(first.instructions.last_chunk::<2>(), Some([
+            Instruction::StringCodePointAt { .. } | Instruction::StringSubstring { .. },
+            Instruction::ExceptionHas { .. }
+        ])), "{name}");
+        let Terminator::Branch { then_block, .. } = first.terminator else { panic!("{name}") };
+        assert!(matches!(f.blocks[then_block as usize].terminator, Terminator::ExceptionReturn));
+    }
+}
+
+#[test]
 fn method_exceptions_escape_before_the_next_argument_or_store() {
     let module = lower_source(r#"
 class Demo {
@@ -837,6 +922,70 @@ Future<int> main() async {
 }
 
 #[test]
+fn async_generator_methods_keep_the_receiver_across_an_await() {
+    let module = lower_source(r#"
+Future<int> step() async { return 1; }
+final class Demo {
+    int offset = 6;
+    Stream<int> chunks() async* {
+        int delta = await step();
+        yield this.offset + delta;
+    }
+}
+Future<int> main() async {
+    int sum = 0;
+    await for (int n in Demo().chunks()) { sum += n; }
+    return sum - 7;
+}
+"#);
+    let method = module.functions.iter().find(|f| f.name == "Demo__chunks").unwrap();
+    let resume = module.functions.iter().find(|f| f.name == "Demo__chunks__stream_resume").unwrap();
+    assert!(resume.async_resume && resume.generator_resume);
+    assert!(resume.blocks.iter().any(|b| matches!(b.terminator, Terminator::StreamSuspend { .. })));
+    assert!(resume.blocks.iter().any(|b| matches!(b.terminator, Terminator::StreamYield { .. })));
+    assert!(method.blocks.iter().flat_map(|b| &b.instructions).any(|op| {
+        matches!(op, Instruction::StreamNew { reference_mask, .. } if reference_mask & 2 != 0)
+    }));
+}
+
+#[test]
+fn nullable_future_payloads_preserve_class_and_boxed_scalar_types() {
+    let module = lower_source(r#"
+class Buffer { int length = 3; }
+class Buffer_ { int count = 2; }
+Future<Buffer?> bytes(bool flag) async {
+    if (!flag) { return null; }
+    return Buffer();
+}
+Future<Buffer_> other() async { return Buffer_(); }
+Future<int?> number(bool flag) async {
+    if (flag) { return 7; }
+    return null;
+}
+Future<int> main() async {
+    Buffer? data = await bytes(true);
+    Buffer_ buffer = await other();
+    int? value = await number(true);
+    return data!.length + buffer.count + value!;
+}
+"#);
+    let class_id = |name: &str| module.types.iter().find(|t| t.name == name).unwrap().id;
+    let main = module.functions.iter().find(|f| f.name == "main__resume").unwrap();
+    let results: Vec<_> = main.blocks.iter().flat_map(|b| &b.instructions).filter_map(|op| {
+        if let Instruction::AsyncAwaitedValue { result, .. } = op {
+            Some(main.value_types[*result as usize])
+        } else {
+            None
+        }
+    }).collect();
+    assert_eq!(results, [
+        CirType::Object(class_id("Buffer")),
+        CirType::Object(class_id("Buffer_")),
+        CirType::Nullable(ScalarType::Int),
+    ]);
+}
+
+#[test]
 fn lowers_async_generator_and_await_for_state_machines() {
     let module = lower_source(
         r#"
@@ -1273,4 +1422,25 @@ int main() { return 0; }
     // First inherits the base fallback. Second and Third both override it.
     assert_eq!(targets, ["Base____eq__", "Second____eq__", "Second____eq__"]);
     assert!(boxed);
+}
+
+#[test]
+fn guarded_super_argument_keeps_its_declared_type_for_default_null() {
+    lower_source(r#"
+class Options {
+    int size() => 8;
+}
+class Base {
+    final int size;
+    Base(this.size);
+}
+class Child inherit Base {
+    Child({Options? config = null}) : super(config == null ? 1 : config!.size());
+}
+int main() {
+    Child a = Child();
+    Child b = Child(config: Options());
+    return a.size + b.size;
+}
+"#);
 }

@@ -121,14 +121,32 @@ final class Stats inherit Object {
         return a.parallelMap(lambda (double x) => x - avg);
     }
 
+    /// Center relative to the data magnitude to avoid overflowing squares.
+    static Array<double> _scaledCenter(Array<double> values) {
+        double lo=values.min().abs();
+        double hi=values.max().abs();
+        double scale=lo>hi ? lo : hi;
+        if (scale==0.0) { throw MathRangeError("correlation requires varying samples"); }
+        return Stats._center(values.parallelMap(lambda (double v) => v / scale));
+    }
+
     static double pearson(Array<double> x, Array<double> y) {
         Array<double> dx = Stats._center(x);
         Array<double> dy = Stats._center(y);
-        double product = dx.dot(dy);
         double xx = dx.dot(dx);
         double yy = dy.dot(dy);
+        if (!xx.isFinite || !yy.isFinite || xx < 10.0.pow(-300.0) || yy < 10.0.pow(-300.0)) {
+            dx = Stats._scaledCenter(x);
+            dy = Stats._scaledCenter(y);
+            xx = dx.dot(dx);
+            yy = dy.dot(dy);
+        }
+        double product = dx.dot(dy);
         if (xx == 0.0 || yy == 0.0) { throw MathRangeError("correlation requires varying samples"); }
-        return product / xx.sqrt() / yy.sqrt();
+        double correlation = product / xx.sqrt() / yy.sqrt();
+        if (correlation > 1.0) { return 1.0; }
+        if (correlation < -1.0) { return -1.0; }
+        return correlation;
     }
 
     /// 样本协方差，分母为 n - 1。
@@ -142,8 +160,23 @@ final class Stats inherit Object {
         Array<double> dx = Stats._center(x);
         double xy = dx.dot(Stats._center(y));
         double xx = dx.dot(dx);
+        if (xx.isFinite && xx >= 10.0.pow(-300.0) && xy.isFinite) { return xy / xx; }
+        // Fit the slope in dimensionless coordinates, then restore its units.
+        double xmin = x.min().abs();
+        double xmax = x.max().abs();
+        double xs = xmin > xmax ? xmin : xmax;
+        double ymin = y.min().abs();
+        double ymax = y.max().abs();
+        double ys = ymin > ymax ? ymin : ymax;
+        if (xs == 0.0) { throw MathRangeError("regression requires distinct x values"); }
+        dx = Stats._center(x.parallelMap(lambda (double v) => v / xs));
+        xx = dx.dot(dx);
         if (xx == 0.0) { throw MathRangeError("regression requires distinct x values"); }
-        return xy / xx;
+        if (ys == 0.0) { return 0.0; }
+        Array<double> dy = Stats._center(y.parallelMap(lambda (double v) => v / ys));
+        double slope = dx.dot(dy) / xx;
+        double ratio = ys / xs;
+        return ratio.isFinite && ratio != 0.0 ? slope * ratio : (slope * ys) / xs;
     }
 
     /// 返回按幂次递增排列的系数，首项为截距。
@@ -285,8 +318,17 @@ final class Normalize inherit Object {
             throw MathRangeError("invalid normalization range");
         }
         double lo = data.min();
-        double span = data.max() - lo;
+        double hi = data.max();
+        double span = hi - lo;
         if (span == 0.0) { throw MathRangeError("constant normalization input"); }
+        if (span.isInfinite || (max_val-min_val).isInfinite) {
+            bool wide = span.isInfinite;
+            double halfSpan = hi * 0.5 - lo * 0.5;
+            return data.parallelMap(lambda (double x) {
+                double t = wide ? (x * 0.5 - lo * 0.5) / halfSpan : (x - lo) / span;
+                return (1.0 - t) * min_val + t * max_val;
+            });
+        }
         return data.parallelMap(lambda (double x) => (x - lo) / span * (max_val - min_val) + min_val);
     }
 

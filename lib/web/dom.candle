@@ -1,0 +1,133 @@
+import web.native;
+import web.events;
+
+/// A managed browser DOM element. Wrappers do not own the underlying document tree.
+final class Element {
+    /// Reference to the DOM node in this browser.
+    final Object handle;
+    /// Wrap an existing browser node.
+    Element(this.handle);
+
+    /// Replace the node's children with literal text. No HTML is parsed.
+    Element setText(String text) {
+        cweb_dom_write(this.handle, 0, "", text);
+        return this;
+    }
+
+    /// Update a form control's current value.
+    Element setValue(String value) {
+        cweb_dom_write(this.handle, 1, "", value);
+        return this;
+    }
+
+    /// Read a named attribute. Missing values are returned as an empty string.
+    String getAttribute(String name) => cweb_dom_read(this.handle, 2, name);
+    /// Assign a named element attribute.
+    Element setAttribute(String name, String value) {
+        cweb_dom_write(this.handle, 2, name, value);
+        return this;
+    }
+    /// Remove a named attribute.
+    Element removeAttribute(String name) {
+        cweb_dom_write(this.handle, 3, name, "");
+        return this;
+    }
+
+    /// Set one CSS declaration using its hyphenated CSS property name.
+    Element setStyle(String name, String value) {
+        cweb_dom_write(this.handle, 4, name, value);
+        return this;
+    }
+    /// Read one inline CSS property.
+    String getStyle(String name) => cweb_dom_read(this.handle, 3, name);
+    /// Add one CSS class token.
+    Element addClass(String name) {
+        cweb_dom_write(this.handle, 5, name, "");
+        return this;
+    }
+    /// Remove one CSS class token.
+    Element removeClass(String name) {
+        cweb_dom_write(this.handle, 6, name, "");
+        return this;
+    }
+
+    /// Append or reparent a child node.
+    void append(Element child) { cweb_tree(this.handle, 0, child.handle); }
+    /// Remove this node and cancel Candle event listeners on its subtree.
+    void remove() { cweb_tree(this.handle, 1, null); }
+    /// Remove all child nodes and their Candle event listeners.
+    void clear() { cweb_tree(this.handle, 2, null); }
+    /// Request keyboard focus for this node.
+    void focus() { cweb_tree(this.handle, 3, null); }
+    /// Request the element's built-in click action, including its event listeners.
+    void click() { cweb_tree(this.handle, 4, null); }
+
+    /// Subscribe to a named DOM event, optionally for its first occurrence only.
+    WebSubscription on(String name, void Function(WebEvent) callback, {bool once = false}) {
+        int id = cweb_listen(this.handle, name, once, lambda (Object event) {
+            void Function(WebEvent) handler = callback;
+            handler(WebEvent(event));
+        });
+        return WebSubscription(id);
+    }
+
+    /// Subscribe to clicks and receive the pointer coordinates.
+    WebSubscription onClick(void Function(MouseEvent) callback, {bool once = false}) {
+        int id = cweb_listen(this.handle, "click", once, lambda (Object event) {
+            void Function(MouseEvent) handler = callback;
+            handler(MouseEvent(event));
+        });
+        return WebSubscription(id);
+    }
+}
+
+/// Live element properties.
+reflect Element {
+    /// Current text content including descendants.
+    String text => cweb_dom_read(this.handle, 0, "");
+    /// Current form control value.
+    String value => cweb_dom_read(this.handle, 1, "");
+    /// HTML id attribute.
+    String id => cweb_dom_read(this.handle, 2, "id");
+}
+
+/// Browser document operations. Use the lowercase name just as in a web page.
+final class document {
+    /// Resolve lazily so an exported worker function can load without a DOM.
+    static Element body => Element(cweb_element(0, "")!);
+    /// Create a detached element by HTML tag name.
+    static Element createElement(String tag) => Element(cweb_element(1, tag)!);
+
+    /// Find a node by ID, or return null.
+    static Element? getElementById(String id) {
+        Object? node = cweb_element(2, id);
+        if (node == null) { return null; }
+        return Element(node!);
+    }
+
+    /// Find the first element matching a CSS selector, or return null.
+    static Element? querySelector(String selector) {
+        Object? node = cweb_element(3, selector);
+        if (node == null) { return null; }
+        return Element(node!);
+    }
+
+    /// Require an element by ID. The error includes the missing ID for diagnostics.
+    static Element requireElementById(String id) {
+        Element? node = document.getElementById(id);
+        if (node == null) { throw StateError("No DOM element with id '" + id + "'"); }
+        return node!;
+    }
+
+    /// Require one element matching a CSS selector.
+    static Element requireSelector(String selector) {
+        Element? node = document.querySelector(selector);
+        if (node == null) { throw StateError("No DOM element matches selector '" + selector + "'"); }
+        return node!;
+    }
+
+    /// Change the browser tab title.
+    static void setTitle(String title) { cweb_dom_write(null, 7, "", title); }
+    /// Read the current title.
+    static String title() => cweb_dom_read(null, 4, "");
+}

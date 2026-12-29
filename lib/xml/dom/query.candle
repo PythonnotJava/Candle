@@ -1,0 +1,206 @@
+import xml.types;
+import xml.dom.node export XmlNode;
+import xml.dom.path;
+
+/// Traverses XML trees in document order and evaluates the package's child and descendant path syntax.
+///
+/// 只返回元素，按文档顺序去重。支持以下路径子集：
+///   /root/child  从树顶开始；./child 或 child 查直接子元素；//item 和 .//item 查后代。
+///   . 表示当前节点，/ 表示树顶元素。文档上的 . 也返回文档元素。
+///   * 匹配任意名称，p:name 匹配字面限定名，{uri}name 和 {uri}* 按命名空间匹配。
+///   [@id]、[@id='x']、[@id="x"] 可连续使用，末尾可接一个从 1 开始的位置 [n]。
+///   位置按每个父节点单独计算，只统计通过所有名称和属性条件的同级元素。
+/// 不支持父轴、函数、属性返回、布尔表达式等完整 XPath 语法，会抛出 XmlError。
+final class XmlQuery {
+    /// Concatenates text and CDATA in traversal order without inserting separators.
+    static String collectText(List<XmlNode> roots) {
+        StringBuffer buffer = StringBuffer();
+        XmlWalk walk = XmlWalk(roots);
+        when (walk.advance(true)) {
+            XmlNode item = walk.current;
+            if (item.kind == "text" || item.kind == "cdata") { buffer.write(item.value); }
+        }
+        return buffer.toString();
+    }
+
+    /// Checks that a candidate is an element matching the requested spelling or expanded name.
+    private static bool named(XmlNode item, String name, String uri, bool useNS) {
+        if (item.kind != "element" || (useNS && item.namespaceUri != uri)) { return false; }
+        return name.isEmpty || name == "*" || name == (useNS ? item.localName : item.name);
+    }
+
+    /// Returns the first matching child element without descending into subtrees.
+    static XmlNode directChild(List<XmlNode> roots, String name, String uri, bool useNS) {
+        for (XmlNode item in roots) {
+            if (XmlQuery.named(item, name, uri, useNS)) { return item; }
+        }
+        return null;
+    }
+
+    /// Collects matching elements with optional descent and an early stop for a single result.
+    static List<XmlNode> listElements(List<XmlNode> roots, String name, String uri, bool useNS, bool deep,
+                                      bool firstOnly = false) {
+        List<XmlNode> result = [];
+        XmlWalk walk = XmlWalk(roots);
+        when (walk.advance(deep)) {
+            if (XmlQuery.named(walk.current, name, uri, useNS)) {
+                result.add(walk.current);
+                if (firstOnly) { return result; }
+            }
+        }
+        return result;
+    }
+
+    /// Runs a path search with early termination, returning null on a miss.
+    static XmlNode firstMatch(List<XmlNode> children, XmlNode context, String path) {
+        List<XmlNode> results = XmlQuery.search(children, context, path, true);
+        if (results.isEmpty) { return null; }
+        return results[0];
+    }
+
+    /// Applies the element name and all attribute predicates before checking sibling position.
+    private static bool matches(XmlPathStep step, XmlNode node) {
+        if (node.kind != "element" || !step.element.accepts(node.name, node.localName, node.namespaceUri)) {
+            return false;
+        }
+        for (XmlPathFilter filter in step.filters) {
+            bool found = false;
+            for (XmlAttribute a in node.attributes) {
+                if (filter.attribute.accepts(a.name, a.localName, a.namespaceUri)
+                    && (!filter.checkValue || filter.value == a.value)) {
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) { return false; }
+        }
+        return true;
+    }
+
+    /// Tracks active path steps by depth to visit each candidate once, even across nested descendant matches.
+    static List<XmlNode> search(List<XmlNode> children, XmlNode context, String path, bool firstOnly = false) {
+        XmlPath parsed = XmlPath(path);
+        List<XmlNode> roots = children;
+        if (parsed.absolute && context != null) { roots = [context.top()]; }
+        List<XmlNode> result = [];
+        int size = parsed.steps.length;
+        if (size == 0) {
+            XmlNode self = context;
+            if (parsed.absolute || context == null) { self = XmlQuery.directChild(roots, "", "", false); }
+            if (self != null && self.kind == "element") { result.add(self); }
+            return result;
+        }
+        // 单个无谓词的名字（例如 //item）无需为每一层分配匹配状态。
+        if (size == 1) {
+            XmlPathStep only = parsed.steps[0];
+            if (only.position == 0 && only.filters.isEmpty) {
+                XmlPathName name = only.element;
+                return XmlQuery.listElements(roots, name.name, name.uri, name.expanded, only.deep, firstOnly);
+            }
+        }
+
+        // 逐层保存本层仍可匹配的步骤与同级计数。即使 //a//b 中 a 嵌套，
+        // 每个 b 也只访问一次，不必对多个子树的结果再排序、去重。
+        XmlPathFrame initial = XmlPathFrame(size);
+        initial.active[0] = true;
+        List<XmlPathFrame> frames = [initial];
+        XmlWalk walk = XmlWalk(roots);
+        bool descend = true;
+        when (walk.advance(descend)) {
+            int depth = walk.depth;
+            if (frames.length <= depth + 1) { frames.add(XmlPathFrame(size)); }
+            XmlPathFrame frame = frames[depth];
+            XmlPathFrame below = frames[depth + 1];
+            bool previous = false;
+            descend = false;
+            for (int i = 0; i < size; i++) {
+                XmlPathStep step = parsed.steps[i];
+                bool active = frame.active[i];
+                bool next = previous || (active && step.deep);
+                below.active[i] = next;
+                below.counts[i] = 0;
+                if (next) { descend = true; }
+                bool matched = active && XmlQuery.matches(step, walk.current);
+                if (matched && step.position > 0) {
+                    int position = frame.counts[i] + 1;
+                    frame.counts[i] = position;
+                    matched = position == step.position;
+                }
+                previous = matched;
+            }
+            if (previous) {
+                result.add(walk.current);
+                if (firstOnly) { return result; }
+            }
+        }
+        return result;
+    }
+}
+
+/// Holds per-parent path matching state for one level of the walk.
+final class XmlPathFrame {
+    /// Flags the path steps eligible to match the current siblings.
+    List<bool> active = [];
+    /// Counts qualifying siblings separately for each positional predicate.
+    List<int> counts = [];
+
+    /// Allocates one inactive flag and zero count per path step.
+    XmlPathFrame(int size) {
+        for (int i = 0; i < size; i++) {
+            this.active.add(false);
+            this.counts.add(0);
+        }
+    }
+}
+
+/// Performs a depth-first walk with an explicit stack and optional subtree pruning.
+/// 非递归先序遍历，按最大深度复用栈；可在上次命中后跳过整棵子树。
+final class XmlWalk {
+    /// Starting siblings at depth zero.
+    private List<XmlNode> roots;
+    /// Ancestors of the current node, indexed by depth.
+    private List<XmlNode> parents = [];
+    /// Next sibling index at each active depth.
+    private List<int> offsets = [0];
+    /// Current depth relative to the starting siblings.
+    int depth = 0;
+    /// Node selected by the most recent successful advance.
+    XmlNode current = null;
+
+    /// Prepares a traversal over the supplied top-level nodes.
+    XmlWalk(this.roots);
+
+    /// Moves to the next node, descending only when requested, and checks parent links along the way.
+    bool advance(bool descend) {
+        if (descend && this.current != null && !this.current.children.isEmpty) {
+            if (this.depth == 0) { this.current.top(); }
+            if (this.parents.length == this.depth) {
+                this.parents.add(this.current);
+                this.offsets.add(0);
+            } else {
+                this.parents[this.depth] = this.current;
+            }
+            this.depth++;
+            this.offsets[this.depth] = 0;
+        }
+        when (this.depth >= 0) {
+            List<XmlNode> items = this.roots;
+            XmlNode parent = null;
+            if (this.depth > 0) {
+                parent = this.parents[this.depth - 1];
+                items = parent.children;
+            }
+            int offset = this.offsets[this.depth];
+            if (offset < items.length) {
+                this.current = items[offset];
+                if (this.current == null || (parent != null && !identical(parent, this.current.parent))) {
+                    throw XmlError("broken XML child link");
+                }
+                this.offsets[this.depth] = offset + 1;
+                return true;
+            }
+            this.depth--;
+        }
+        return false;
+    }
+}

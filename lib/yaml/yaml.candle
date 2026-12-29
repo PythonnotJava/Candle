@@ -1,0 +1,87 @@
+/// Read and write a subset of YAML 1.2 using the core scalar types.
+/// Block and flow collections, quoted strings, block scalars, anchors and aliases are supported.
+/// Use spaces for indentation. Explicit tags and complex keys are outside this subset.
+/// ```candle
+/// import yaml.yaml;
+///
+/// YValue doc = Yaml.parse("name: alice\nage: 30\n");
+/// print(doc.get("name").asStr());      // alice
+/// print(doc.path("servers.0.host").asStr());
+///
+/// String text = Yaml.dump(doc);
+/// ```
+import yaml.types;
+import yaml.scalars;
+import yaml.parser;
+import yaml.flow;
+import yaml.writer;
+
+/// Result of parsing one YAML document.
+class YamlParseResult {
+    /// Parsed node on success.
+    YValue value;
+    /// Captured syntax diagnostic on failure.
+    YamlError error;
+
+    /// Initialize an empty result.
+    YamlParseResult() {
+        this.value = YValue.nullValue();
+        this.error = null;
+    }
+
+    /// Return true when no error was captured.
+    bool valid() => this.error == null;
+}
+
+/// Parse and serialize a subset of YAML 1.2 in Candle.
+class Yaml {
+    /// Read the first document.
+    /// @param text Input stream containing one or more YAML documents.
+    /// @return The first document or a null node for empty input.
+    /// @throws YamlError If a scalar or collection is malformed.
+    static YValue parse(String text) {
+        return YamlParser.parse(text);
+    }
+
+    /// Read a stream of documents.
+    static List<YValue> parseAll(String text) {
+        return YamlParser.parseAll(text);
+    }
+
+    /// Capture a parser diagnostic instead of throwing.
+    static YamlParseResult tryParse(String text) {
+        YamlParseResult result = YamlParseResult();
+        try {
+            result.value = YamlParser.parse(text);
+        } catch (YamlError error) {
+            result.error = error;
+        }
+        return result;
+    }
+
+    /// Read and parse a UTF-8 file.
+    static YValue parseFile(String path) {
+        if (path.isEmpty || !Fs.exists(path) || Fs.isDir(path)) {
+            throw YamlError("cannot read file " + path, 0, 0);
+        }
+        String text = Fs.readText(path);
+        if (text.isEmpty && Fs.size(path) != 0) {
+            throw YamlError("cannot read UTF-8 file " + path, 0, 0);
+        }
+        return YamlParser.parse(text);
+    }
+
+    /// Write a YAML value to text.
+    static String dump(YValue value) {
+        return YamlWriter.dump(value);
+    }
+
+    /// Serialize a value and report whether the file was written.
+    static bool writeFile(String path, YValue value) {
+        return Fs.writeText(path, YamlWriter.dump(value));
+    }
+}
+
+/// Public YAML types and entry points.
+export { Yaml, YamlParseResult, YValue, YKind, YamlError, YamlParser, YamlFlow,
+         YamlWriter, Scalars };

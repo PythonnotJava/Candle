@@ -1,0 +1,124 @@
+import typed_data;
+
+/// Fail a conformance check with its name.
+void verify(bool ok,String message) {
+    if (!ok) { throw StateError(message); }
+}
+
+/// Validate scalar widths, clamping, endianness and shared views.
+void scalars() {
+    List<int> raw=[-5,255,256,300];
+    Uint8List bytes=Uint8List.fromList(raw);
+    verify(bytes[0]==251 && bytes[2]==0 && bytes[3]==44,"byte truncation");
+    Uint8ClampedList clamped=Uint8ClampedList.fromList(raw);
+    verify(clamped[0]==0 && clamped[2]==255 && clamped[3]==255,"saturation");
+    Int8List signed=Int8List.sublistView(bytes);
+    verify(signed[0]==-5 && signed[1]==-1,"sign extension");
+    ByteBuffer buffer=ByteBuffer(32);
+    Int16List i16=buffer.asInt16List();
+    i16[1]=-2;
+    verify(buffer.asUint16List()[1]==65534,"16-bit view");
+    Int32List i32=buffer.asInt32List();
+    i32[0]=-1;
+    verify(buffer.asUint32List()[0]==4294967295,"32-bit view");
+    Uint64List u64=buffer.asUint64List();
+    u64[1]=-1;
+    verify(buffer.asInt64List()[1]==-1,"64-bit bit pattern");
+    verify(u64.unsignedText(1)=="18446744073709551615","unsigned display");
+    ByteData data=ByteData.view(buffer);
+    data.setUint32(1,16909060);
+    verify(data.getUint8(1)==1 && data.getUint32(1,endian:Endian.little)==67305985,"unaligned byte order");
+    data.setInt16(7,-17,endian:Endian.little);
+    verify(data.getInt16(7,endian:Endian.little)==-17,"signed unaligned");
+    data.setFloat32(9,3.25);
+    verify(data.getUint32(9)==1078984704,"binary32");
+    data.setFloat64(13,-54.125,endian:Endian.little);
+    verify(data.getFloat64(13,endian:Endian.little)==-54.125,"binary64");
+    Float32List a=Float32List(11);
+    a.fillRange(1,10,2.5);
+    Float64List b=Float64List(4);
+    b.fillRange(0,4,0.25);
+    verify(a.sum()==22.5 && b.sum()==1.0,"floating reductions");
+    List<double> samples=[4.5,8.5,1.0];
+    Float64List pack=Float64List.fromList(samples);
+    Float64List part=Float64List.sublistView(pack,start:1);
+    part.scaleInPlace(2.0);
+    verify(pack.sum()==23.5 && Float32List.fromList(samples).sum()==14.0,"bulk floating kernels");
+    verify(Int16List.fromList(raw).sum()==806,"signed reduction");
+}
+
+/// Return only a view so the allocation must survive the original list.
+Uint8List transientView() {
+    Uint8List original=Uint8List(80);
+    original.fillRange(0,80,42);
+    return Uint8List.sublistView(original,start:7,end:37);
+}
+
+/// Confirm view boundaries, overlap handling and independent copies.
+void ranges() {
+    Uint8List live=transientView();
+    for (int n=0;n<25;n++) { Uint8List scratch=Uint8List(128); scratch[0]=n; }
+    verify(live.sum()==1260,"lifetime of view");
+    Uint8List a=Uint8List(16);
+    for (int i=0;i<16;i++) { a[i]=i; }
+    Uint8List v=Uint8List.sublistView(a,start:2,end:12);
+    Uint8List c=v.sublist(0,4);
+    v[0]=238;
+    verify(a[2]==238 && c[0]==2 && v.offsetInBytes==2 && v.lengthInBytes==10,"view vs copy");
+    v.setRange(1,10,v);
+    verify(v[1]==238 && v[2]==3 && v[9]==10,"overlapping copy");
+    ByteData sub=ByteData.sublistView(v,start:2,end:8);
+    sub.setUint16(0,258);
+    verify(a[4]==1 && a[5]==2,"nested view");
+    int rejected=0;
+    try { v[-1]=0; } catch (RangeError e) { verify(e.message.length>0,"range diagnostic"); rejected++; }
+    try { v[10]=0; } catch (RangeError e) { rejected++; }
+    try { sub.getUint16(5); } catch (RangeError e) { rejected++; }
+    try { Uint32List.view(a.buffer,offsetInBytes:1,length:1); } catch (RangeError e) { rejected++; }
+    try { Float64List(-2); } catch (RangeError e) { rejected++; }
+    try { Uint64List(9223372036854775807); } catch (RangeError e) { rejected++; }
+    try { Uint16List.sublistView(a,start:2,end:5); } catch (RangeError e) { rejected++; }
+    verify(rejected==7,"rejected accesses "+rejected.toString());
+    BytesBuilder bb=BytesBuilder(capacity:1);
+    bb.addByte(9);
+    bb.add(v);
+    bb.addList([1,2,3]);
+    verify(bb.length==14,"builder size");
+    Uint8List snap=bb.toBytes();
+    Uint8List out=bb.takeBytes();
+    out[0]=7;
+    bb.addByte(90);
+    verify(out[1]==238 && bb.length==1 && snap[0]==9 && out[0]==7,"builder transfer");
+}
+
+/// Verify arithmetic and packed vector layouts across ordinary and reflected accesses.
+void vectors() {
+    Float64x4List values=Float64x4List(9);
+    Float64x4 a=Float64x4(1.0,2.0,3.0,4.0);
+    values.fillRange(0,9,a);
+    Float64x4 b=values[8]+a;
+    verify(values.lengthInBytes==288 && b.dot(a)==60.0 && b[3]==8.0,"double four");
+    Float64List lanes=Float64List.sublistView(values,start:1,end:3);
+    lanes[2]=17.0;
+    verify(values[1].z==17.0 && values[2].z==3.0,"vector alias");
+    Float64x2List pairs=values.buffer.asFloat64x2List();
+    verify(pairs[0].y==2.0 && pairs[1].x==3.0,"paired doubles");
+    values.scaleInPlace(2.0);
+    verify(values[1].z==34.0 && pairs[0].x==2.0,"bulk lane multiply");
+    Float32x4List floats=Float32x4List(1);
+    floats[0]=Float32x4.splat(16777217.0);
+    verify(floats[0].x==16777216.0,"binary32 rounding");
+    Int32x4List ints=Int32x4List(2);
+    ints[0]=Int32x4(255,0,128,2147483647);
+    ints[1]=ints[0]+Int32x4.splat(1);
+    verify(ints[1].w==-2147483648 && ints[1].shuffle(2,1,0,3).x==129,"int32 lanes");
+}
+
+/// Run on both supported execution backends.
+int main() {
+    scalars();
+    ranges();
+    vectors();
+    print("typed-data-ok");
+    return 0;
+}

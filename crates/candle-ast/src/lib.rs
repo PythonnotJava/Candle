@@ -187,6 +187,11 @@ pub struct TypeRef {
     pub span: Span,
 }
 
+/// Prefix for a nullable type argument in a specialized name. A prefix keeps
+/// List<T?> distinct from List<T>? and cannot be confused with a trailing
+/// underscore in a user identifier. Dollar signs are legal in LLVM symbols.
+pub const NULLABLE_TYPE_PREFIX: &str = "$nullable$";
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Name {
     pub text: String,

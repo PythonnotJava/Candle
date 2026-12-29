@@ -1,0 +1,58 @@
+// candlec run spec/examples/mcp/server.candle --mcp --transport stdio
+import mcp;
+import plant;
+
+// 仅转发参数，工具说明、参数说明和返回说明沿用 plant.candle 的 operatingCost。
+@registerWrapper(name: "estimate_cost", timeout: 1000)
+double estimateCost(int machines, double speed) => operatingCost(machines, speed);
+
+/// 创建生产计划。句柄空闲 30 分钟后过期。
+/// @param demand 最低产量，大于 0 且不超过 75
+/// @return 后续工具使用的模型 ID
+@register(name: "create_plant")
+Handle<Plant> createPlant(double demand) {
+    return Handle<Plant>(Plant(demand), ttl: 1800000);
+}
+
+/// 设置检修期间的开机台数。
+/// @param model create_plant 返回的模型 ID
+/// @param count 固定开机台数，取 1 到 5，传 0 恢复自动选择
+/// @throws MathRangeError 台数越界或不足以满足最低产量
+@register(name: "set_machines")
+void setMachines(Handle<Plant> model, int count) {
+    model.value.setMachines(count);
+}
+
+/// 在当前生产计划下，求满足产量要求的最低成本方案。
+/// @param model create_plant 返回的模型 ID
+/// @param threads SCIP 工作线程上限，取 1 到 16，默认 1
+/// @return 最优开机台数、单台转速和总成本
+/// @throws MathRangeError 线程数无效或未取得通过验证的最优解
+@register(name: "solve_plant", timeout: 30000)
+Plan solvePlant(Handle<Plant> model, {int threads = 1}) {
+    Mcp.progress(0.0, 1.0, "开始求解");
+    Plan result = model.value.solve(threads);
+    Mcp.progress(1.0, 1.0, "已验证最优解");
+    return result;
+}
+
+/// 释放生产计划。释放后该 ID 失效。
+/// @param model create_plant 返回的模型 ID
+@register(name: "close_plant")
+void closePlant(Handle<Plant> model) {
+    model.close();
+}
+
+// 普通运行走 main。使用 --mcp 时由编译器生成服务入口，跳过 main。
+int main() {
+    Handle<Plant> model = createPlant(15.0);
+    try {
+        print(estimateCost(4, 3.75));
+        print(solvePlant(model).cost);
+        setMachines(model, 3);
+        print(solvePlant(model, threads: 2).cost);
+    } final {
+        closePlant(model);
+    }
+    return 0;
+}

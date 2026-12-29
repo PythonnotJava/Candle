@@ -1,6 +1,0 @@
-import math alias math;
-
-int main() {
-    print(math.square(12));
-    return 0;
-}

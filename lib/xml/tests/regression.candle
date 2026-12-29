@@ -1,0 +1,128 @@
+/// XML 的双后端回归，覆盖解析、流式读取、编辑和错误路径。
+import xml;
+
+void verifyXml(bool ok, String label) {
+    if (!ok) { throw XmlError(label); }
+}
+
+void rejectXml(String source) {
+    XmlParseResult result = Xml.tryParse(source);
+    verifyXml(!result.valid() && result.document == null && result.error != null, "accepted " + source);
+    verifyXml(result.error.line >= 1 && result.error.column >= 1 && !result.error.message.isEmpty, "bad diagnostic");
+}
+
+void xmlParsing() {
+    String source = "<?xml version='1.0' standalone='no'?>"
+        + "<!DOCTYPE r [<!ENTITY who 'Candle'><!ENTITY hi 'Hello, &who;!'>]>"
+        + "<?view compact?><r xmlns='urn:r' xmlns:a='urn:a' a:id='3' id='4'>"
+        + "<!--note--><a:p>&hi;<![CDATA[<&>]]>&#x1F600;&#65;</a:p><empty xmlns=''/></r>";
+    XmlDocument d = Xml.parse(source);
+    verifyXml(d.hasDeclaration && d.version == "1.0" && d.standalone == "no", "declaration");
+    verifyXml(d.children[0].kind == "doctype" && d.children[1].name == "view", "prolog");
+    verifyXml(d.root.namespaceUri == "urn:r" && d.root.children[0].kind == "comment", "root");
+    verifyXml(d.root.attributeNS("urn:a", "id") == "3" && d.root.attributeNS("", "id") == "4", "attribute NS");
+    XmlNode p = d.root.childNS("urn:a", "p");
+    verifyXml(p.text() == "Hello, Candle!<&>😀A" && p.children[1].kind == "cdata", "mixed content");
+    verifyXml(d.first("//{urn:a}p") == p && d.first("//empty").namespaceUri == "", "namespace reset");
+    XmlDocument copy = Xml.parse(d.toXml());
+    verifyXml(copy.text() == d.text() && copy.root.child("a:p").text() == p.text(), "round trip");
+    XmlDocument defaults = Xml.parse("<!DOCTYPE x [<!ATTLIST x color CDATA 'blue' "
+        + "code NMTOKENS #IMPLIED fixed CDATA #FIXED 'ok'>]><x code='  a  b '/>");
+    verifyXml(defaults.root.attribute("color") == "blue" && defaults.root.attribute("code") == "a b"
+        && defaults.root.attribute("fixed") == "ok", "DTD defaults");
+    XmlDocument internal = Xml.parse("<!DOCTYPE r [<!ENTITY % fields '<!ATTLIST r n CDATA \"42\">'>%fields;]><r/>");
+    verifyXml(internal.root.attribute("n") == "42" && Xml.parse(internal.toXml()).root.attribute("n") == "42",
+        "internal parameter entity");
+    XmlDocument lines = Xml.parse("<r a='a\tb&#10;c'>\r\n一\r二&#13;</r>");
+    verifyXml(lines.text() == "\n一\n二\r" && lines.root.attribute("a") == "a b\nc", "XML normalization");
+    verifyXml(Xml.parse(lines.toXml()).text() == lines.text(), "CR preservation");
+    XmlDocument minor = Xml.parse("<?xml version='1.7'?><r/>");
+    verifyXml(minor.version == "1.7" && Xml.parse(minor.toXml()).version == "1.0", "version normalization");
+}
+
+void xmlEditing() {
+    XmlDocument d = XmlDocument();
+    XmlNode root = d.appendElement("inventory");
+    XmlNode first = root.appendElement("item");
+    first.setAttribute("id", "a/b]");
+    first.appendText("<&");
+    XmlNode second = root.appendElement("item");
+    second.setAttribute("id", "2");
+    second.append(XmlNode("cdata", "", "inside]]>end"));
+    verifyXml(d.first("/inventory/item[@id='a/b]']") == first && root.first("item[2]") == second, "path");
+    verifyXml(d.select("//item[@id]").length == 2 && d.first("//missing") == null, "selection");
+    second.append(first);
+    verifyXml(root.elements().length == 1 && first.parent == second, "move");
+    bool cycle = false;
+    try { first.append(root); } catch (XmlError e) { cycle = true; }
+    verifyXml(cycle && first.parent == second, "cycle");
+    verifyXml(Xml.parse(d.toXml()).text() == "inside]]>end<&", "split CDATA");
+    first.setText("new");
+    first.removeAttribute("id");
+    verifyXml(!first.hasAttribute("id") && first.text() == "new", "replace");
+    XmlDocument mixed = Xml.parse("<p>one <b>two</b> three</p>");
+    verifyXml(mixed.toXml(pretty: true) == "<p>one <b>two</b> three</p>", "pretty mixed");
+    bool bad = false;
+    try { mixed.select("//b["); } catch (XmlError e) { bad = true; }
+    verifyXml(bad, "invalid query");
+    XmlDocument mismatch = Xml.parse("<!DOCTYPE first><second/>");
+    bool refused = false;
+    try { mismatch.toXml(); } catch (XmlError e) { refused = true; }
+    verifyXml(refused, "inconsistent DOCTYPE on write");
+}
+
+void xmlStreaming() {
+    String data = "<r>" + "<v>7</v>".repeat(110) + "</r>";
+    XmlReader r = XmlReader(data);
+    int count = 0;
+    for (XmlEvent e in r) {
+        if (e.kind == "start" && e.name == "v") { count++; }
+    }
+    r.close();
+    verifyXml(count == 110 && !r.moveNext(), "batches");
+    XmlReader early = XmlReader(data);
+    verifyXml(early.moveNext(), "early stop");
+    early.close();
+    verifyXml(!early.moveNext(), "closed reader");
+    XmlDocument utf16 = Xml.parseBytes([255,254,60,0,120,0,62,0,45,78,60,0,47,0,120,0,62,0]);
+    verifyXml(utf16.text() == "中", "UTF-16");
+    bool invalid = false;
+    try { Xml.parseBytes([60,120,62,255,60,47,120,62]); }
+    catch (XmlParseError e) { invalid = true; }
+    verifyXml(invalid, "malformed UTF-8");
+}
+
+void xmlFailures() {
+    rejectXml("");
+    rejectXml("<one/><two/>");
+    rejectXml("<r><s></r>");
+    rejectXml("<r a='1' a='2'/>");
+    rejectXml("<r xmlns:a='u' xmlns:b='u' a:k='1' b:k='2'/>");
+    rejectXml("<z:noBinding/>");
+    rejectXml("<r><? ?></r>");
+    rejectXml("<r><?a:b test?></r>");
+    rejectXml("<r>&unknown;</r>");
+    rejectXml("<r>&#0;</r>");
+    rejectXml("<r>bad]]></r>");
+    rejectXml("<r><!--a--b--></r>");
+    rejectXml("<!DOCTYPE x SYSTEM 'external.dtd'><x/>");
+    rejectXml("<!DOCTYPE x [<!ENTITY e SYSTEM 'external.txt'>]><x>&e;</x>");
+    rejectXml("<!DOCTYPE x [<!ENTITY % p SYSTEM 'external.dtd'>%p;]><x/>");
+    rejectXml("<!DOCTYPE x [<!ENTITY % p '<!ELEMENT x ANY>'>%p;]><x>&missing;</x>");
+    rejectXml("<!DOCTYPE x [<!ENTITY loop '&loop;'>]><x>&loop;</x>");
+    XmlParseResult bad = Xml.tryParse("<r>\n <a>\n </b>\n</r>");
+    verifyXml(!bad.valid() && bad.error.line == 3, "line diagnostic");
+    verifyXml(!Xml.tryParse("<r><a/></r>", maxDepth: 1).valid(), "depth limit");
+    verifyXml(!Xml.tryParse("<r><a/></r>", maxNodes: 1).valid(), "node limit");
+    verifyXml(!Xml.tryParse("<r/>", maxBytes: 3).valid(), "byte limit");
+    verifyXml(Xml.tryParse("<r/>", maxBytes: 4).valid(), "exact byte limit");
+}
+
+int main() {
+    xmlParsing();
+    xmlEditing();
+    xmlStreaming();
+    xmlFailures();
+    print("xml-regression-ok");
+    return 0;
+}

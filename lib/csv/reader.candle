@@ -1,0 +1,232 @@
+import csv.types;
+
+/// Read CSV records from an in-memory character buffer.
+class CsvReader {
+    /// Input after removing an optional leading BOM.
+    String source;
+    /// Unicode characters in source order.
+    List<char> chars;
+    /// Zero-based cursor in the character buffer.
+    int pos;
+    /// One-based physical line number, including quoted newlines.
+    int line;
+    /// Dialect used to interpret the input.
+    CsvOptions options;
+
+    /// Normalize the BOM and start at the first record.
+    CsvReader(this.source, this.options) {
+        this.pos = 0;
+        this.line = 1;
+        String text = this.source;
+        if (text.length > 0 && ord(text[0]) == 65279) {
+            // Strip the UTF-8 BOM.
+            text = text.substring(1, text.length);
+        }
+        this.source = text;
+        this.chars = CsvReader.toChars(text);
+    }
+
+    /// Index characters once for sequential scanning.
+    static List<char> toChars(String text) {
+        List<char> out = List<char>();
+        Iterator<char> it = text.iterator();
+        when (it.moveNext()) {
+            out.add(it.current);
+        }
+        return out;
+    }
+
+    // Cursor movement
+
+    /// Skip ignored lines and report whether a record remains.
+    bool hasNext() {
+        this.skipIgnorable();
+        return this.pos < this.chars.length;
+    }
+
+    /// Read one record or return an empty list at EOF.
+    List<String> next() {
+        this.skipIgnorable();
+        if (this.pos >= this.chars.length) {
+            return List<String>();
+        }
+        return this.readRow();
+    }
+
+    /// Collect the remaining records in input order.
+    List<List<String>> readAll() {
+        List<List<String>> rows = List<List<String>>();
+        bool more = true;
+        when (more) {
+            if (this.hasNext()) {
+                rows.add(this.next());
+            } else {
+                more = false;
+            }
+        }
+        return rows;
+    }
+
+    /// Advance past configured comments and empty records.
+    void skipIgnorable() {
+        bool more = true;
+        when (more) {
+            if (this.pos >= this.chars.length) {
+                more = false;
+            } else if (this.options.comment != ""
+                && this.atLineStart()
+                && this.startsWithAt(this.pos, this.options.comment)) {
+                this.skipLine();
+            } else if (this.options.skipEmptyLines && this.atBlankLine()) {
+                this.consumeLineEnd();
+            } else {
+                more = false;
+            }
+        }
+    }
+
+    /// Check whether the cursor follows a record boundary.
+    bool atLineStart() {
+        if (this.pos == 0) {
+            return true;
+        }
+        char previous = this.chars[this.pos - 1];
+        return previous == '\n' || previous == '\r';
+    }
+
+    /// Check for a line terminator at the current cursor.
+    bool atBlankLine() {
+        char c = this.chars[this.pos];
+        return c == '\n' || c == '\r';
+    }
+
+    /// Compare a prefix without allocating a substring.
+    bool startsWithAt(int at, String needle) {
+        int n = needle.length;
+        if (at + n > this.chars.length) {
+            return false;
+        }
+        int i = 0;
+        when (i < n) {
+            if (this.chars[at + i] != needle[i]) {
+                return false;
+            }
+            i = i + 1;
+        }
+        return true;
+    }
+
+    /// Consume CR, LF or CRLF as one physical newline.
+    void consumeLineEnd() {
+        char c = this.chars[this.pos];
+        this.pos = this.pos + 1;
+        if (c == '\r' && this.pos < this.chars.length && this.chars[this.pos] == '\n') {
+            this.pos = this.pos + 1;
+        }
+        this.line = this.line + 1;
+    }
+
+    /// Skip a whole comment and its line ending.
+    void skipLine() {
+        when (this.pos < this.chars.length) {
+            char c = this.chars[this.pos];
+            if (c == '\n' || c == '\r') {
+                this.consumeLineEnd();
+                return;
+            }
+            this.pos++;
+        }
+    }
+
+    // Record parsing
+
+    /// Read fields until a record terminator or EOF.
+    List<String> readRow() {
+        List<String> row = List<String>();
+        bool more = true;
+        when (more) {
+            String field = this.readField();
+            row.add(field);
+            // Ignore post-quote padding without inventing a second field.
+            when (this.pos < this.chars.length) {
+                char c = this.chars[this.pos];
+                if (c == this.options.delimiter || c == '\n' || c == '\r') { break; }
+                this.pos++;
+            }
+            if (this.pos >= this.chars.length) { break; }
+            if (this.chars[this.pos] == this.options.delimiter) {
+                this.pos++;
+            } else {
+                this.consumeLineEnd();
+                more = false;
+            }
+        }
+        return row;
+    }
+
+    /// Choose quoted or plain decoding at the current field boundary.
+    String readField() {
+        if (this.pos >= this.chars.length) {
+            return "";
+        }
+        if (this.chars[this.pos] == this.options.quote) {
+            return this.readQuoted();
+        }
+        int start = this.pos;
+        bool more = true;
+        when (more) {
+            if (this.pos >= this.chars.length) {
+                more = false;
+            } else {
+                char c = this.chars[this.pos];
+                if (c == this.options.delimiter || c == '\n' || c == '\r') {
+                    more = false;
+                } else {
+                    this.pos = this.pos + 1;
+                }
+            }
+        }
+        String value = this.source.substring(start, this.pos);
+        if (this.options.trimSpaces) {
+            value = value.trim();
+        }
+        return value;
+    }
+
+    /// Decode doubled quotes and keep whitespace and embedded line endings intact.
+    String readQuoted() {
+        this.pos = this.pos + 1;   // Consume the opening quote.
+        List<String> buffer = List<String>();
+        bool closed = false;
+        bool more = true;
+        when (more) {
+            if (this.pos >= this.chars.length) {
+                more = false;
+            } else {
+                char c = this.chars[this.pos];
+                if (c == this.options.quote) {
+                    if (this.pos + 1 < this.chars.length
+                        && this.chars[this.pos + 1] == this.options.quote) {
+                        // Two adjacent quotes encode one literal quote.
+                        buffer.add("" + this.options.quote);
+                        this.pos = this.pos + 2;
+                    } else {
+                        this.pos = this.pos + 1;
+                        closed = true;
+                        more = false;
+                    }
+                } else {
+                    if (c == '\r' || (c == '\n' && this.chars[this.pos - 1] != '\r')) {
+                        this.line = this.line + 1;
+                    }
+                    buffer.add("" + c);
+                    this.pos = this.pos + 1;
+                }
+            }
+        }
+        if (!closed) {
+            throw CsvError("unterminated quoted field", this.line, 1);
+        }
+        return stringJoin(buffer, "");
+    }
+}

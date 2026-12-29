@@ -1,0 +1,15 @@
+import typed_data;
+import zlib;
+
+/// Flush the first chunk early, then let a decoder verify the final gzip trailer.
+int main() {
+    ZlibEncoder encoder = ZlibEncoder(format:ZlibFormat.gzip, level:6);
+    ZlibDecoder decoder = ZlibDecoder(format:ZlibFormat.auto);
+    BytesBuilder output = BytesBuilder();
+    output.add(decoder.add(encoder.add(Uint8List.fromUtf8("Hello, "))));
+    output.add(decoder.add(encoder.flush()));
+    Uint8List last = encoder.finish(input:Uint8List.fromUtf8("Candle!"));
+    output.add(decoder.finish(input:last));
+    print(output.takeBytes().toUtf8());
+    return 0;
+}

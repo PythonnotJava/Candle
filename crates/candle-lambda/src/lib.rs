@@ -483,6 +483,11 @@ fn mark_cell_types(block: &Block, env: &mut HashMap<String, TypeRef>) {
 fn promote_mutable_captures(block: &mut Block, env: &HashMap<String, TypeRef>) {
     let mut promoted = HashSet::new();
     collect_mutated_captures_in_block(block, env, &mut promoted);
+    // Only actual mutable slots in this scope can own a promoted cell. In
+    // particular, a callback must not turn a final binding into a writable one.
+    promoted.retain(|name| block.statements.iter().any(|s| matches!(s,
+        Statement::Variable(v) if &v.name.text == name && v.initializer.is_some()
+            && matches!(v.binding, BindingKind::Mutable | BindingKind::Inferred))));
     if promoted.is_empty() {
         return;
     }
@@ -522,17 +527,33 @@ fn collect_mutated_captures_in_block(
     env: &HashMap<String, TypeRef>,
     out: &mut HashSet<String>,
 ) {
-    for statement in &block.statements {
-        if let Statement::Variable(variable) = statement {
-            if let Some(Expression::Lambda {
-                body, parameters, ..
-            }) = &variable.initializer
-            {
+    // Inline callbacks are expressions inside calls (including named
+    // arguments). They share the same capture semantics as local lambdas.
+    fn inspect(e: &Expression, env: &HashMap<String, TypeRef>, out: &mut HashSet<String>) {
+        match e {
+            Expression::Lambda { body, parameters, .. } => {
                 let locals = declared_names(body, parameters);
                 collect_mutated_names_block(body, &locals, env, out);
             }
+            Expression::Call { arguments, .. } => {
+                for arg in arguments { inspect(arg, env, out); }
+            }
+            Expression::NamedArgument { value, .. }
+            | Expression::Group { expression: value, .. }
+            | Expression::Await { expression: value, .. }
+            | Expression::Assignment { value, .. } => inspect(value, env, out),
+            _ => {}
         }
+    }
+    for statement in &block.statements {
         match statement {
+            Statement::Variable(v) => {
+                if let Some(e) = &v.initializer { inspect(e, env, out); }
+            }
+            Statement::Expression(v) => inspect(&v.expression, env, out),
+            Statement::Return(v) => {
+                if let Some(e) = &v.value { inspect(e, env, out); }
+            }
             Statement::Block(value) => collect_mutated_captures_in_block(value, env, out),
             Statement::If(value) => {
                 collect_mutated_captures_in_block(&value.then_branch, env, out);
@@ -744,8 +765,14 @@ fn rewrite_promoted_expr(
                 rewrite_promoted_expr(value, promoted, env, false);
             }
         }
-        Expression::Lambda { body, .. } => rewrite_promoted_outer_block(body, promoted, env, true),
-        Expression::Group {
+        Expression::Lambda { body, parameters, .. } => {
+            let locals = declared_names(body, parameters);
+            let captured = promoted.difference(&locals).cloned().collect();
+            rewrite_promoted_outer_block(body, &captured, env, true);
+        }
+        Expression::NamedArgument { value, .. }
+        | Expression::Await { expression: value, .. }
+        | Expression::Group {
             expression: value, ..
         }
         | Expression::Unary { operand: value, .. }

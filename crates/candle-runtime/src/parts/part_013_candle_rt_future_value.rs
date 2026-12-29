@@ -787,7 +787,7 @@ fn instance_field(object: *mut CandleObject, index: usize) -> Option<u64> {
         | ObjectPayload::HttpResponse { .. }
         | ObjectPayload::FileHandle { .. }
         | ObjectPayload::AtomicInt { .. }
-        | ObjectPayload::Array(_) => None,
+        | ObjectPayload::NativeResource(_) | ObjectPayload::NativeBytes(_) | ObjectPayload::Array(_) => None,
     }
 }
 
@@ -821,7 +821,7 @@ fn set_instance_field(object: *mut CandleObject, index: usize, value: u64) {
         | ObjectPayload::HttpResponse { .. }
         | ObjectPayload::FileHandle { .. }
         | ObjectPayload::AtomicInt { .. }
-        | ObjectPayload::Array(_) => {}
+        | ObjectPayload::NativeResource(_) | ObjectPayload::NativeBytes(_) | ObjectPayload::Array(_) => {}
     }
 }
 

@@ -17,6 +17,7 @@ candle-semantic.workspace = true
 candle-interpreter.workspace = true
 candle-cir.workspace = true
 candle-codegen-llvm.workspace = true
+candle-codegen-wasm.workspace = true
 candle-toolchain.workspace = true
 candle-generics.workspace = true
 candle-types.workspace = true

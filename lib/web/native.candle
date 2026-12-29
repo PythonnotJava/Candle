@@ -1,0 +1,119 @@
+/// Return the document body, create an element, or select the first match.
+ellipsis Object? cweb_element(int operation, String name);
+/// Read a DOM field, attribute, style declaration or document title.
+ellipsis String cweb_dom_read(Object? node, int operation, String key);
+/// Change a DOM attribute, property, style or document title.
+ellipsis void cweb_dom_write(Object? node, int operation, String key, String value);
+/// Append, remove, clear, focus or click an element.
+ellipsis void cweb_tree(Object node, int operation, Object? child);
+/// Register a managed callback on the browser's event loop.
+ellipsis int cweb_listen(Object node, String name, bool once, void Function(Object) handler);
+/// Read a text property captured during dispatch.
+ellipsis String cweb_event_text(Object event, int field);
+/// Read a numeric property captured during dispatch.
+ellipsis double cweb_event_number(Object event, int field);
+/// Read the primary, auxiliary or secondary mouse button code.
+ellipsis int cweb_event_button(Object event);
+/// Affect propagation while the original event is live.
+ellipsis void cweb_event_action(Object event, bool stop);
+/// Test a live subscription or cancel it and release the retained callback.
+ellipsis bool cweb_subscription(int id, bool cancel);
+/// Schedule a timer callback without blocking the browser.
+ellipsis int cweb_timer(int milliseconds, bool repeat, void Function() handler);
+/// Request an animation frame with a high-resolution timestamp in milliseconds.
+ellipsis int cweb_frame(void Function(double) handler);
+/// Read one browser storage entry, or null for an absent key.
+ellipsis String? cweb_storage_get(bool session, String key);
+/// Change one entry or clear the selected storage area.
+ellipsis void cweb_storage_write(bool session, int operation, String key, String value);
+/// Draw a path, rectangle, or text run using a canvas's current 2D context.
+ellipsis void cweb_draw(Object node, int operation, double x, double y, double w, double h, double extra, String text);
+/// Read a measured text width or the current pixel ratio.
+ellipsis double cweb_measure(Object? node, String text);
+/// Allocate a native browser Headers object.
+ellipsis Object cweb_headers();
+/// Assign a validated HTTP header.
+ellipsis void cweb_header_set(Object headers, String name, String value);
+/// Start a Fetch request and complete the returned future on the main thread.
+ellipsis Future<Object> cweb_fetch(String method, String url, String body, String contentType, Object? headers, int timeoutMs);
+/// Start a cancellable Fetch request with an explicit completion callback.
+ellipsis int cweb_fetch_callback(String method, String url, String body, String contentType,
+    Object? headers, int timeoutMs, void Function(Object) callback);
+/// Return the HTTP response status, or zero for a transport failure.
+ellipsis int cweb_response_status(Object response);
+/// Read a buffered response property or an individual HTTP header.
+ellipsis String cweb_response_text(Object response, int field, String key);
+
+/// Call an explicitly registered JavaScript host function by name.
+ellipsis Future<String> cweb_invoke(String name, String input);
+
+/// Upload a byte view and choose a buffered response or streaming body.
+ellipsis Future<Object> cweb_binary_fetch(String method, String url, Object? storage,
+    int offset, int length, String contentType, Object? headers, int timeoutMs, bool stream);
+/// Copy the buffered response into a fresh typed_data allocation.
+ellipsis Object cweb_response_bytes(Object response);
+/// Read one chunk on demand. A null allocation marks EOF.
+ellipsis Future<Object?> cweb_stream_read(Object response, int timeoutMs);
+/// Abort the underlying request and close its reader.
+ellipsis void cweb_stream_cancel(Object response);
+
+/// Test whether the browser offers origin-private file storage.
+ellipsis bool cweb_has_opfs();
+/// Read, write, inspect or remove an origin file, or read a selected file.
+ellipsis Future<Object?> cweb_file(int operation, String path, Object? input, int offset, int length);
+/// Name of a file selected via a file input, or null.
+ellipsis String? cweb_file_name(Object node, int index);
+/// Request a Blob download in a browser gesture handler.
+ellipsis void cweb_download(String name, String contentType, Object storage, int offset, int length);
+
+/// Create a browser WebSocket with an optional subprotocol.
+ellipsis Object cweb_socket(String url, String protocol);
+/// Subscribe to events that carry no payload.
+ellipsis int cweb_socket_event(Object socket, int kind, void Function() handler);
+/// Subscribe to decoded text frames.
+ellipsis int cweb_socket_text(Object socket, void Function(String) handler);
+/// Subscribe to packed binary frames.
+ellipsis int cweb_socket_bytes(Object socket, void Function(Object) handler);
+/// Send a UTF-8 text frame.
+ellipsis void cweb_socket_send(Object socket, String text);
+/// Send one binary frame from the exact visible byte range.
+ellipsis void cweb_socket_send_bytes(Object socket, Object storage, int offset, int length);
+/// Start the WebSocket close handshake.
+ellipsis void cweb_socket_close(Object socket, int code, String reason);
+/// Read the socket state, queued bytes or close code.
+ellipsis int cweb_socket_number(Object socket, int field);
+/// Read the URL, negotiated protocol or close reason.
+ellipsis String cweb_socket_string(Object socket, int field);
+/// Read the current page URL, origin or one query parameter.
+ellipsis String? cweb_location(int field, String key);
+/// Start an integer export in an isolated worker with a millisecond deadline.
+ellipsis Future<int> cweb_compute(String function, List<int> args, int timeoutMs);
+/// Terminate a pending compute worker and fail its Future exactly once.
+ellipsis bool cweb_compute_cancel(Object task);
+
+/// Submit a packed call without exposing the Wasm heap to another realm.
+ellipsis Future<Object> cweb_submit(String name, Object bytes, int offset, int length, int timeoutMs, int priority, void Function(double) progress);
+/// Attach the typed result Future to its cancellable byte transfer.
+ellipsis void cweb_link_job(Object decoded, Future<Object> transfer);
+/// Retrieve this worker's current input packet.
+ellipsis Object cweb_worker_input();
+/// Stage a result for transfer after the entry point has returned successfully.
+ellipsis void cweb_publish(Object storage, int offset, int length);
+/// Configure the page's pool of dedicated computation Workers.
+ellipsis void cweb_pool_size(int count);
+/// Send progress to the calling page.
+ellipsis void cweb_progress(double fraction);
+
+/// Test for an API without prompting or acquiring a handle.
+ellipsis bool cweb_supports(String feature);
+/// Request an explicit browser resource on the page thread.
+ellipsis Future<Object> cweb_request(String kind, String option);
+/// Execute a string or byte input action on a browser handle.
+ellipsis Future<String> cweb_action(Object? owner, Object? target, String op, String text, Object? bytes, int offset, int length, int index);
+/// Read a packed byte range from an authorized device.
+ellipsis Future<Object> cweb_device_read(Object owner, int index, int length);
+/// Read a browser-provided device label.
+ellipsis String cweb_device_name(Object owner);
+
+/// Transfer raw Panum slots into or out of the active packet.
+ellipsis void cweb_array_copy(Array<double> values, Object storage, int offset, bool decode);

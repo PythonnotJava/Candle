@@ -1,0 +1,85 @@
+import typed_data;
+import wasm.native;
+import wasm.types;
+
+/// Checked access to an exported WebAssembly memory. Offsets and lengths are bytes.
+final class WasmMemory {
+    /// Managed owner retained across guest memory growth.
+    final Object handle;
+    /// Export name of the memory.
+    final String name;
+    /// Select a memory by name. Operations resolve it afresh on every access.
+    WasmMemory(this.handle, this.name);
+
+    /// Return the current length in bytes.
+    int byteLength() => WasmResult.number(cw_access(this.handle, this.name, 0, 0, 0));
+
+    /// Return the current number of 64 KiB pages.
+    int pages() => this.byteLength() ~/ 65536;
+
+    /// Grow by a count of pages and return the previous page count.
+    int grow(int count) => WasmResult.number(cw_access(this.handle, this.name, 1, 0, count));
+
+    /// Copy an entire typed view, excluding bytes outside the view.
+    void writeBytes(int offset, Uint8List bytes) {
+        WasmResult.check(cw_transfer(this.handle, this.name, offset, bytes.buffer.storage,
+            bytes.offsetInBytes, bytes.length, true));
+    }
+
+    /// Copy into a caller-owned byte view without allocating another buffer.
+    void readInto(int offset, Uint8List bytes) {
+        WasmResult.check(cw_transfer(this.handle, this.name, offset, bytes.buffer.storage,
+            bytes.offsetInBytes, bytes.length, false));
+    }
+
+    /// Return an independent snapshot that remains valid after close or growth.
+    Uint8List readBytes(int offset, int length) {
+        if (length < 0 || offset < 0 || offset > this.byteLength() - length) {
+            throw WasmError("memory read outside guest range");
+        }
+        Uint8List bytes = Uint8List(length);
+        this.readInto(offset, bytes);
+        return bytes;
+    }
+
+    /// Read a little-endian 32-bit signed value.
+    int getInt32(int offset) {
+        ByteData bytes = ByteData.sublistView(this.readBytes(offset, 4));
+        return bytes.getInt32(0, endian:Endian.little);
+    }
+
+    /// Write a little-endian 32-bit value.
+    void setInt32(int offset, int value) {
+        ByteData bytes = ByteData(4);
+        bytes.setInt32(0, value, endian:Endian.little);
+        this.writeBytes(offset, Uint8List.sublistView(bytes));
+    }
+}
+
+/// A named numeric global, subject to its WebAssembly type and mutability.
+final class WasmGlobal {
+    /// Instance owning the global.
+    final Object handle;
+    /// Exported global name.
+    final String name;
+    /// Select an exported global.
+    WasmGlobal(this.handle, this.name);
+    /// Read the current value with its original type.
+    WasmValue get() => WasmValue.at(WasmResult.check(cw_access(this.handle, this.name, 2, 0, 0)), 0);
+    /// Set a mutable global, rejecting mismatched types.
+    void set(WasmValue value) {
+        WasmResult.check(cw_access(this.handle, this.name, 3, value.kind, value.bits));
+    }
+}
+
+/// Read metadata about an exported reference table.
+final class WasmTable {
+    /// Instance owning the table.
+    final Object handle;
+    /// Exported table name.
+    final String name;
+    /// Select an exported table.
+    WasmTable(this.handle, this.name);
+    /// Return the current number of table entries.
+    int size() => WasmResult.number(cw_access(this.handle, this.name, 4, 0, 0));
+}

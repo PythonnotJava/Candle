@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="icon" href="data:,">
+  <title>Candle</title>
+  <style>
+    #candle-output { white-space: pre-wrap; overflow-wrap: anywhere; font: 15px/1.6 ui-monospace, monospace }
+    #candle-output:empty { display: none }
+  </style>
+</head>
+<body>
+<pre id="candle-output" aria-live="polite"></pre>
+__HOST_SCRIPT__
+<script>
+"use strict";
+const Candle = window.Candle = { exports: Object.create(null), exitCode: null };
+const hostImports = new Map();
+Candle.register = (name, fn) => {
+  if (typeof name !== "string" || !name || typeof fn !== "function")
+    throw new TypeError("Expected a name and a function");
+  hostImports.set(name, fn);
+  return () => hostImports.get(name) === fn && hostImports.delete(name);
+};
+Candle.invoke = (name, input) => {
+  const fn = hostImports.get(name);
+  if (!fn) throw new Error("Unknown Candle host function: " + name);
+  return fn(input);
+};
+const workers = __CANDLE_THREADS__;
+const isolated = window.crossOriginIsolated && typeof SharedArrayBuffer === "function" && typeof Worker === "function";
+Candle.threads = isolated ? workers : 1;
+const output = document.getElementById("candle-output");
+let started, finished, failed, rejected;
+Candle.ready = new Promise((resolve, reject) => { started = resolve; rejected = reject; });
+Candle.done = new Promise((resolve, reject) => { finished = resolve; failed = reject; });
+function log(text) { output.append(document.createTextNode(String(text) + "\n")); }
+function fatal(error) {
+  const message = String(error);
+  log(message);
+  console.error(message);
+  rejected(error);
+  failed(error);
+}
+// A separate root is owned by each argument and by a returned string.
+// Retake the heap view after every call that can grow linear memory.
+function bindExport(wasm, name, signature) {
+  if (!signature) return wasm[name];
+  const [inputs, output] = signature;
+  const encoder = new TextEncoder(), decoder = new TextDecoder("utf-8", {ignoreBOM:true});
+  return (...args) => {
+    if (args.length !== inputs.length) throw new TypeError("Wrong argument count for " + name);
+    const roots = [];
+    try {
+      for (let i = 0; i < inputs.length; i++) {
+        if (!inputs[i]) continue;
+        if (typeof args[i] !== "string") throw new TypeError("Expected a string for " + name);
+        const data = encoder.encode(args[i]);
+        const addr = wasm.candle_string_alloc(data.length);
+        if (!addr) throw new RangeError("String is too large");
+        Module.cwHeap().set(data, addr);
+        args[i] = wasm.candle_string_adopt(addr, data.length);
+        roots.push(args[i]);
+      }
+      const result = wasm[name](...args);
+      if (!output) return result;
+      roots.push(result);
+      const addr = wasm.candle_string_bytes(result);
+      const count = Number(wasm.candle_string_length(result));
+      return decoder.decode(Module.cwHeap().slice(addr, addr + count));
+    } finally {
+      for (const ref of roots) wasm.candle_string_drop(ref);
+    }
+  };
+}
+var Module = {
+  INITIAL_MEMORY: (12 + Candle.threads) * 1048576,
+  candleThreads: Candle.threads,
+  candleScriptURL: new URL(Candle.threads > 1 ? 'main.mt.js' : 'main.js', location.href).href,
+  candleWorkers: __CANDLE_WORKERS__,
+  parallelWorkers: __PARALLEL_WORKERS__,
+  candleExports: __CANDLE_EXPORTS__,
+  candleIntArity: __CANDLE_INT_ARITY__,
+  print(text) { log(text); console.log(text); },
+  printErr(text) { log(text); console.error(text); },
+  onAbort: fatal,
+  candleComplete(code) {
+    Candle.exitCode = code;
+    finished(code);
+  },
+  onRuntimeInitialized() {
+    try {
+      Candle.module = Module;
+      const wasm = Module.cwInstance();
+      const strings = new Map(Object.entries(__CANDLE_STRINGS__));
+      for (const name of Module.candleExports) Candle.exports[name] = bindExport(wasm, name, strings.get(name));
+      window.dispatchEvent(new Event("candle:init"));
+      const code = __CANDLE_HAS_MAIN__ ? wasm.candle_start() : 0;
+      started(Candle);
+      if (!Module.candlePending) Module.candleComplete(code);
+    } catch (error) { fatal(error); }
+  }
+};
+__HOST_INIT__
+__CANDLE_POOL__
+__CANDLE_DEVICES__
+if (location.protocol === "file:") {
+  fatal("Serve this directory over HTTP or HTTPS to load the WebAssembly module.");
+} else {
+  const script = document.createElement("script");
+  script.src = Module.candleScriptURL;
+  script.onerror = () => fatal("Cannot load " + script.src);
+  document.body.append(script);
+}
+</script>
+</body>
+</html>

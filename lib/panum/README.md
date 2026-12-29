@@ -1,10 +1,9 @@
 # Panum 数值计算
 
-Candle 自动加载 [Array<double>](array_bootstrap.candle)。统计和线性代数需要分别导入 `panum.stats_bootstrap` 与 `panum.linalg_bootstrap`。当前运行时使用连续、行优先的双精度浮点存储，`DType.Double` 的值为 2。早期设计文档和未带 `_bootstrap` 后缀的原型不代表已实现的接口。
+Candle 自动加载 [Array<double>](array_bootstrap.candle)。用 `import panum;` 加载全部数值模块，或按需导入 `panum.array`、`panum.stats`、`panum.linalg`、`panum.fft` 和 `panum.random`。这些入口和原有的 `_bootstrap` 导入指向同一套实现，可以混用。当前运行时使用连续、行优先的双精度浮点存储，`DType.Double` 的值为 2。
 
 ```candle
-import panum.stats_bootstrap;
-import panum.linalg_bootstrap;
+import panum;
 
 int main() {
     Array<double> x = Array<double>.arange(1.0, 7.0, 1.0);
@@ -24,7 +23,7 @@ int main() {
 | 用途 | 接口 | 约定 |
 |---|---|---|
 | 构造 | `zeros`、`ones`、`full`、`eye`、`from_list`、`from_nested` | 嵌套列表每行长度相同 |
-| 采样 | `arange(start, stop, step)`、`linspace(start, stop, num)` | 前者不含 stop，允许负步长。后者在 num ≥ 2 时包括两端，num 为 1 时仅含 start |
+| 采样 | `arange(start, stop, step)`、`linspace(start, stop, num)` | 前者不含 stop，要求端点和步长有限，允许负步长。后者要求 num 非负，在 num ≥ 2 时包括两端，num 为 1 时仅含 start |
 | 形状与访问 | `shape`、`ndim`、`size`、`dtype`、`get`、`set`、`copy`、`reshape`、`flatten` | 下标从 0 开始，每个维度单独检查。重塑保留元素总数 |
 | 逐元素 | `add`、`sub`、`mul`、`div`、`pow`、`sqrt`、`exp`、`log`、`sin`、`cos` | 两个数组必须同形 |
 | 归约 | `sum`、`mean`、`var`、`std`、`min`、`max`、`argmin`、`argmax` | 全数组归约，返回的索引是行优先扁平下标。样本方差用 `var(ddof: 1)` |
@@ -45,12 +44,22 @@ int main() {
 
 ## 可选模块和限制
 
-[Stats](stats_bootstrap.candle) 提供中位数、加权平均、相关与协方差、线性回归斜率、多项式拟合与求值、双样本 t 统计量、滑动平均和归一化。t 检验返回统计量。滑动平均维护窗口和，时间复杂度为 O(n)。
+[Stats](stats_bootstrap.candle) 提供中位数、加权平均、相关与协方差、线性回归斜率、多项式拟合与求值、双样本 t 统计量、滑动平均和归一化。`Stats.pearson` 要求两组数据各自存在差异，常量输入会抛出 `MathRangeError`。t 检验返回统计量。滑动平均维护窗口和，时间复杂度为 O(n)。
 
-[LinAlg](linalg_bootstrap.candle) 提供矩阵与向量运算、范数、Cholesky、行列式、求解、逆矩阵、矩阵幂、截断级数矩阵指数、奇异值、秩和条件数。最小二乘采用正规方程，适用于条件良好的满列秩输入。奇异值通过单侧 Jacobi 旋转求得。完整 `svd`、`qr`、`eig` 暂不可用，调用时会抛出明确错误。
+[LinAlg](linalg_bootstrap.candle) 提供矩阵与向量运算、范数、Cholesky、行列式、求解、逆矩阵、矩阵幂、截断级数矩阵指数、奇异值、秩和条件数。最小二乘采用正规方程，适用于条件良好的满列秩输入。奇异值通过单侧 Jacobi 旋转求得。`svd`、`qr`、`eig`、`lu`、`eigh` 均已实现：
 
-[FFT](fft_bootstrap.candle) 通过 `import panum.fft_bootstrap;` 加载。实向量的频谱用形状 [n, 2] 分别保存实部和虚部。长度为 2 的幂时使用 radix-2，其他长度用并行分块的直接 DFT，复杂度为 O(n²)。逆变换接受共轭对称的频谱。二维变换、Welch、STFT 和频谱图暂不支持。
+| 分解 | 返回 | 说明 |
+|---|---|---|
+| `lu(A)` | `LuResult(lu, piv, sign)` | 列主元，`P A = L U`，打包在一个 n×n 矩阵里（严格下三角是 L，上三角是 U） |
+| `qr(A)` | `QrResult(q, r)` | Householder，`A = Q R`，支持 m×n |
+| `eigh(A)` | `EighResult(values, vectors)` | 对称矩阵，循环 Jacobi，特征值升序，V 的列是单位特征向量 |
+| `svd(A)` | `SvdResult(u, s, vt)` | 单侧 Jacobi，`A = U diag(s) Vt`，奇异值降序；m≥n 时 U 是 m×n、Vt 是 n×n，m<n 时反之 |
+| `eig(A)` | `EigResult(real, imag, vectors)` | 一般实矩阵：Hessenberg 化 + Wilkinson 位移 QR；复特征值成共轭对出现（`imag` 非零），此时对应特征向量列为零 |
 
-[Random](random_bootstrap.candle) 通过 `import panum.random_bootstrap;` 加载。`Random(seed: 123)` 创建独立的 MINSTD 伪随机序列，适合可重复的数值示例。禁止用于安全凭据。支持均匀、正态、指数、Gamma、Beta、泊松、二项和几何采样，以及洗牌和无放回抽样。离散标量返回 int。由于当前只支持双精度存储，原先草案中的离散数组接口返回 `Array<double>`，其中保存整数值。整数采样区间最大宽度为 2147483646，超过双精度精确整数范围的数值转成数组元素时可能舍入。多线程任务应使用独立的生成器。
+`svd` 的 `s` 长度是 `min(m, n)`，不是补零到 n。`eigh` 只读上三角。
 
-[数组回归](../../examples/panum_regression.candle) · [统计示例](../../examples/panum_stats.candle) · [线性代数示例](../../examples/panum_linalg.candle) · [频谱示例](../../examples/panum_signal.candle) · [随机示例](../../examples/panum_random.candle) · [可复现基准](../../benchmarks/panum/README.md)
+[FFT](fft_bootstrap.candle) 通过 `import panum.fft;` 加载。实向量的频谱用形状 [n, 2] 分别保存实部和虚部。长度为 2 的幂时使用 radix-2，其他长度用并行分块的直接 DFT，复杂度为 O(n²)。逆变换接受共轭对称的频谱。二维变换、Welch、STFT 和频谱图暂不支持。
+
+[Random](random_bootstrap.candle) 通过 `import panum.random;` 加载。`Random(seed: 123)` 创建独立的 MINSTD 伪随机序列，适合可重复的数值示例。禁止用于安全凭据。支持均匀、正态、指数、Gamma、Beta、泊松、二项和几何采样，以及洗牌和无放回抽样。离散标量返回 int。由于当前只支持双精度存储，原先草案中的离散数组接口返回 `Array<double>`，其中保存整数值。整数采样区间最大宽度为 2147483646，超过双精度精确整数范围的数值转成数组元素时可能舍入。多线程任务应使用独立的生成器。
+
+[在线矩阵乘法](https://www.robot-shadow.cn/extend/candle/docs/#matrix) · [并行归约](https://www.robot-shadow.cn/extend/candle/docs/#reduction) · [可复现基准](../../benchmarks/panum/README.md)

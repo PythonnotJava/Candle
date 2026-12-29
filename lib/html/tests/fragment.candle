@@ -1,0 +1,16 @@
+import html;
+
+int main() {
+    HtmlNode doc=Html.parse("<DIV align='center' data-a=\"x>y\"><details open><summary>Title &amp; more</summary><br/>Hi &#x4E2D;&#25991;</details></DIV><!-- hidden -->");
+    if (doc.children.length!=1 || doc.children[0].attr("DATA-a")!="x>y") { return 1; }
+    if (!doc.elements("details")[0].has("open")) { return 2; }
+    if (doc.textContent()!="Title & moreHi 中文") { return 3; }
+    if (Html.parse("<p>A<p>B").children.length!=2) { return 4; }
+    if (Html.decode("&amp;lt; &#0; &unknown;")!="&lt; � &unknown;") { return 5; }
+    if (Html.parse("<script>if (a<b) return 1;</script><b>ok").elements("b")[0].textContent()!="ok") { return 6; }
+    HtmlNode first=Html.firstElement("首 <u>a</u><b>b</b>",2);
+    if (first.end!=10 || first.children.length!=1 || first.children[0].end!=10) { return 7; }
+    if (Html.parse("A<!-- comment -->B").textContent()!="AB") { return 8; }
+    print("html-ok");
+    return 0;
+}

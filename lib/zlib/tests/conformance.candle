@@ -1,0 +1,121 @@
+import typed_data;
+import zlib;
+
+/// Report the failing invariant on either Candle backend.
+void verify(bool condition, String name) {
+    if (!condition) { throw StateError("zlib check failed: " + name); }
+}
+
+/// Test offset handling, standard vectors, combined checksums and embedded NUL.
+void checksums() {
+    Uint8List raw = Uint8List.fromUtf8("x123456789y");
+    Uint8List data = Uint8List.sublistView(raw, start:1, end:10);
+    Uint8List a = Uint8List.sublistView(data, end:4);
+    Uint8List b = Uint8List.sublistView(data, start:4);
+    verify(Zlib.crc32(data) == 3421780262, "CRC-32");
+    verify(Zlib.adler32(data) == 152961502, "Adler-32");
+    verify(Zlib.crc32(b, initial:Zlib.crc32(a)) == Zlib.crc32(data), "incremental CRC");
+    verify(Zlib.adler32(b, initial:Zlib.adler32(a)) == Zlib.adler32(data), "incremental Adler");
+    verify(Zlib.crc32Combine(Zlib.crc32(a), Zlib.crc32(b), b.length) == Zlib.crc32(data), "combined CRC");
+    verify(Zlib.adler32Combine(Zlib.adler32(a), Zlib.adler32(b), b.length) == Zlib.adler32(data), "combined Adler");
+    verify(data.toUtf8() == "123456789", "UTF-8 view");
+    String text = "烛光" + chr(0) + "Candle";
+    verify(Zlib.decompressString(Zlib.compressString(text)) == text, "text and NUL");
+    verify(Encode.gunzipHex(Encode.gzipHex(text)) == text, "legacy Encode");
+}
+
+/// Round-trip each wrapper and feed one byte at a time to the decoder.
+void streams() {
+    String phrase = "Hello, Candle! 你好，烛光！";
+    Uint8List plain = Uint8List.fromUtf8(phrase);
+    for (int format = 0; format <= 2; format++) {
+        Uint8List encoded = Zlib.compress(plain, format:format, level:9);
+        int mode = format == ZlibFormat.raw ? ZlibFormat.raw : ZlibFormat.auto;
+        ZlibDecoder d = ZlibDecoder(format:mode, maxOutputBytes:plain.length);
+        BytesBuilder out = BytesBuilder();
+        for (int i = 0; i < encoded.length; i++) {
+            out.add(d.add(Uint8List.sublistView(encoded, start:i, end:i+1)));
+        }
+        out.add(d.finish());
+        verify(d.isClosed() && out.takeBytes().toUtf8() == phrase, "split stream");
+        Uint8List empty = Zlib.compress(Uint8List(0), format:format, level:0);
+        verify(Zlib.decompress(empty, format:format, maxOutputBytes:0).length == 0, "empty stream");
+        ZlibEncoder encoder = ZlibEncoder(format:format, strategy:ZlibStrategy.fixed);
+        ZlibDecoder decoder = ZlibDecoder(format:format);
+        out.add(decoder.add(encoder.add(plain)));
+        out.add(decoder.add(encoder.flush()));
+        verify(out.toBytes().toUtf8() == phrase, "sync flush");
+        out.add(decoder.finish(input:encoder.finish(input:plain)));
+        verify(out.takeBytes().toUtf8() == phrase + phrase, "stream finish");
+    }
+    Uint8List dict = Uint8List.sublistView(Uint8List.fromUtf8("xxHello, Candleyy"),start:2,end:15);
+    Uint8List compressed = Zlib.compress(plain, dictionary:dict);
+    verify(Zlib.decompress(compressed, dictionary:dict).toUtf8() == phrase, "dictionary");
+    verify(Zlib.inflate(Zlib.deflate(plain, dictionary:dict), dictionary:dict).toUtf8() == phrase, "raw dictionary");
+    BytesBuilder members = BytesBuilder();
+    members.add(Zlib.gzip(plain));
+    members.add(Zlib.gzip(plain));
+    verify(Zlib.gunzip(members.toBytes()).toUtf8() == phrase + phrase, "gzip members");
+    bool limited = false;
+    try { Zlib.gunzip(members.toBytes(), maxOutputBytes:plain.length); }
+    catch (ZlibError e) { limited = e.message.contains("maxOutput"); }
+    verify(limited, "aggregate limit");
+}
+
+/// Require failures to be distinguishable from successful empty output.
+void errors() {
+    int caught = 0;
+    Uint8List data = Uint8List.fromUtf8("test");
+    Uint8List z = Zlib.compress(data);
+    ZlibDecoder d = ZlibDecoder();
+    d.add(Uint8List.sublistView(z, end:z.length-1));
+    try { d.finish(); } catch (ZlibError e) { caught++; }
+    verify(d.isClosed(), "close on failure");
+    try { d.add(data); } catch (ZlibError e) { caught++; }
+    try { Zlib.compress(data, level:10); } catch (ZlibError e) { caught++; }
+    try { Zlib.compress(data, format:ZlibFormat.auto); } catch (ZlibError e) { caught++; }
+    try { Zlib.compress(data, strategy:99); } catch (ZlibError e) { caught++; }
+    try { Zlib.decompress(data, maxOutputBytes:-1); } catch (ZlibError e) { caught++; }
+    try { Zlib.decompress(z, maxOutputBytes:3); } catch (ZlibError e) { caught++; }
+    try { Zlib.decompress(Uint8List(0)); } catch (ZlibError e) { caught++; }
+    try { Zlib.crc32(data, initial:-1); } catch (ZlibError e) { caught++; }
+    try { Zlib.adler32Combine(0, 1, -1); } catch (ZlibError e) { caught++; }
+    z[z.length-1] = z[z.length-1] ^ 1;
+    try { Zlib.decompress(z); } catch (ZlibError e) { caught++; }
+    Uint8List g = Zlib.gzip(data);
+    g[g.length-8] = g[g.length-8] ^ 1;
+    try { Zlib.gunzip(g); } catch (ZlibError e) { caught++; }
+    Uint8List bad = Zlib.compress(Uint8List.fromList([255]));
+    try { Zlib.decompressString(bad); } catch (ZlibError e) { caught++; }
+    verify(Zlib.decompressString(bad, strict:false) == "�", "non-strict UTF-8");
+    Uint8List withDict = Zlib.compress(data, dictionary:data);
+    try { Zlib.decompress(withDict); } catch (ZlibError e) { caught++; }
+    try { Zlib.decompress(withDict, dictionary:g); } catch (ZlibError e) { caught++; }
+    ZlibEncoder abandoned = ZlibEncoder();
+    abandoned.close();
+    abandoned.close();
+    try { abandoned.flush(); } catch (ZlibError e) { caught++; }
+    verify(caught == 16, "error count " + caught.toString());
+}
+
+/// Execute independent streams concurrently on the native backend.
+void concurrency() {
+    Uint8List source = Uint8List.fromUtf8("Candle".repeat(500));
+    AtomicInt ok = AtomicInt(0);
+    Parallel.forRange(0, 32, lambda (int i) {
+        Uint8List packed = Zlib.compress(source, format:i%3, level:i%10);
+        Uint8List original = Zlib.decompress(packed, format:i%3);
+        if (Zlib.crc32(source) == Zlib.crc32(original)) { ok.add(1); }
+    }, grainSize:2);
+    verify(ok.load() == 32, "parallel");
+}
+
+/// Run all language-facing checks.
+int main() {
+    checksums();
+    streams();
+    errors();
+    concurrency();
+    print("zlib-ok");
+    return 0;
+}

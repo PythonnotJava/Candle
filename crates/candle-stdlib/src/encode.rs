@@ -108,26 +108,14 @@ pub fn query_string(pairs: &[(String, String)]) -> String {
         .join("&")
 }
 
+/// Preserve the original prelude gzip API using the standard binary codec.
 pub fn gzip(input: &[u8]) -> Vec<u8> {
-    use flate2::Compression;
-    use flate2::write::GzEncoder;
-    use std::io::Write as _;
-    let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
-    if encoder.write_all(input).is_err() {
-        return Vec::new();
-    }
-    encoder.finish().unwrap_or_default()
+    candle_zlib::gzip_bytes(input, true).unwrap_or_default()
 }
 
+/// Legacy callers expect empty bytes on failure.
 pub fn gunzip(input: &[u8]) -> Vec<u8> {
-    use flate2::read::GzDecoder;
-    use std::io::Read as _;
-    let mut decoder = GzDecoder::new(input);
-    let mut out = Vec::new();
-    if decoder.read_to_end(&mut out).is_err() {
-        return Vec::new();
-    }
-    out
+    candle_zlib::gzip_bytes(input, false).unwrap_or_default()
 }
 
 #[cfg(test)]

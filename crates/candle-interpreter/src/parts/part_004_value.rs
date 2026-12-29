@@ -1,5 +1,8 @@
 #[derive(Debug, Clone, PartialEq)]
 pub enum Value {
+    NativeZlib(Rc<candle_zlib::Stream>),
+    NativeWasm(Rc<candle_wasm::Resource>),
+    NativeBytes(Rc<candle_typed_data::Buffer>),
     Int(i64),
     Double(f64),
     Bool(bool),

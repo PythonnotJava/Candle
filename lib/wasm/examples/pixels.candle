@@ -1,0 +1,22 @@
+import typed_data;
+import wasm;
+
+/// Load a separately compiled C module and exchange a buffer in both directions.
+int main() {
+    List<String> args = argv();
+    if (args.length != 2) {
+        print("Usage: pixels <pixels.wasm>");
+        return 1;
+    }
+    WasmInstance guest = Wasm.load(args[1]);
+    int offset = guest.callInt("pixel_buffer", []);
+    Uint8List pixels = Uint8List.fromList([0, 64, 128, 255]);
+    guest.memory.writeBytes(offset, pixels);
+    int total = guest.callInt("invert", [pixels.length]);
+    guest.memory.readInto(offset, pixels);
+    guest.close();
+    print(total); // 573
+    print(pixels[1]); // 191
+    if (pixels[0] != 255 || pixels[2] != 127 || pixels[3] != 0) { return 2; }
+    return 0;
+}

@@ -8,10 +8,20 @@
 lib/
 ├── core/          Object、Type、String 与 Prelude 全局函数
 ├── collection/    Iterable、Iterator、Collection、List、Set、Map
+├── typed_data/   定长数值列表、二进制视图与向量
+├── csv/          表格读写
+├── toml/         TOML 配置读写
+├── yaml/         YAML 文档读写
+├── html/         HTML 片段、属性、元素与实体解析
+├── xml/          文档树、事件流与路径查询
+├── zlib/         二进制压缩、解压与校验
+├── zip/          ZIP 与 ZIP64 归档读取
+├── web/          浏览器 DOM、Canvas、Fetch、存储与事件
+├── wasm/         WebAssembly 模块、运行实例、线性内存与宿主函数
 ├── io/            文件与流
 ├── cli/           命令行参数、子命令、帮助和终端输入输出
 ├── concurrent/    Future、Stream、Task 与 parallel 支撑 API
-├── panum/         多维数值数组、统计和线性代数
+├── panum/         多维数组、统计、线性代数、频谱与随机采样
 ├── net/           Socket、ServerSocket、UdpSocket 与 WebSocket
 └── http/          HTTP 客户端请求、响应与异常 API
 ```
@@ -19,6 +29,8 @@ lib/
 常用的类型和扩展由编译器随 Prelude 自动加载，无需 `import`。
 
 `import cli;` 提供 [Cli、CliResult 和 Console](cli/README.md)，支持子命令、类型校验、自动帮助、管道和交互式提示。
+
+用 `import html;` 加载 [HTML 片段解析器](html/README.md)，读取标签、属性、实体和文本节点。
 
 网络库按需导入。`import net.socket;` 提供 [TCP 和 UDP](net/README.md)，`import net.websocket;` 提供 [WebSocket 客户端和服务端](net/WEBSOCKET.md)。两个模块可一起使用。
 
@@ -53,7 +65,7 @@ int main() {
 
 **兼容性**　`stringToInt("1a2")` 现在返回 0，整个输入必须是合法十进制整数。`double.toString()` 保留可往返的精度，整数值带小数点。处理二进制文件时使用 `Bytes.fromRaw` 和 `Bytes.toRaw` 保留字节值。
 
-完整示例见 [字符串](../examples/stdlib_strings.candle)、[转换和编码](../examples/stdlib_conversion.candle)、[数学](../examples/stdlib_math.candle) 和 [集合](../examples/stdlib_collections.candle)。
+[在线示例与运行结果](https://www.robot-shadow.cn/extend/candle/docs/#catalog)
 
 ## 其他标准库接口
 
@@ -74,7 +86,6 @@ int main() {
 | `Config` / `Transcript` / `Secrets` / `AppDir` | `core/persist_ext.candle` | JSON 配置、JSONL 会话记录、凭据（env → secrets.json）、用户目录 |
 | `Log` / `Diff` / `MsgQueue` / `Tokens` | `core/agent_ext.candle` | 分级日志、统一 diff、消息通道、token 估算与截断 |
 
-验收脚本：`examples/stdlib_agent.candle`（双后端输出逐字节一致）。
 
 ### 原语表（一处定义）
 
@@ -113,7 +124,7 @@ candlec run lib/stdlib_demo.candle
 早期 `reflect List<int> { ... }` 能过 `check`，但运行时会报 `unknown method`——
 单态化把扩展目标改写成了具体类名 `List__int`，而 CIR / 解释器的 extension
 查找只匹配未特化的 `List`。现已按「去掉 `__` 后缀比基名」修好，
-两种后端都可用，方法和 getter 都支持（见 `examples/reflect_generic.candle`）：
+两种后端都可用，方法和 getter 都支持：
 
 ```candle
 reflect List<int> {
@@ -129,7 +140,7 @@ reflect List<String> {
 
 自动加载的完整列表见 [PRELUDE_FILES](../crates/candle-modules/src/lib.rs)。同一个类型可以有多个 `reflect` 块。声明 getter 时写 `int x => ...;`。列表扩展中的排序、筛选、去重和切片都返回副本，保留原列表。`core.list_ext` 仍提供旧的顶层函数名。
 
-### 本轮新增：parallel 归约运算符（`examples/parallel_reduction_ops.candle`）
+### 本轮新增：parallel 归约运算符
 
 `parallel for` 的 worker-local 归约从单一 `total += expr` 扩展到 5 种：
 `+=` / `-=` / `*=` / `if (x > best) best = x;`（max）/ `if (x < best) best = x;`（min）。
@@ -140,8 +151,7 @@ reflect List<String> {
 prelude 的 `lib/core/list_methods.candle` 已经占了 `sumOf` / `maxOf` / `minOf` /
 `sortedAscending` / `reversed` / `indexOfValue` / `containsSlow` / `joinWith` /
 `indexOfText` 这些名字。用户自己写 `reflect List<int> { int sumOf() ... }` 会报
-`S0089 ambiguous reflect method`，换个名字即可（`examples/reflect_generic.candle`
-用的是 `weightedSum` / `secondOrZero` / `allPositive` / `quoted`）。
+`S0089 ambiguous reflect method`，换个名字即可（可以使用 `weightedSum` / `secondOrZero` / `allPositive` / `quoted`）。
 
 另外，`reflect List<int>` 里写成 `bool allPositive(){ ... }`（带块体的方法）可以，
 但 `bool allPositive => ...;` 这种 getter 形式在**调用**时仍要写 `x.allPositive`
@@ -178,11 +188,11 @@ int main() {
 
 区间均为左闭右开。`forRange`、两种求和和两种归约接受可选命名参数 `grainSize`，默认 0 为自动选择，负数抛出 `RangeError`。`forChunks` 要求正的 `chunkSize`。调用返回时所有任务已结束。回调可以捕获只读数据，共享写入应使用互不重叠的数组区间或 `AtomicInt`。合并函数必须满足结合律，浮点数分组求和可能和顺序求和有尾差。回调抛出的异常可在外层捕获，已完成的写入会保留。
 
-原生后端读取 `candle.json` 的 `parallel.max_workers`，也可通过 `CANDLE_CONFIG` 指定文件。0 表示使用系统报告的可用并行度。Panum 和 Parallel 在已有工作线程内直接执行内层计算。解释器按下标顺序执行。详见[完整示例](../examples/stdlib_parallel.candle)、[调度规则](../spec/PARALLEL_1.md)和[实测数据](../benchmarks/panum/README.md)。
+原生后端读取 `candle.json` 的 `parallel.max_workers`，也可通过 `CANDLE_CONFIG` 指定文件。0 表示使用系统报告的可用并行度。Panum 和 Parallel 在已有工作线程内直接执行内层计算。解释器按下标顺序执行。详见[完整示例](https://www.robot-shadow.cn/extend/candle/docs/#signals)、[调度规则](../spec/PARALLEL_1.md)和[实测数据](../benchmarks/panum/README.md)。
 
 ## Panum 数值数组
 
-[Panum](panum/README.md) 中的 `Array<double>` 可直接使用。按需导入 `panum.stats_bootstrap` 或 `panum.linalg_bootstrap`。大数组的四则运算、点积、方差、矩阵乘法和转置会自动选择并行路径，`parallelMap` 与 `parallelReduce` 接受自定义回调。
+[Panum](panum/README.md) 中的 `Array<double>` 可直接使用。可用 `import panum;` 加载全部模块，或单独导入 `panum.stats`、`panum.linalg`、`panum.fft` 和 `panum.random`。大数组的四则运算、点积、方差、矩阵乘法和转置会自动选择并行路径，`parallelMap` 与 `parallelReduce` 接受自定义回调。
 
 ```candle
 int main() {
@@ -195,3 +205,22 @@ int main() {
     return 0;
 }
 ```
+
+## 文件格式与压缩
+
+| 导入模块 | 主要用途 |
+|---|---|
+| [csv](csv/README.md) | 表头、分隔符、引号和多行字段 |
+| [toml](toml/README.md) | 配置表、日期时间、表数组和写出 |
+| [yaml](yaml/README.md) | YAML 1.2 核心模式子集，支持多文档、锚点和别名 |
+| [xml](xml/README.md) | 文档树、路径查询、流式读取与写出 |
+| [zlib](zlib/README.md) | zlib、gzip 和裸 DEFLATE，支持分块、字典、CRC-32 和 Adler-32 |
+| [zip](zip/README.md) | ZIP 与 ZIP64 目录、元数据和条目解压 |
+
+可直接使用 `import csv;` 等简写。原有的 `import csv.csv;` 和 `import yaml.yaml;` 等写法仍然可用。上述模块无需配置 `CANDLE_LIB`。
+
+## 二进制数据与 WebAssembly
+
+使用 [Web 编译目标](../spec/WEB.md) 构建页面时，导入 [web](web/README.md) 操作浏览器。
+
+按需导入 [typed_data](typed_data/README.md) 和 [wasm](wasm/README.md)。两者随 SDK 安装，独立于第三方库路径 `CANDLE_LIB`。

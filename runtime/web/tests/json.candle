@@ -1,0 +1,37 @@
+/// Shared JSON document contract for standalone Wasm and the browser.
+void checkJson(bool ok, String label) {
+    if (!ok) { throw StateError("JSON regression: " + label); }
+}
+
+int main() {
+    String text = r'{"b":{"max":9223372036854775807,"min":-9223372036854775808,"s":"\u4e2d\u6587\uD83D\uDD6F"},"a":[true,null,1.25e+2,9007199254740993],"k":1,"\u006b":2}';
+    JsonDoc doc = Json.parse(text);
+    checkJson(doc.valid(), "valid document");
+    try {
+        checkJson(doc.number("a[3]") == 9007199254740993, "integer precision");
+        checkJson(doc.str("b.min") == "-9223372036854775808", "signed minimum");
+        checkJson(doc.number("b.max") == 9223372036854775807, "signed maximum");
+        checkJson(doc.str("b.s") == "中文🕯", "surrogate pair");
+        checkJson(doc.get("a").len() == 4 && doc.flag("a[0]"), "array");
+        checkJson(doc.get("a[1]").isNull() && doc.get("a[2]").asDouble() == 125.0, "values");
+        checkJson(doc.number("k") == 2, "last duplicate wins");
+        List<String> names = doc.root().keys();
+        checkJson(names.length == 3 && names[0] == "a" && names[2] == "k", "sorted keys");
+        checkJson(doc.get("b.s").stringify() == r'"中文🕯"', "subtree");
+        checkJson(Json.number(doc.stringify(), "a[3]") == 9007199254740993, "round trip");
+    } final {
+        doc.release();
+    }
+    checkJson(!doc.valid(), "release");
+    checkJson(Json.quote("中文\n\"") == r'"中文\n\""', "quote");
+    checkJson(jsonGetString(r'{"name":"Candle"}', "name") == "Candle", "string lookup");
+    List<String> invalid = ["", "{", "[1,]", "true false", "1e400", "01", "1.", "+3",
+                            r'"\uD800"', r'"\uDC00"', r'"\uD800\u0001"', r'"\x00"'];
+    for (String source in invalid) {
+        JsonDoc bad = Json.parse(source);
+        checkJson(!bad.valid(), "accepted " + source);
+        bad.release();
+    }
+    print("json-ok");
+    return 0;
+}

@@ -1,0 +1,123 @@
+import typed_data;
+import typed_data.native;
+import web.native;
+
+/// Internal, schema-directed worker payload. The compiler emits matching read
+/// and write calls for each function signature. No heap addresses cross realms.
+final class WebPacket {
+    private Object bytes;
+    private int position = 0;
+    private int offset = 0;
+
+    /// Reserve space for common scalar arguments, or adopt an incoming packet.
+    WebPacket({Object? source = null}) { this.bytes = source == null ? td_alloc(64) : source!; }
+    /// Adopt incoming packed storage without copying it.
+    static WebPacket read(Object data) => WebPacket(source:data);
+
+    /// Reserve a range in the output packet, growing geometrically.
+    private int reserve(int n) {
+        int at = this.position;
+        if (n < 0 || n > 536870912 - at) { throw RangeError("Web.compute packet exceeds 512 MiB"); }
+        int size = td_length(this.bytes);
+        if (at + n > size) {
+            Object next = td_alloc((size * 2).clamp(at + n, 536870912));
+            if (!td_copy(next, 0, this.bytes, 0, at)) { throw StateError("Cannot grow worker packet"); }
+            this.bytes = next;
+        }
+        this.position += n;
+        return at;
+    }
+
+    /// Consume a checked range from the input packet.
+    private int take(int n) {
+        int at = this.position;
+        if (n < 0 || n > td_length(this.bytes) - at) { throw StateError("Truncated Web.compute packet"); }
+        this.position += n;
+        return at;
+    }
+
+    /// Reject mismatched worker versions or incomplete decoders.
+    void finish() {
+        if (this.position != td_length(this.bytes)) { throw StateError("Trailing Web.compute bytes"); }
+    }
+    /// Preserve all signed integer bits without conversion to a JS number.
+    void putInt(int value) {
+        int at = this.reserve(8);
+        if (!td_put_i(this.bytes, at, -8, 1, value)) { throw StateError("Cannot write worker int"); }
+    }
+    /// Read a signed little-endian word.
+    int readInt() => td_get_i(this.bytes, this.take(8), -8, 1);
+    /// Store IEEE-754 bits directly.
+    void putDouble(double value) {
+        int at = this.reserve(8);
+        if (!td_put_f(this.bytes, at, 8, 1, value)) { throw StateError("Cannot write worker double"); }
+    }
+    /// Read a binary64 value.
+    double readDouble() => td_get_f(this.bytes, this.take(8), 8, 1);
+    /// Store a boolean or nullable presence flag.
+    void putBool(bool value) { this.putInt(value ? 1 : 0); }
+    /// Read a boolean or nullable presence flag.
+    bool readBool() => this.readInt() != 0;
+    /// Copy only the visible byte range. The source remains usable by the caller.
+    void putBytes(Object storage, int offset, int n) {
+        this.putInt(n);
+        int at = this.reserve(n);
+        if (!td_copy(this.bytes, at, storage, offset, n)) { throw RangeError("Invalid Web.compute view"); }
+    }
+    /// Allocate a correctly aligned, independent buffer for a typed view.
+    ByteBuffer unpackView() {
+        int n = this.readInt();
+        int at = this.take(n);
+        ByteBuffer result = ByteBuffer(n);
+        if (!td_copy(result.storage, 0, this.bytes, at, n)) { throw StateError("Cannot copy worker view"); }
+        return result;
+    }
+    /// Write a length-prefixed UTF-8 string, including embedded NULs.
+    void putString(String value) {
+        Object data = td_utf8(value);
+        this.putBytes(data, 0, td_length(data));
+    }
+    /// Decode exactly one UTF-8 string.
+    String readString() {
+        int n = this.readInt();
+        int at = this.take(n);
+        return td_text(this.bytes, at, n, true);
+    }
+    /// Encode row-major Panum storage with its original rank and dimensions.
+    void putArray(Array<double> values) {
+        List<int> dims = values.shape;
+        this.putInt(dims.length);
+        for (int i = 0; i < dims.length; i++) { this.putInt(dims[i]); }
+        int at = this.reserve(values.size * 8);
+        cweb_array_copy(values, this.bytes, at, false);
+    }
+    /// Restore a dense Panum array without converting floating-point lanes.
+    Array<double> readArray() {
+        int rank = this.readInt();
+        List<int> dims = [];
+        for (int i = 0; i < rank; i++) { dims.add(this.readInt()); }
+        Array<double> result = Array<double>.zeros(dims);
+        int at = this.take(result.size * 8);
+        cweb_array_copy(result, this.bytes, at, true);
+        return result;
+    }
+    /// A single typed view needs no length prefix. Borrow until the synchronous
+    /// bridge snapshots exactly the visible range, without staging a second copy.
+    void borrowView(TypedData data) {
+        this.bytes = data.buffer.storage;
+        this.offset = data.offsetInBytes;
+        this.position = data.lengthInBytes;
+    }
+    /// Adopt an entire incoming packet as a typed view's storage.
+    ByteBuffer takeView() {
+        this.position = td_length(this.bytes);
+        return ByteBuffer(this.position, source:this.bytes);
+    }
+
+    /// Submit an immutable snapshot to the browser scheduler.
+    Future<Object> submit(String name, int timeoutMs, int priority, void Function(double) progress) {
+        return cweb_submit(name, this.bytes, this.offset, this.position, timeoutMs, priority, progress);
+    }
+    /// Publish the result in the current dedicated worker.
+    void publish() { cweb_publish(this.bytes, this.offset, this.position); }
+}

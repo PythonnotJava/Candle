@@ -1,0 +1,54 @@
+import typed_data;
+import web.bytes;
+import web.dom;
+import web.native;
+import web.devices;
+
+/// Persistent origin-private files, plus explicit browser file selection and downloads.
+final class WebFiles {
+    /// Ask the user to choose one local file. Call from a user gesture.
+    static Future<WebDevice> pickOpen() => WebDevices.wrap(cweb_request("filePicker", ""));
+    /// Ask for a save destination. Commit bytes with the returned handle's write method.
+    static Future<WebDevice> pickSave({String name = ""}) => WebDevices.wrap(cweb_request("savePicker", name));
+    /// Whether the browser advertises the origin private file system API.
+    static bool supported() => cweb_has_opfs();
+
+    /// Read an existing origin-private file. Missing files raise StateError.
+    static Future<Uint8List> read(String path) async {
+        Object? bytes = await cweb_file(0, path, null, 0, 0);
+        return WebBytes.adopt(bytes!);
+    }
+
+    /// Write the exact visible byte range and wait for the browser to commit it.
+    /// Creates missing parent directories. Failures raise StateError.
+    static Future<bool> write(String path, Uint8List data) async {
+        Object? result = await cweb_file(1, path, data.buffer.storage, data.offsetInBytes, data.length);
+        return result != null;
+    }
+
+    /// Check if a file exists. Other storage errors remain visible to the caller.
+    static Future<bool> exists(String path) async {
+        Object? result = await cweb_file(2, path, null, 0, 0);
+        return result != null;
+    }
+
+    /// Remove one file. Return false when it did not exist.
+    static Future<bool> remove(String path) async {
+        Object? result = await cweb_file(3, path, null, 0, 0);
+        return result != null;
+    }
+
+    /// Read the name of one selected file, or null for an empty selection.
+    static String? selectedName(Element input, {int index = 0}) => cweb_file_name(input.handle, index);
+
+    /// Read a file chosen by the user in an HTML file input.
+    static Future<Uint8List> readSelected(Element input, {int index = 0}) async {
+        Object? bytes = await cweb_file(4, "", input.handle, index, 0);
+        return WebBytes.adopt(bytes!);
+    }
+
+    /// Request a download. Call from a user action, such as a button click.
+    static void download(String name, Uint8List data, {String contentType = "application/octet-stream"}) {
+        cweb_download(name, contentType, data.buffer.storage, data.offsetInBytes, data.length);
+    }
+}

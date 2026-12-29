@@ -13,6 +13,9 @@ impl fmt::Display for Value {
             Self::Generator(_) => write!(formatter, "<generator>"),
             Self::Future(_) => write!(formatter, "<future>"),
             Self::Duration(microseconds) => write!(formatter, "Duration({microseconds}us)"),
+            Self::NativeZlib(_) => formatter.write_str("<zlib>"),
+            Self::NativeWasm(_) => formatter.write_str("<wasm>"),
+            Self::NativeBytes(b) => write!(formatter, "<buffer {}>", b.size()),
             Self::AtomicInt(value) => {
                 write!(formatter, "AtomicInt({})", value.0.load(std::sync::atomic::Ordering::SeqCst))
             }

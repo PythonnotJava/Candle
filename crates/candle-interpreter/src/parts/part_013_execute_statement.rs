@@ -10,6 +10,7 @@ impl<'a> Interpreter<'a, '_> {fn execute_statement(&mut self, statement: &Statem
                     variable.binding,
                     BindingKind::Mutable | BindingKind::Inferred
                 );
+                let value = self.widen_declared(&variable.ty, value);
                 let ty = match (&variable.ty, &variable.initializer, &value) {
                     (Some(ty), _, _) => self.operand_type(ty),
                     (None, Some(expr), Value::Object(_) | Value::List(_) | Value::Map(_) | Value::Set(_)) => {

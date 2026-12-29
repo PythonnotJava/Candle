@@ -1,0 +1,310 @@
+/// ZIP regression suite using deterministic fixtures under lib/zip/tests.
+import zip;
+import typed_data;
+import zlib;
+
+/// Fail a ZIP assertion with a descriptive label.
+void check(bool condition, String label) {
+    if (!condition) { throw ZipError("zip regression failed: " + label); }
+}
+
+/// Expect reading a member to produce a specific diagnostic.
+void expectReadError(ZipArchive archive, String name, String fragment) {
+    bool failed = false;
+    String message = "";
+    try {
+        archive.read(name);
+    } catch (ZipError error) {
+        failed = true;
+        message = error.message;
+    }
+    check(failed && message.contains(fragment), "expected read error for " + name + ": " + fragment);
+}
+
+/// Expect malformed archive bytes to fail before extraction.
+void expectOpenError(List<int> bytes, String label) {
+    ZipOpenResult result = Zip.tryOpenBytes(bytes);
+    check(!result.valid() && result.archive == null && result.error != null && !result.error.message.isEmpty,
+        "expected open error: " + label);
+}
+
+/// Verify stored and compressed content, metadata, text and extraction.
+void testBasic() {
+    String root = "lib/zip/tests/fixtures/";
+    ZipArchive archive = Zip.openFile(root + "basic.zip");
+    check(archive.len() == 8 && archive.size() == 8 && archive.count() == 8 && !archive.isEmpty(), "entry count");
+    check(!archive.zip64 && archive.comment == "Archive comment 烛光", "archive metadata");
+    check(archive.totalCompressedSize() == 410 && archive.totalUncompressedSize() == 81095, "total sizes");
+    check(archive.has("docs/hello.txt") && !archive.has("missing.txt"), "has");
+    check(archive.entry("missing.txt") == null && archive.find("docs/hello.txt") != null, "entry lookup");
+
+    List<String> names = archive.names();
+    check(names.length == 8 && names[0] == "docs/" && names[1] == "docs/hello.txt", "name order");
+    check(names[5] == "中文/目录/文件.txt" && names[7] == "docs/timestamped.txt", "unicode and last names");
+
+    ZipEntry dir = archive.entry("docs/");
+    check(dir.isDirectory() && !dir.isFile() && !dir.isSymlink() && dir.compression() == "stored", "directory metadata");
+    check(dir.uncompressedSize == 0 && archive.readEntry(dir).length == 0, "empty directory");
+
+    ZipEntry hello = archive.entry("docs/hello.txt");
+    check(hello.isFile() && !hello.isDirectory() && !hello.isEncrypted() && !hello.usesDataDescriptor(), "file metadata");
+    check(hello.compressionMethod == 0 && hello.compression() == "stored" && !hello.isUTF8(), "stored method");
+    check(hello.compressedSize == 34 && hello.uncompressedSize == 34 && hello.comment == "hello comment", "sizes and comment");
+    check(hello.versionMadeBy > 0 && hello.versionNeeded > 0 && hello.localHeaderOffset > 0, "versions and local offset");
+    check(hello.year() == 2024 && hello.month() == 3 && hello.day() == 5, "DOS date");
+    check(hello.hour() == 7 && hello.minute() == 8 && hello.second() == 10, "DOS time");
+    check(hello.modifiedText() == "2024-03-05 07:08:10", "formatted DOS time");
+    check(hello.unixMode() == 33188, "unix mode");
+    String helloText = "Hello, Candle!\n你好，烛光！\n";
+    check(archive.text("docs/hello.txt") == helloText, "stored text");
+    check(archive.readPacked("docs/hello.txt").toUtf8() == helloText, "packed UTF-8");
+    Uint8List packed = archive.readPacked("data/repeat.txt");
+    check(Zlib.crc32(packed) == archive.entry("data/repeat.txt").crc32, "packed CRC");
+    check(archive.textEntry(hello, strict: true) == helloText, "strict UTF-8 text");
+    check(archive.bytes("docs/hello.txt").length == 34, "bytes alias");
+    check(Bytes.equals(archive.readEntry(hello), Utf8.encode(helloText)), "readEntry bytes");
+
+    ZipEntry repeat = archive.entry("data/repeat.txt");
+    check(repeat.isFile() && repeat.compressionMethod == 8 && repeat.compression() == "deflate", "deflate metadata");
+    check(repeat.compressedSize == 306 && repeat.uncompressedSize == 81000, "deflate sizes");
+    String repeated = archive.text("data/repeat.txt");
+    check(repeated.length == 73800 && repeated == "Candle ZIP line with repeated content 烛光\n".repeat(1800),
+        "deflate long repeated output");
+
+    ZipEntry empty = archive.entry("data/empty.txt");
+    check(empty.compressionMethod == 8 && empty.compressedSize == 2 && empty.uncompressedSize == 0, "empty deflate metadata");
+    check(archive.readEntry(empty).length == 0 && archive.text("data/empty.txt") == "", "empty deflate output");
+
+    ZipEntry invalid = archive.entry("data/invalid.bin");
+    List<int> invalidBytes = archive.readEntry(invalid);
+    check(invalidBytes.length == 3 && invalidBytes[0] == 255 && invalidBytes[1] == 254 && invalidBytes[2] == 65,
+        "binary bytes preserved");
+    check(archive.text("data/invalid.bin").contains("A"), "lossy text decoding");
+    bool strictFailed = false;
+    try { archive.text("data/invalid.bin", strict: true); } catch (ZipError error) {
+        strictFailed = error.message.contains("UTF-8");
+    }
+    check(strictFailed, "strict text rejects invalid UTF-8");
+
+    ZipEntry chinese = archive.entry("中文/目录/文件.txt");
+    check(chinese != null && chinese.isUTF8() && chinese.isFile(), "UTF-8 entry name");
+    check(archive.text(chinese.name) == "UTF-8 文件名与内容\n第二行\n", "UTF-8 entry content");
+
+    ZipEntry link = archive.entry("docs/link-to-hello");
+    check(link.isSymlink() && !link.isFile() && !link.isDirectory(), "symlink metadata");
+    check(archive.text(link.name) == "docs/hello.txt", "symlink target bytes");
+    check(link.unixMode() == 41471, "symlink mode");
+
+    ZipEntry timestamped = archive.entry("docs/timestamped.txt");
+    check(timestamped.modifiedUnix == 1709618890 && timestamped.accessedUnix == -1 && timestamped.createdUnix == -1,
+        "extended timestamp extra");
+    check(timestamped.extra.length > 0 && timestamped.modifiedUnix != 0, "raw extra retained");
+
+    Map<String, List<int>> files = archive.extractAll();
+    check(files.length == 7 && files.containsKey("docs/hello.txt") && !files.containsKey("docs/"), "extract files");
+    check(files["data/empty.txt"].length == 0 && files["中文/目录/文件.txt"].length == 35, "extracted values");
+    Map<String, List<int>> everything = archive.extractAll(includeDirectories: true);
+    check(everything.length == 8 && everything.containsKey("docs/") && everything["docs/"].length == 0,
+        "extract with directories");
+
+    ZipArchive closing = Zip.openFile(root + "basic.zip");
+    closing.close();
+    check(closing.len() == 0 && closing.entry("docs/hello.txt") == null, "close clears archive");
+    expectReadError(closing, "docs/hello.txt", "not found");
+}
+
+/// Exercise ZIP64, prefixed files, encodings and descriptors.
+void testVariants() {
+    String root = "lib/zip/tests/fixtures/";
+
+    ZipArchive descriptor = Zip.openFile(root + "descriptor.zip");
+    ZipEntry streamed = descriptor.entries[0];
+    check(descriptor.len() == 1 && streamed.name == "streamed.txt" && streamed.usesDataDescriptor(), "data descriptor flags");
+    check(streamed.uncompressedSize == 7000 && streamed.compressedSize < 7000, "data descriptor central sizes");
+    check(descriptor.text("streamed.txt") == "streamed data ".repeat(500), "data descriptor content");
+
+    ZipArchive cp = Zip.openFile(root + "cp437.zip");
+    check(cp.len() == 1 && !cp.entries[0].isUTF8(), "CP437 flags");
+    check(cp.entries[0].name == "café/naïve.txt", "CP437 file name");
+    check(cp.comment == "café", "CP437 archive comment");
+    check(cp.text(cp.entries[0].name) == "cp437 name", "CP437 lookup and content");
+
+    ZipArchive extra = Zip.openFile(root + "unicode_extra.zip");
+    check(extra.len() == 1 && !extra.entries[0].isUTF8(), "unicode extra original flag");
+    check(extra.entries[0].name == "新名字.txt", "unicode path extra name");
+    check(extra.text("新名字.txt") == "renamed", "unicode path extra content");
+
+    ZipArchive windows = Zip.openFile(root + "backslash.zip");
+    check(windows.len() == 1 && windows.entries[0].name == "win/sub/file.txt", "backslash path normalization");
+    check(windows.entries[0].rawName == "win\\sub\\file.txt" && windows.text("win/sub/file.txt") == "normalized path",
+        "raw name retained and normalized lookup");
+
+    ZipArchive z64 = Zip.openFile(root + "zip64.zip");
+    ZipEntry item = z64.entries[0];
+    check(z64.zip64 && item.zip64, "ZIP64 flags");
+    check(item.name == "zip64-entry.txt" && item.compressedSize == 17 && item.uncompressedSize == 17, "ZIP64 sizes");
+    check(item.localHeaderOffset == 0 && z64.centralDirectoryOffset > 0 && z64.centralDirectorySize > 0, "ZIP64 offsets");
+    check(z64.text(item.name) == "entry level zip64", "ZIP64 content");
+
+    ZipArchive prefixed = Zip.openFile(root + "prefixed.zip");
+    check(prefixed.len() == 8 && prefixed.prefixOffset > 0 && prefixed.comment == "Archive comment 烛光",
+        "self-extracting prefix metadata");
+    ZipArchive plain = Zip.openFile(root + "basic.zip");
+    check(prefixed.entry("docs/hello.txt").localHeaderOffset
+        == plain.entry("docs/hello.txt").localHeaderOffset + prefixed.prefixOffset,
+        "self-extracting local offset adjustment");
+    check(prefixed.text("docs/hello.txt") == "Hello, Candle!\n你好，烛光！\n"
+        && prefixed.read("data/repeat.txt").length == 81000, "self-extracting prefix content");
+
+    ZipArchive unsupported = Zip.openFile(root + "unsupported.zip");
+    check(unsupported.len() == 3, "unsupported archive still lists entries");
+    check(unsupported.entry("encrypted.txt").isEncrypted(), "encrypted flag");
+    expectReadError(unsupported, "encrypted.txt", "encrypted");
+    check(unsupported.entry("unsupported.bin").compression() == "method-12", "unknown compression name");
+    expectReadError(unsupported, "unsupported.bin", "unsupported ZIP compression method 12");
+    expectReadError(unsupported, "corrupt.txt", "CRC-32 mismatch");
+}
+
+/// Check CRC vectors and all DEFLATE block types.
+void testInflateAndCrc() {
+    check(Zip.crc32(Bytes.ofText("123456789")) == 3421780262, "CRC-32 standard vector");
+    check(Zip.crc32([]) == 0 && Zip.crc32([0]) == 3523407757, "CRC-32 empty and zero byte");
+    check(Zip.crc32([1, 2, 3, 4, 5, 6, 7, 8, 9]) == 1089448862, "CRC-32 binary vector");
+    check(Zip.version() == "0.1.0", "version");
+    ZipBitReader bits = ZipBitReader([1]);
+    ZipHuffman tree = ZipHuffman.build([1, 1]);
+    check(tree.decode(bits) == 1, "public bit and Huffman helpers");
+
+    String root = "lib/zip/tests/fixtures/inflate/";
+    List<int> expected = Bytes.fromRaw(Fs.readBytes(root + "expected.bin"));
+    check(expected.length == 106616, "inflate expected size");
+    List<String> names = ["stored.deflate", "fixed.deflate", "dynamic.deflate"];
+    for (int i = 0; i < names.length; i++) {
+        List<int> compressed = Bytes.fromRaw(Fs.readBytes(root + names[i]));
+        List<int> output = Zip.inflate(compressed, maxOutput: 106616);
+        check(Bytes.equals(expected, output), "raw inflate " + names[i]);
+        bool limited = false;
+        try { Zip.inflate(compressed, maxOutput: 100); } catch (ZipError error) {
+            limited = error.message.contains("maxOutput");
+        }
+        check(limited, "inflate limit " + names[i]);
+    }
+    check(Zip.inflate([3, 0]).length == 0, "inflate empty dynamic block");
+    bool reserved = false;
+    try { Zip.inflate([7]); } catch (ZipError error) { reserved = error.message.contains("reserved"); }
+    check(reserved, "reserved deflate block type");
+    bool truncated = false;
+    try { Zip.inflate([]); } catch (ZipError error) { truncated = error.message.contains("unexpected end"); }
+    check(truncated, "truncated deflate stream");
+    bool badStored = false;
+    try { Zip.inflate([1, 1, 0, 0, 0]); } catch (ZipError error) { badStored = error.message.contains("complement"); }
+    check(badStored, "stored block complement");
+    bool badLimit = false;
+    try { Zip.inflate([3, 0], maxOutput: 0); } catch (ZipError error) { badLimit = true; }
+    check(badLimit, "invalid inflate limit");
+}
+
+/// Check malformed inputs and configurable resource limits.
+void testOpenAndErrors() {
+    String root = "lib/zip/tests/fixtures/";
+    String basicPath = root + "basic.zip";
+    List<int> bytes = Bytes.fromRaw(Fs.readBytes(basicPath));
+    ZipArchive original = Zip.openBytes(bytes);
+    check(original.len() == 8, "openBytes");
+
+    ZipOpenResult good = Zip.tryOpenFile(basicPath);
+    check(good.valid() && good.archive != null && good.error == null && good.archive.len() == 8, "tryOpenFile");
+    check(Zip.tryOpenBytes(bytes).valid() && Zip.open(basicPath).len() == 8 && Zip.parseFile(basicPath).len() == 8
+        && Zip.parseBytes(bytes).len() == 8, "open aliases");
+
+    ZipOpenResult missing = Zip.tryOpenFile(root + "does-not-exist.zip");
+    check(!missing.valid() && missing.error != null && missing.error.message.contains("cannot read ZIP file"),
+        "missing file result");
+    bool missingThrown = false;
+    try { Zip.openFile(root + "does-not-exist.zip"); } catch (ZipError error) {
+        missingThrown = error.message.contains("cannot read ZIP file");
+    }
+    check(missingThrown, "missing file throws");
+
+    expectOpenError([], "empty input");
+    expectOpenError([1, 2, 3], "too short");
+    expectOpenError(Bytes.slice(bytes, 0, bytes.length - 1), "truncated EOCD");
+    List<int> badCentral = Bytes.slice(bytes, 0, bytes.length);
+    badCentral[original.centralDirectoryOffset] = 0;
+    expectOpenError(badCentral, "bad central signature");
+    List<int> invalidByte = Bytes.slice(bytes, 0, bytes.length);
+    invalidByte[0] = 256;
+    expectOpenError(invalidByte, "byte outside 0..255");
+
+    ZipOpenResult tooFew = Zip.tryOpenBytes(bytes, maxEntries: 7);
+    check(!tooFew.valid() && tooFew.error.message.contains("maxEntries"), "maxEntries limit");
+    check(Zip.tryOpenBytes(bytes, maxEntries: 8).valid(), "maxEntries exact");
+    check(!Zip.tryOpenBytes(bytes, maxEntries: 0).valid(), "invalid maxEntries option");
+    check(!Zip.tryOpenBytes(bytes, maxOutput: 0).valid(), "invalid maxOutput option");
+
+    ZipArchive limited = Zip.openBytes(bytes, maxOutput: 100);
+    check(limited.text("docs/hello.txt") == "Hello, Candle!\n你好，烛光！\n", "stored under output limit");
+    expectReadError(limited, "data/repeat.txt", "maxOutput");
+
+    ZipEntry hello = original.entry("docs/hello.txt");
+    List<int> badLocal = Bytes.slice(bytes, 0, bytes.length);
+    badLocal[hello.localHeaderOffset] = 0;
+    ZipArchive localBroken = Zip.openBytes(badLocal);
+    bool localRejected = false;
+    try { localBroken.readEntry(localBroken.entry("docs/hello.txt")); } catch (ZipError error) {
+        localRejected = error.message.contains("local file header signature");
+    }
+    check(localRejected, "bad local header signature");
+
+    bool missingEntry = false;
+    try { original.read("missing.txt"); } catch (ZipError error) { missingEntry = error.message.contains("not found"); }
+    check(missingEntry, "missing entry read error");
+
+    ZipOpenResult cp = Zip.tryOpenFile(root + "cp437.zip");
+    check(cp.valid(), "fixture files readable");
+}
+
+/// Check local metadata against the directory before trusting any entry contents.
+void testMemberChecks() {
+    List<int> data = Bytes.fromRaw(Fs.readBytes("lib/zip/tests/fixtures/basic.zip"));
+    ZipArchive zip = Zip.openBytes(data);
+    String name = "docs/hello.txt";
+    int local = zip.entry(name).localHeaderOffset;
+    for (int field in [6, 8, 18, 22, 30]) {
+        List<int> damaged = Bytes.slice(data, 0, data.length);
+        damaged[local + field] = damaged[local + field] ^ 1;
+        expectReadError(Zip.openBytes(damaged), name, "local");
+    }
+    List<int> disk = Bytes.slice(data, 0, data.length);
+    disk[zip.centralDirectoryOffset + 34] = 1;
+    expectOpenError(disk, "entry on another disk");
+    List<int> extended = Bytes.fromRaw(Fs.readBytes("lib/zip/tests/fixtures/zip64.zip"));
+    ZipArchive large = Zip.openBytes(extended);
+    int extraId = large.centralDirectoryOffset + 46 + large.entries[0].nameLength;
+    extended[extraId] = 2;
+    expectOpenError(extended, "required ZIP64 extra missing");
+    large.close();
+    check(!large.zip64 && large.centralDirectorySize == 0 && large.isEmpty(), "reset metadata");
+    bool bad = false;
+    try { Zip.inflate([259, 0]); } catch (ZipError e) { bad = true; }
+    check(bad, "bad DEFLATE input byte");
+    bool incomplete = false;
+    try { ZipHuffman.build([2, 2]); } catch (ZipError e) { incomplete = true; }
+    check(incomplete, "incomplete Huffman tree");
+}
+
+/// Run all ZIP checks and report the first failure.
+int main() {
+    testMemberChecks();
+    try {
+        testBasic();
+        testVariants();
+        testInflateAndCrc();
+        testOpenAndErrors();
+    } catch (ZipError error) {
+        print("zip-regression-failed: " + error.message);
+        return 1;
+    }
+    print("zip-regression-ok");
+    return 0;
+}

@@ -1,0 +1,427 @@
+import xml.dom.node;
+import xml.dom.document;
+import xml.reader;
+import xml.types;
+
+/// Validates XML structure and escapes text while serializing a document or subtree.
+/// 序列化 XML 1.0，不更改输入节点。文档声明中的编码与输出的 UTF-8 一致。
+final class XmlWriter {
+    /// Serializes a single-root document with optional indentation and an XML 1.0 declaration when requested.
+    static String stringify(XmlDocument doc, {bool pretty = false}) {
+        if (doc == null || doc.root == null || doc.root.kind != "element") {
+            throw XmlError("XML document requires a root element");
+        }
+        XmlOutput output = XmlOutput(pretty);
+        if (doc.hasDeclaration) {
+            // 输入保留原始版本标签。写出时使用实际处理文档的 XML 1.0 规则。
+            if (!doc.version.startsWith("1.") || doc.version.length < 3) { throw XmlError("Invalid XML version"); }
+            for (int i = 2; i < doc.version.length; i++) {
+                int digit = ord(doc.version[i]);
+                if (digit < 48 || digit > 57) { throw XmlError("Invalid XML version"); }
+            }
+            output.buffer.write("<?xml version=\"1.0\"");
+            if (!doc.encoding.isEmpty) { output.buffer.write(" encoding=\"UTF-8\""); }
+            if (!doc.standalone.isEmpty) {
+                if (doc.standalone != "yes" && doc.standalone != "no") {
+                    throw XmlError("Invalid XML standalone declaration");
+                }
+                output.buffer.write(" standalone=\"" + doc.standalone + "\"");
+            }
+            output.buffer.write("?>");
+        }
+        bool seenRoot = false;
+        bool seenType = false;
+        bool separate = doc.hasDeclaration;
+        for (XmlNode item in doc.children) {
+            if (item == null) { throw XmlError("Missing XML document child"); }
+            if (item.kind == "element") {
+                if (seenRoot || item != doc.root) {
+                    throw XmlError("Expected exactly one XML document element");
+                }
+                seenRoot = true;
+            } else if (item.kind == "doctype") {
+                if (seenRoot || seenType) {
+                    throw XmlError("DOCTYPE must appear once before the root");
+                }
+                seenType = true;
+            } else if (item.kind == "text") {
+                if (!XmlNames.whitespace(item.value)) {
+                    throw XmlError("Text outside the XML document element");
+                }
+            } else if (item.kind != "comment" && item.kind != "pi") {
+                throw XmlError("Invalid XML document child");
+            }
+            if (pretty && separate && item.kind != "text") { output.buffer.write("\n"); }
+            if (item.kind == "text") {
+                // Outside the root, even a character reference is not whitespace.
+                output.leaf(item);
+                output.buffer.write(item.value);
+            } else if (item.kind == "doctype") {
+                output.doctype(item, doc.root.name);
+            } else {
+                output.tree(item, false);
+            }
+            separate = item.kind != "text";
+        }
+        if (!seenRoot) { throw XmlError("Missing XML document element"); }
+        return output.buffer.toString();
+    }
+
+    /// Serializes one subtree without a document declaration, respecting inherited whitespace rules.
+    /// 输出独立片段。子树在外层继承的命名空间会按需重新声明。
+    static String node(XmlNode node, {bool pretty = false}) {
+        if (node == null) { throw XmlError("Missing XML node"); }
+        XmlOutput output = XmlOutput(pretty);
+        if (node.kind == "doctype") {
+            output.doctype(node, node.name);
+        } else {
+            output.tree(node, pretty && output.inheritedSpace(node));
+        }
+        return output.buffer.toString();
+    }
+
+    /// Escapes markup delimiters and preserves carriage returns across a parse and write cycle.
+    static String escapeText(String s) {
+        XmlOutput.checkChars(s);
+        // 字符引用保留回车，避免再次读取时被 XML 行尾规则转换为换行。
+        return s.replaceAll("&", "&amp;").replaceAll("<", "&lt;")
+            .replaceAll(">", "&gt;").replaceAll("\r", "&#xD;");
+    }
+
+    /// Escapes text, quotes, tabs and line feeds for use inside an XML attribute.
+    static String escapeAttribute(String s) {
+        return XmlWriter.escapeText(s).replaceAll("\"", "&quot;")
+            .replaceAll("'", "&apos;").replaceAll("\t", "&#x9;").replaceAll("\n", "&#xA;");
+    }
+}
+
+/// Holds the namespace and indentation state local to a single element during serialization.
+/// 仅保存本层引入的声明。兄弟元素不共享局部绑定。
+final class XmlOutputFrame {
+    /// Element whose start tag and children this frame writes.
+    XmlNode element;
+    /// Enclosing frame used to resolve inherited namespace bindings.
+    XmlOutputFrame parent;
+    /// Indentation depth of this element.
+    int depth = 0;
+    /// Index of the next child awaiting serialization.
+    int next = 0;
+    /// Whether xml:space requires preservation of whitespace.
+    bool preserve;
+    /// Whether character content prevents inserting indentation between children.
+    bool mixed = false;
+    /// Whether pretty printing may indent children of this element.
+    bool indent = false;
+    /// Default namespace in scope, including any local reset.
+    String defaultUri = "";
+    /// Prefixes declared or reserved on the current start tag.
+    List<String> prefixes = [];
+    /// Namespace URIs indexed in parallel with the prefix list.
+    List<String> uris = [];
+
+    /// Inherits depth, default namespace and whitespace policy for a new element frame.
+    XmlOutputFrame(this.element, this.parent, this.preserve) {
+        if (this.parent != null) {
+            this.depth = this.parent.depth + 1;
+            this.mixed = this.parent.mixed;
+            this.defaultUri = this.parent.defaultUri;
+        }
+    }
+
+    /// Finds a prefix on this frame alone, returning -1 when it is only inherited or absent.
+    int localIndex(String prefix) {
+        int i = 0;
+        when (i < this.prefixes.length) {
+            if (this.prefixes[i] == prefix) { return i; }
+            i++;
+        }
+        return -1;
+    }
+
+    /// Resolves a prefix through the frame chain, accounting for default and built-in bindings.
+    String lookup(String prefix) {
+        if (prefix.isEmpty) { return this.defaultUri; }
+        if (prefix == "xml") { return XmlNames.xmlUri(); }
+        XmlOutputFrame scope = this;
+        when (scope != null) {
+            int pos = scope.localIndex(prefix);
+            if (pos >= 0) { return scope.uris[pos]; }
+            scope = scope.parent;
+        }
+        return "";
+    }
+
+    /// Registers a local binding after rejecting duplicate or reserved declarations.
+    void declare(String prefix, String uri) {
+        if (prefix == "xmlns" || uri == XmlNames.xmlnsUri()
+            || (prefix == "xml") != (uri == XmlNames.xmlUri())
+            || (!prefix.isEmpty && uri.isEmpty) || this.localIndex(prefix) >= 0) {
+            throw XmlError("Invalid or conflicting XML namespace declaration: " + prefix);
+        }
+        this.prefixes.add(prefix);
+        this.uris.add(uri);
+        if (prefix.isEmpty) { this.defaultUri = uri; }
+    }
+
+    // 先登记前缀，再写出声明。同一标签上的所有名称必须使用同一绑定。
+    /// Ensures a name uses a consistent binding and emits a declaration only when the URI changes.
+    void requireBinding(String prefix, String uri, StringBuffer out) {
+        if (prefix.isEmpty && this.defaultUri == uri) { return; }
+        String bound = this.lookup(prefix);
+        if (this.localIndex(prefix) >= 0) {
+            if (bound != uri) { throw XmlError("Conflicting XML namespace: " + prefix); }
+            return;
+        }
+        this.declare(prefix, uri);
+        if (bound != uri) {
+            out.write(prefix.isEmpty ? " xmlns=\"" : " xmlns:" + prefix + "=\"");
+            out.write(XmlWriter.escapeAttribute(uri));
+            out.write("\"");
+        }
+    }
+}
+
+/// Builds XML output in a shared buffer while checking node structure and namespace scopes.
+final class XmlOutput {
+    /// Requests indentation where it will not disturb mixed or preserved content.
+    bool pretty;
+    /// Accumulates validated markup and escaped character data.
+    StringBuffer buffer = StringBuffer();
+
+    /// Starts a new output buffer with the specified formatting policy.
+    XmlOutput(this.pretty);
+
+    /// Rejects characters outside the set permitted by XML 1.0.
+    static void checkChars(String s) {
+        Iterator<char> chars = s.iterator();
+        when (chars.moveNext()) {
+            int c = ord(chars.current);
+            if ((c < 32 && c != 9 && c != 10 && c != 13) || c == 65534 || c == 65535) {
+                throw XmlError("Illegal character in XML 1.0");
+            }
+        }
+    }
+
+    /// Requires a non-element node to have neither attributes nor children.
+    void leaf(XmlNode item) {
+        if (!item.children.isEmpty || !item.attributes.isEmpty) {
+            throw XmlError("Only XML elements can have attributes or children");
+        }
+    }
+
+    /// Searches ancestors for the nearest xml:space policy, rejecting cycles.
+    bool inheritedSpace(XmlNode item) {
+        Set<XmlNode> visited = Set<XmlNode>();
+        XmlNode ancestor = item.parent;
+        when (ancestor != null) {
+            if (!visited.add(ancestor)) { throw XmlError("Cycle in XML parent chain"); }
+            for (XmlAttribute attr in ancestor.attributes) {
+                if (attr.name == "xml:space") { return attr.value == "preserve"; }
+            }
+            ancestor = ancestor.parent;
+        }
+        return false;
+    }
+
+    /// Writes a line break followed by two spaces per nesting level.
+    void line(int depth) {
+        this.buffer.write("\n");
+        this.buffer.write("  ".repeat(depth));
+    }
+
+    /// Validates and writes a leaf according to its XML node kind.
+    void content(XmlNode item) {
+        this.leaf(item);
+        String value = item.value;
+        if (item.kind == "text") {
+            this.buffer.write(XmlWriter.escapeText(value));
+            return;
+        }
+        XmlOutput.checkChars(value);
+        if (item.kind == "cdata") {
+            this.buffer.write("<![CDATA[");
+            this.buffer.write(value.replaceAll("]]>", "]]]]><![CDATA[>")
+                .replaceAll("\r", "]]>&#xD;<![CDATA["));
+            this.buffer.write("]]>");
+        } else if (item.kind == "comment") {
+            if (value.contains("--") || value.endsWith("-")) {
+                throw XmlError("Invalid XML comment");
+            }
+            this.buffer.write("<!--");
+            this.buffer.write(value);
+            this.buffer.write("-->");
+        } else if (item.kind == "pi") {
+            if (!XmlNames.valid(item.name) || item.name.contains(":")
+                || item.name.toLowerCase() == "xml" || value.contains("?>")) {
+                throw XmlError("Invalid XML processing instruction");
+            }
+            this.buffer.write("<?" + item.name);
+            if (!value.isEmpty) {
+                this.buffer.write(" ");
+                this.buffer.write(value);
+            }
+            this.buffer.write("?>");
+        } else {
+            throw XmlError("Unexpected XML node kind: " + item.kind);
+        }
+    }
+
+    // 用读取器的同一套 DTD 规则校验原始标记，确保没有附加元素、PI 或注释。
+    /// Checks the document type against the root name and writes the declaration.
+    void doctype(XmlNode item, String rootName) {
+        this.leaf(item);
+        String text = item.value;
+        if (!text.startsWith("<!DOCTYPE") || !text.endsWith(">")) {
+            throw XmlError("Invalid XML DOCTYPE");
+        }
+        if (rootName.isEmpty) {
+            int i = 9;
+            int size = text.length;
+            when (i < size && ord(text[i]) <= 32) { i++; }
+            int start = i;
+            when (i < size && ord(text[i]) > 32 && text[i] != '[' && text[i] != '>') { i++; }
+            rootName = text.substring(start, i);
+        }
+        if (!XmlNames.valid(rootName) || (!item.name.isEmpty && item.name != rootName)) {
+            throw XmlError("DOCTYPE root name mismatch");
+        }
+        String prefix = XmlNames.prefix(rootName);
+        String binding = "";
+        if (!prefix.isEmpty && prefix != "xml") {
+            binding = " xmlns:" + prefix + "=\"urn:candle:xml:check\"";
+        }
+        String source = text + "<" + rootName + binding + "/>";
+        int count = 0;
+        bool valid = true;
+        try {
+            XmlReader reader = XmlReader(source);
+            try {
+                when (reader.moveNext()) {
+                    XmlEvent event = reader.current;
+                    if (count == 0) {
+                        valid = event.kind == "doctype" && event.name == rootName
+                            && event.value == text.replaceAll("\r\n", "\n").replaceAll("\r", "\n");
+                    } else if (count == 1) {
+                        valid = valid && event.kind == "start" && event.name == rootName;
+                    } else if (count == 2) {
+                        valid = valid && event.kind == "end" && event.name == rootName;
+                    }
+                    count++;
+                }
+            } final {
+                reader.close();
+            }
+        } catch (XmlParseError error) {
+            throw XmlError("Invalid XML DOCTYPE");
+        }
+        if (count != 3 || !valid) { throw XmlError("Expected one XML DOCTYPE declaration"); }
+        this.buffer.write(text);
+    }
+
+    /// Validates attribute names and bindings, then emits namespace declarations and escaped values.
+    void attributes(XmlOutputFrame frame) {
+        XmlNode item = frame.element;
+        // XML 中声明的位置不影响作用域。先收集全部声明，再处理普通属性。
+        for (XmlAttribute attr in item.attributes) {
+            if (attr == null || !XmlNames.validBinding(attr.name, attr.namespaceUri)
+                || attr.prefix != XmlNames.prefix(attr.name) || attr.localName != XmlNames.local(attr.name)) {
+                throw XmlError("Invalid XML attribute name or namespace");
+            }
+            if (attr.name == "xmlns" || attr.prefix == "xmlns") {
+                frame.declare(attr.name == "xmlns" ? "" : attr.localName, attr.value);
+            }
+        }
+        frame.requireBinding(item.prefix, item.namespaceUri, this.buffer);
+        Set<String> expanded = Set<String>();
+        for (XmlAttribute attr in item.attributes) {
+            if (attr.namespaceUri != XmlNames.xmlnsUri()) {
+                if (attr.prefix.isEmpty) {
+                    if (!attr.namespaceUri.isEmpty) {
+                        throw XmlError("A namespaced XML attribute requires a prefix");
+                    }
+                } else {
+                    frame.requireBinding(attr.prefix, attr.namespaceUri, this.buffer);
+                }
+                // 局部名中不能含空格，故组合键不会把两个不同的展开名混为一谈。
+                if (!expanded.add(attr.namespaceUri + " " + attr.localName)) {
+                    throw XmlError("Duplicate XML attribute: " + attr.name);
+                }
+            }
+            if (attr.name == "xml:space") {
+                if (attr.value != "default" && attr.value != "preserve") {
+                    throw XmlError("Expected xml:space to be default or preserve");
+                }
+                frame.preserve = attr.value == "preserve";
+            }
+            this.buffer.write(" " + attr.name + "=\"");
+            this.buffer.write(XmlWriter.escapeAttribute(attr.value));
+            this.buffer.write("\"");
+        }
+    }
+
+    /// Writes an element's start tag and determines how its children may be formatted.
+    void open(XmlOutputFrame frame) {
+        XmlNode item = frame.element;
+        if (!XmlNames.validElement(item.name, item.namespaceUri)
+            || item.prefix != XmlNames.prefix(item.name) || item.localName != XmlNames.local(item.name)) {
+            throw XmlError("Invalid XML element name or namespace: " + item.name);
+        }
+        this.buffer.write("<" + item.name);
+        if (item.attributes.isEmpty) {
+            frame.requireBinding(item.prefix, item.namespaceUri, this.buffer);
+        } else {
+            this.attributes(frame);
+        }
+        if (item.children.isEmpty) {
+            this.buffer.write("/>");
+            return;
+        }
+        this.buffer.write(">");
+        if (this.pretty && !frame.mixed) {
+            for (XmlNode child in item.children) {
+                if (child == null) { throw XmlError("Missing XML child"); }
+                if (child.kind == "text" || child.kind == "cdata") {
+                    frame.mixed = true;
+                    break;
+                }
+            }
+            frame.indent = !frame.preserve && !frame.mixed;
+        }
+    }
+
+    /// Serializes a subtree with explicit frames rather than recursive calls.
+    /// 显式栈避免深层文档耗尽调用栈。仅对当前路径检测循环。
+    void tree(XmlNode item, bool preserve) {
+        if (item.kind != "element") {
+            this.content(item);
+            return;
+        }
+        Set<XmlNode> active = Set<XmlNode>();
+        XmlOutputFrame frame = XmlOutputFrame(item, null, preserve);
+        active.add(item);
+        this.open(frame);
+        when (frame != null) {
+            XmlNode current = frame.element;
+            if (frame.next < current.children.length) {
+                XmlNode child = current.children[frame.next];
+                frame.next++;
+                if (child == null) { throw XmlError("Missing XML child"); }
+                if (frame.indent) { this.line(frame.depth + 1); }
+                if (child.kind == "element") {
+                    if (!active.add(child)) { throw XmlError("Cycle in XML children"); }
+                    frame = XmlOutputFrame(child, frame, frame.preserve);
+                    this.open(frame);
+                } else {
+                    this.content(child);
+                }
+            } else {
+                if (!current.children.isEmpty) {
+                    if (frame.indent) { this.line(frame.depth); }
+                    this.buffer.write("</" + current.name + ">");
+                }
+                active.remove(current);
+                frame = frame.parent;
+            }
+        }
+    }
+}

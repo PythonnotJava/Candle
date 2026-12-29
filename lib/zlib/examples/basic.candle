@@ -1,0 +1,13 @@
+import typed_data;
+import zlib;
+
+/// Compress UTF-8 text, write a gzip member and compute a checksum on packed bytes.
+int main() {
+    Uint8List original = Uint8List.fromUtf8("Hello, Candle! 你好");
+    Uint8List packed = Zlib.compress(original, level:9);
+    print(Zlib.decompress(packed).toUtf8());
+    Uint8List member = Zlib.gzip(original);
+    print(Zlib.gunzip(member).toUtf8());
+    print(Zlib.crc32(Uint8List.fromUtf8("123456789")));
+    return 0;
+}

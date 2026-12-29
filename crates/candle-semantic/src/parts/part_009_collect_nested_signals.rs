@@ -85,11 +85,15 @@ fn type_mangle_name(ty: &Type) -> String {
         Type::Char => "char".into(),
         Type::String => "String".into(),
         Type::Class(name, _) => name.clone(),
+        Type::Nullable(inner) => format!("{}{}", candle_ast::NULLABLE_TYPE_PREFIX, type_mangle_name(inner)),
         _ => "Object".into(),
     }
 }
 
 fn prelude_mangled_type(name: &str) -> Type {
+    if let Some(inner) = name.strip_prefix(candle_ast::NULLABLE_TYPE_PREFIX) {
+        return Type::Nullable(Box::new(prelude_mangled_type(inner)));
+    }
     match name {
         "int" => Type::Int,
         "double" => Type::Double,

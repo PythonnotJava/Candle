@@ -1,8 +1,0 @@
-class MathUtil {
-    static int square(int value) => value * value;
-}
-
-int main() {
-    print(MathUtil.square(6));
-    return 0;
-}

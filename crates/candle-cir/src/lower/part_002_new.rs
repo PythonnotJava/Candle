@@ -264,6 +264,23 @@ impl<'a> FunctionBuilder<'a> {
         }).unzip()
     }
 
+    /// A method and a top-level function use the same continuation lowering.
+    /// The builder has already recorded any implicit receiver at this point.
+    fn lower_callable_into(self, functions: &mut Vec<Function>) -> Result<(), LowerError> {
+        match self.source.mode {
+            FunctionMode::SyncGenerator => functions.extend(self.lower_sync_generator()?),
+            FunctionMode::AsyncGenerator => functions.extend(self.lower_async_generator()?),
+            FunctionMode::Async => functions.extend(self.lower_async()?),
+            FunctionMode::Sync => {
+                let is_external = self.source.is_external;
+                let mut function = self.lower()?;
+                function.is_external = is_external;
+                functions.push(function);
+            }
+        }
+        Ok(())
+    }
+
     fn lower_async(mut self) -> Result<Vec<Function>, LowerError> {
         let native_name = self
             .implicit_this
@@ -868,33 +885,10 @@ impl<'a> FunctionBuilder<'a> {
         self.lower_active_finalizers_to(0)
     }
 
-    fn check_pending_exception_now(&mut self) {
-        let Some((catch_block, exception_local, _)) = self.exception_targets.last().copied() else {
-            return;
-        };
-        let pending = self.value(CirType::Bool);
-        self.emit(Instruction::ExceptionHas { result: pending });
-        let continue_block = self.new_block();
-        let load_block = self.new_block();
-        self.terminate(Terminator::Branch {
-            condition: pending,
-            then_block: load_block,
-            else_block: continue_block,
-        });
-        self.current = load_block;
-        let exception = self.value(CirType::Ptr);
-        self.emit(Instruction::ExceptionTake { result: exception });
-        self.emit(Instruction::Store {
-            local: exception_local,
-            value: exception,
-        });
-        self.terminate(Terminator::Jump(catch_block));
-        self.current = continue_block;
-    }
-
     /// Propagate an exception that a runtime call has already raised into
-    /// `pending_exception`.  Unlike `throw` (which always raises) this must
-    /// branch: continue normally when nothing is pending.
+    /// `pending_exception`. Check before the next operation even without a
+    /// local catch. For example, if list[i] fails in map[list[i]], a second
+    /// lookup would replace the original RangeError with a KeyError.
     fn propagate_pending_exception_now(&mut self) -> Result<(), LowerError> {
         let pending = self.value(CirType::Bool);
         self.emit(Instruction::ExceptionHas { result: pending });

@@ -1,0 +1,139 @@
+import xml.types;
+
+/// Pulls bounded batches of XML events from a native reader and exposes one event at a time.
+/// XML 拉取式读取器。耗尽或解析失败时自动关闭，提前停止时调用 close()。
+final class XmlReader {
+    /// Event available after a successful moveNext, cleared on exhaustion or close.
+    XmlEvent current = null;
+    /// Native reader identifier, reset to zero once the handle is released.
+    private int handle = 0;
+    /// Whether no further batches should be requested.
+    private bool finished = false;
+    /// Decoded events in the current batch, including any preceding a parse error.
+    private List<XmlEvent> pending = [];
+    /// Index of the next pending event to deliver.
+    private int position = 0;
+    /// Deferred parse error reported after earlier events in the batch have been delivered.
+    private String problem = "";
+    /// Source line for the deferred error.
+    private int line = 1;
+    /// Source column for the deferred error.
+    private int column = 1;
+
+    /// Opens XML text with depth, node and byte limits. Internal modes also accept a path or raw bytes.
+    /// mode 0 为已解码文本，1 为本地路径，2 为原始字节串。
+    XmlReader(String source, {int maxDepth = 256, int maxNodes = 1000000,
+                              int maxBytes = 67108864, int mode = 0}) {
+        this.handle = stdXmlOpen(source, mode, maxDepth, maxNodes, maxBytes);
+    }
+
+    /// Opens a local XML file through the native reader with the specified resource limits.
+    static XmlReader fromFile(String path, {int maxDepth = 256, int maxNodes = 1000000,
+                                            int maxBytes = 67108864}) {
+        return XmlReader(path, mode: 1, maxDepth: maxDepth, maxNodes: maxNodes, maxBytes: maxBytes);
+    }
+
+    /// Checks the byte count and range before opening an encoded XML byte sequence.
+    static XmlReader fromBytes(List<int> bytes, {int maxDepth = 256, int maxNodes = 1000000,
+                                                 int maxBytes = 67108864}) {
+        if (bytes.length > maxBytes) { throw XmlParseError("XML input exceeds maxBytes", 1, 1); }
+        for (int i = 0; i < bytes.length; i++) {
+            if (bytes[i] < 0 || bytes[i] > 255) { throw XmlParseError("invalid XML byte", 1, 1); }
+        }
+        return XmlReader(Bytes.toRaw(bytes), mode: 2, maxDepth: maxDepth, maxNodes: maxNodes, maxBytes: maxBytes);
+    }
+
+    /// Converts one native JSON event into a typed event with attributes and location data.
+    private XmlEvent decode(JsonValue data) {
+        XmlEvent event = XmlEvent();
+        event.kind = data.str("kind");
+        event.line = data.number("line");
+        event.column = data.number("column");
+        event.name = data.str("name");
+        event.value = data.str("value");
+        if (event.kind == "start" || event.kind == "end") {
+            event.localName = data.str("localName");
+            event.prefix = data.str("prefix");
+            event.namespaceUri = data.str("namespaceUri");
+        }
+        if (event.kind == "start") {
+            JsonValue attributes = data.get("attributes");
+            int count = attributes.len();
+            for (int i = 0; i < count; i++) {
+                JsonValue attr = attributes.at(i);
+                event.attributes.add(XmlAttribute(attr.str("name"),
+                    attr.str("value"), attr.str("namespaceUri")));
+            }
+        }
+        if (event.kind == "declaration") {
+            event.version = data.str("version");
+            event.encoding = data.str("encoding");
+            event.standalone = data.str("standalone");
+        }
+        return event;
+    }
+
+    /// Fetches up to 64 events and retains any deferred error before releasing the JSON batch.
+    private void fill() {
+        this.pending = [];
+        this.position = 0;
+        JsonDoc batch = Json.parse(stdXmlRead(this.handle, 64));
+        if (!batch.valid()) {
+            this.close();
+            throw XmlParseError("invalid XML reader response", 1, 1);
+        }
+        try {
+            this.finished = batch.flag("done");
+            if (this.finished) { this.handle = 0; }
+            if (!batch.get("error").isNull()) {
+                this.problem = batch.str("error");
+                this.line = batch.number("line");
+                this.column = batch.number("column");
+            }
+            JsonValue events = batch.get("events");
+            int eventCount = events.len();
+            for (int i = 0; i < eventCount; i++) {
+                XmlEvent event = this.decode(events.at(i));
+                this.pending.add(event);
+            }
+        } final {
+            batch.release();
+        }
+    }
+
+    /// Advances to one event. Exhaustion closes the reader and malformed input throws XmlParseError.
+    bool moveNext() {
+        this.current = null;
+        if (this.position == this.pending.length && !this.finished) { this.fill(); }
+        if (this.position < this.pending.length) {
+            this.current = this.pending[this.position];
+            this.position++;
+            return true;
+        }
+        if (!this.problem.isEmpty) {
+            String message = this.problem;
+            this.close();
+            throw XmlParseError(message, this.line, this.column);
+        }
+        this.close();
+        return false;
+    }
+
+    /// Reuses this forward-only reader as its own iterator.
+    @operator XmlReader __iter__() => this;
+    /// Advances the iterator and exposes the next event through current.
+    @operator bool __next__() => this.moveNext();
+
+    /// Releases an open native handle and discards pending events. Repeated calls are safe.
+    void close() {
+        if (this.handle > 0) { stdXmlClose(this.handle); }
+        this.handle = 0;
+        this.current = null;
+        this.pending = [];
+        this.position = 0;
+        this.problem = "";
+        this.finished = true;
+    }
+}
+
+export { XmlReader, XmlEvent, XmlAttribute, XmlError, XmlParseError };

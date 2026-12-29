@@ -1,0 +1,418 @@
+/// CSV cells keep their original text until the caller requests a conversion.
+
+/// A CSV parsing or file access failure.
+class CsvError {
+    /// Human-readable cause.
+    final String message;
+    /// One-based source line, or zero for a file error.
+    int line;
+    /// One-based source column when known.
+    int column;
+
+    /// Record the cause and location.
+    CsvError(this.message, this.line, this.column);
+
+    /// Include the position when a source line is available.
+    String toString() {
+        if (this.line <= 0) {
+            return this.message;
+        }
+        return this.message + " at line " + this.line.toString()
+            + ", column " + this.column.toString();
+    }
+}
+
+/// Mutable CSV dialect shared by readers and writers.
+class CsvOptions {
+    /// Single character between fields.
+    char delimiter;
+    /// Character delimiting quoted fields.
+    char quote;
+    /// Treat the first record as column names.
+    bool hasHeader;
+    /// Trim whitespace on unquoted fields only.
+    bool trimSpaces;
+    /// Ignore empty physical records.
+    bool skipEmptyLines;
+    /// Prefix at the start of ignored lines, empty to disable.
+    String comment;
+    /// Emit CRLF line endings when enabled.
+    bool crlf;
+    /// Quote every output field.
+    bool quoteAll;
+
+    /// Default to comma, double quotes, a header and LF output.
+    CsvOptions() {
+        this.delimiter = ',';
+        this.quote = '"';
+        this.hasHeader = true;
+        this.trimSpaces = false;
+        this.skipEmptyLines = true;
+        this.comment = "";
+        this.crlf = false;
+        this.quoteAll = false;
+    }
+
+    /// Create the standard comma-separated dialect.
+    static CsvOptions standard() {
+        return CsvOptions();
+    }
+
+    /// Generate numeric column names instead of consuming a header.
+    static CsvOptions noHeader() {
+        CsvOptions options = CsvOptions();
+        options.hasHeader = false;
+        return options;
+    }
+
+    /// Separate fields with tabs.
+    static CsvOptions tsv() {
+        CsvOptions options = CsvOptions();
+        options.delimiter = '\t';
+        return options;
+    }
+
+    /// Separate fields with semicolons.
+    static CsvOptions semicolon() {
+        CsvOptions options = CsvOptions();
+        options.delimiter = ';';
+        return options;
+    }
+
+    /// Choose a custom field separator.
+    static CsvOptions withDelimiter(char delimiter) {
+        CsvOptions options = CsvOptions();
+        options.delimiter = delimiter;
+        return options;
+    }
+
+    /// Select CRLF when requested, otherwise LF.
+    CsvOptions lineEnding(String ending) {
+        this.crlf = ending == "\r\n";
+        return this;
+    }
+
+    /// Skip records beginning with the supplied prefix.
+    CsvOptions withComment(String prefix) {
+        this.comment = prefix;
+        return this;
+    }
+
+    /// Enable trimming of plain fields.
+    CsvOptions trimmed() {
+        this.trimSpaces = true;
+        return this;
+    }
+
+    /// Force quoting on output.
+    CsvOptions quoted() {
+        this.quoteAll = true;
+        return this;
+    }
+
+    /// Retain empty records.
+    CsvOptions keepEmptyLines() {
+        this.skipEmptyLines = false;
+        return this;
+    }
+
+    /// Treat the first record as data.
+    CsvOptions headerless() {
+        this.hasHeader = false;
+        return this;
+    }
+}
+
+/// A table of string cells with optional column names and possibly ragged rows.
+class CsvTable {
+    /// Column names in display order.
+    List<String> header;
+    /// Data records without the header.
+    List<List<String>> rows;
+    /// Suppress generated column names on output.
+    bool headerless;
+
+    /// Start an empty table.
+    CsvTable() {
+        this.header = List<String>();
+        this.rows = List<List<String>>();
+        this.headerless = false;
+    }
+
+    /// Copy column names into a new table.
+    static CsvTable create(List<String> header) {
+        CsvTable table = CsvTable();
+        int i = 0;
+        when (i < header.length) {
+            table.header.add(header[i]);
+            i = i + 1;
+        }
+        return table;
+    }
+
+    // Dimensions
+
+    /// Count data records.
+    int rowCount() {
+        return this.rows.length;
+    }
+
+    /// Use the header width or the widest row when no names exist.
+    int columnCount() {
+        if (this.header.length > 0) {
+            return this.header.length;
+        }
+        int widest = 0;
+        int i = 0;
+        when (i < this.rows.length) {
+            int n = this.rows[i].length;
+            if (n > widest) {
+                widest = n;
+            }
+            i = i + 1;
+        }
+        return widest;
+    }
+
+    /// Test whether the table has no data rows.
+    bool isEmpty() {
+        return this.rows.length == 0;
+    }
+
+    // Read access
+
+    /// Read a zero-based cell, returning an empty string for a missing value.
+    String cell(int row, int column) {
+        if (row < 0 || row >= this.rows.length) {
+            return "";
+        }
+        List<String> line = this.rows[row];
+        if (column < 0 || column >= line.length) {
+            return "";
+        }
+        return line[column];
+    }
+
+    /// Find the first matching header or return -1.
+    int columnIndex(String name) {
+        int i = 0;
+        when (i < this.header.length) {
+            if (this.header[i] == name) {
+                return i;
+            }
+            i = i + 1;
+        }
+        return -1;
+    }
+
+    /// Read a cell by column name.
+    String field(int row, String name) {
+        return this.cell(row, this.columnIndex(name));
+    }
+
+    /// Copy one row or return an empty list for an invalid index.
+    List<String> rowAt(int row) {
+        List<String> out = List<String>();
+        if (row < 0 || row >= this.rows.length) {
+            return out;
+        }
+        List<String> line = this.rows[row];
+        int i = 0;
+        when (i < line.length) {
+            out.add(line[i]);
+            i = i + 1;
+        }
+        return out;
+    }
+
+    /// Copy values for a named column.
+    List<String> column(String name) {
+        int index = this.columnIndex(name);
+        return this.columnAt(index);
+    }
+
+    /// Read a column, padding missing cells with empty strings.
+    List<String> columnAt(int column) {
+        List<String> out = List<String>();
+        if (column < 0) {
+            return out;
+        }
+        int i = 0;
+        when (i < this.rows.length) {
+            out.add(this.cell(i, column));
+            i = i + 1;
+        }
+        return out;
+    }
+
+    /// Copy the header so the caller can edit it independently.
+    List<String> headerNames() {
+        List<String> out = List<String>();
+        int i = 0;
+        when (i < this.header.length) {
+            out.add(this.header[i]);
+            i = i + 1;
+        }
+        return out;
+    }
+
+    /// Pair column names with cells in one row.
+    Map<String, String> record(int row) {
+        Map<String, String> out = Map<String, String>();
+        int i = 0;
+        when (i < this.header.length) {
+            out[this.header[i]] = this.cell(row, i);
+            i = i + 1;
+        }
+        return out;
+    }
+
+    /// Copy every row into a name-to-value map.
+    List<Map<String, String>> records() {
+        List<Map<String, String>> out = List<Map<String, String>>();
+        int i = 0;
+        when (i < this.rows.length) {
+            out.add(this.record(i));
+            i = i + 1;
+        }
+        return out;
+    }
+
+    // Editing
+
+    /// Grow rows and cells to reach a nonnegative index.
+    void setCell(int row, int column, String value) {
+        if (row < 0 || column < 0) {
+            return;
+        }
+        when (this.rows.length <= row) {
+            this.rows.add(List<String>());
+        }
+        List<String> line = this.rows[row];
+        when (line.length <= column) {
+            line.add("");
+        }
+        line[column] = value;
+    }
+
+    /// Update a named cell if the column exists.
+    void setField(int row, String name, String value) {
+        int index = this.columnIndex(name);
+        if (index < 0) {
+            return;
+        }
+        this.setCell(row, index, value);
+    }
+
+    /// Append a copy of the supplied fields.
+    void addRow(List<String> values) {
+        List<String> line = List<String>();
+        int i = 0;
+        when (i < values.length) {
+            line.add(values[i]);
+            i = i + 1;
+        }
+        this.rows.add(line);
+    }
+
+    /// Append values in header order, filling absent keys with empty strings.
+    void addRecord(Map<String, String> values) {
+        List<String> line = List<String>();
+        int i = 0;
+        when (i < this.header.length) {
+            String name = this.header[i];
+            if (values.containsKey(name)) {
+                line.add(values[name]);
+            } else {
+                line.add("");
+            }
+            i = i + 1;
+        }
+        this.rows.add(line);
+    }
+
+    /// Insert a column at the end of the header and align ragged rows.
+    /// @param name Header of the inserted column.
+    /// @param values Cells in row order. Extra values extend the table.
+    void addColumn(String name, List<String> values) {
+        int index = this.header.length;
+        this.header.add(name);
+        when (this.rows.length < values.length) { this.rows.add(List<String>()); }
+        int i = 0;
+        when (i < this.rows.length) {
+            String value = "";
+            if (i < values.length) {
+                value = values[i];
+            }
+            List<String> row = this.rows[i];
+            when (row.length < index) { row.add(""); }
+            row.add("");
+            int j = row.length - 1;
+            when (j > index) {
+                row[j] = row[j - 1];
+                j--;
+            }
+            row[index] = value;
+            i = i + 1;
+        }
+    }
+
+    // Typed access
+
+    /// Convert a cell to an integer with a zero fallback.
+    int intAt(int row, int column) {
+        return CsvConv.toInt(this.cell(row, column));
+    }
+
+    /// Convert a cell to a double with a zero fallback.
+    double doubleAt(int row, int column) {
+        return CsvConv.toDouble(this.cell(row, column));
+    }
+
+    /// Recognize true-like strings in a cell.
+    bool boolAt(int row, int column) {
+        return CsvConv.toBool(this.cell(row, column));
+    }
+
+    /// Show the header and at most maxRows records for inspection.
+    String preview(int maxRows) {
+        List<String> lines = List<String>();
+        lines.add(this.headerNames().joinWith(","));
+        int i = 0;
+        when (i < this.rows.length && i < maxRows) {
+            lines.add(this.rows[i].joinWith(","));
+            i = i + 1;
+        }
+        if (this.rows.length > maxRows) {
+            lines.add("... (" + this.rows.length.toString() + " rows)");
+        }
+        return lines.joinWith("\n");
+    }
+}
+
+/// Convert string cells to scalar values on demand.
+class CsvConv {
+    /// Read a signed decimal integer, defaulting to zero on failure.
+    static int toInt(String text) {
+        return text.trim().toIntOr(0);
+    }
+
+    /// Read decimal or scientific notation without looping over the exponent value.
+    static double toDouble(String text) {
+        return text.trim().toDoubleOr(0.0);
+    }
+
+    /// Recognize true, yes, on, y, t and 1 without regard to case.
+    static bool toBool(String text) {
+        String t = text.trim().toLowerCase();
+        if (t == "true" || t == "1" || t == "yes" || t == "on" || t == "y" || t == "t") {
+            return true;
+        }
+        return false;
+    }
+
+    /// Use the runtime representation of a double.
+    static String fromDouble(double value) {
+        return value.toString();
+    }
+}

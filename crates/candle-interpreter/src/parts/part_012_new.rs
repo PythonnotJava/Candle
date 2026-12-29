@@ -387,6 +387,7 @@ impl<'a> Interpreter<'a, '_> {
                 }
                 Value::Future(_) => "Future".into(),
                 Value::Duration(_) => "Duration".into(),
+                Value::NativeZlib(_) | Value::NativeWasm(_) | Value::NativeBytes(_) => "Object".into(),
                 Value::AtomicInt(_) => "AtomicInt".into(),
                 Value::HttpResponse { .. } => "HttpResponse".into(),
                 Value::Set(_) => "Set".into(),
@@ -449,7 +450,19 @@ impl<'a> Interpreter<'a, '_> {
         // 注意：真正的窗口、输入、绘制只有原生后端才有 —— 解释器里 `grandeur_run`
         // 会被当成「没有事件循环」直接返回，示例会立刻退出，这是有意的。
         if !self.decls.functions.contains_key(name) && self.decls.external_functions.contains_key(name) {
+            if let Some(value) = package_ffi::call(self, name, &arguments) {
+                return value;
+            }
             return Ok(self.external_stub_result(name));
+        }
+        // The checker also provides synthetic exception constructors without
+        // a prelude AST. They must participate in ordinary typed catches.
+        if !self.decls.classes.contains_key(name) && !self.decls.functions.contains_key(name)
+            && self.is_runtime_subclass(name, "Exception")
+        {
+            if let [Value::String(message)] = arguments.as_slice() {
+                return Ok(Value::TypedException { class: name.into(), message: message.clone() });
+            }
         }
         if name == "print" {
             let value = arguments

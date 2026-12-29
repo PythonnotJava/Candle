@@ -45,6 +45,8 @@ pub enum Ret {
     StringList,
     /// `List<int>`.
     IntList,
+    /// `List<double>`.
+    DoubleList,
     /// The built-in `HttpResponse` class (owned object, class id from semantic).
     HttpResponse,
 }
@@ -80,7 +82,6 @@ pub const PRIMITIVES: &[Primitive] = &[
     Primitive { name: "stdMcpProgress", symbol: "candle_rt_mcp_progress", params: &[D,D,S], ret: Ret::Void },
     Primitive { name: "stdConsoleTerminal", symbol: "candle_rt_std_console_terminal", params: &[I], ret: Ret::Bool },
     Primitive { name: "stdConsoleColor", symbol: "candle_rt_std_console_color", params: &[B], ret: Ret::Bool },
-
     // Synchronous parallel regions. The worker team joins before returning.
     Primitive { name: "stdParallelMaxWorkers", symbol: "candle_rt_parallel_max_workers", params: &[], ret: Ret::Int },
     Primitive { name: "stdParallelForRange", symbol: "candle_rt_parallel_for_range", params: &[I, I, I, Param::IntTask], ret: Ret::Void },
@@ -279,7 +280,10 @@ pub const PRIMITIVES: &[Primitive] = &[
     Primitive { name: "httpStreamStartGetToken", symbol: "candle_rt_std_http_stream_start_get_token", params: &[S, S, I], ret: Ret::Int },
     Primitive { name: "httpStreamStatus", symbol: "candle_rt_std_http_stream_status", params: &[I], ret: Ret::String },
 
-
+    // ---------------- XML package ----------------
+    Primitive { name: "stdXmlOpen", symbol: "candle_rt_xml_open", params: &[S, I, I, I, I], ret: Ret::Int },
+    Primitive { name: "stdXmlRead", symbol: "candle_rt_xml_read", params: &[I, I], ret: Ret::String },
+    Primitive { name: "stdXmlClose", symbol: "candle_rt_xml_close", params: &[I], ret: Ret::Void },
 ];
 
 /// Looks a primitive up by its Candle-visible name.

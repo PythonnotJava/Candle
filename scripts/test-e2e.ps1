@@ -1,12 +1,25 @@
 param(
     [switch]$Release,
-    [switch]$Offline
+    [switch]$Offline,
+    [switch]$WithScip
 )
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $oldCargoOffline = $env:CARGO_NET_OFFLINE
 $oldLoopback = $env:CANDLE_TEST_LOOPBACK
+# Public checkouts keep their self-contained tests next to the standard modules.
+if (-not (Test-Path -LiteralPath (Join-Path $root 'examples/factorial.candle'))) {
+    if ($WithScip) { throw 'SCIP integration requires the external development fixtures.' }
+    Write-Output 'Running the public SDK suites for native and interpreted programs.'
+    & (Join-Path $PSScriptRoot 'install-sdk.ps1') -Offline:$Offline
+    if ($LASTEXITCODE -ne 0) { throw 'SDK installation failed' }
+    foreach ($suite in @('test-data-formats.py', 'test-zlib.py', 'test-wasm.py')) {
+        & python -X utf8 (Join-Path $PSScriptRoot $suite)
+        if ($LASTEXITCODE -ne 0) { throw "$suite failed" }
+    }
+    return
+}
 Push-Location $root
 try {
     if ($Offline) { $env:CARGO_NET_OFFLINE = 'true' }
@@ -30,7 +43,19 @@ try {
         @{ Source = 'examples/cli_regression.candle'; ExpectedExit = 0 },
         @{ Source = 'examples/operator_arithmetic.candle'; ExpectedExit = 0 },
         @{ Source = 'examples/operator_protocols.candle'; ExpectedExit = 0 },
+        @{ Source = 'examples/sciple_modules.candle'; ExpectedExit = 0 },
         @{ Source = 'examples/documentation.candle'; ExpectedExit = 0 },
+        @{ Source = 'examples/xml_demo.candle'; ExpectedExit = 0 },
+        @{ Source = 'examples/xml_stream.candle'; ExpectedExit = 0 },
+        @{ Source = 'examples/xml_regression.candle'; ExpectedExit = 0 },
+        @{ Source = 'examples/skill_parser_demo.candle'; ExpectedExit = 0 },
+        @{ Source = 'examples/skill_parser_regression.candle'; ExpectedExit = 0 },
+        @{ Source = 'examples/svg_demo.candle'; ExpectedExit = 0 },
+        @{ Source = 'examples/svg_regression.candle'; ExpectedExit = 0 },
+        @{ Source = 'examples/csv_demo.candle'; ExpectedExit = 0 },
+        @{ Source = 'examples/csv_regression.candle'; ExpectedExit = 0 },
+        @{ Source = 'examples/yaml_demo.candle'; ExpectedExit = 0 },
+        @{ Source = 'examples/yaml_regression.candle'; ExpectedExit = 0 },
         @{ Source = 'examples/continue_control.candle'; ExpectedExit = 0 },
         @{ Source = 'examples/continue_parallel_for.candle'; ExpectedExit = 0 },
         @{ Source = 'examples/native_types.candle'; ExpectedExit = 0 },
@@ -84,6 +109,7 @@ try {
         @{ Source = 'examples/stdlib_parallel.candle'; ExpectedExit = 0 },
         @{ Source = 'examples/socket_demo.candle'; ExpectedExit = 0 },
         @{ Source = 'examples/websocket_demo.candle'; ExpectedExit = 0 },
+        @{ Source = 'examples/cpu_demo.candle'; ExpectedExit = 0 },
         @{ Source = 'examples/panum_basic.candle'; ExpectedExit = 0 },
         @{ Source = 'examples/panum_bootstrap_demo.candle'; ExpectedExit = 0 },
         @{ Source = 'examples/panum_signal.candle'; ExpectedExit = 0 },
@@ -92,6 +118,11 @@ try {
         @{ Source = 'examples/panum_regression.candle'; ExpectedExit = 0 },
         @{ Source = 'examples/panum_stats.candle'; ExpectedExit = 0 },
         @{ Source = 'examples/panum_linalg.candle'; ExpectedExit = 0 },
+        @{ Source = 'examples/high_math_calculus.candle'; ExpectedExit = 0 },
+        @{ Source = 'examples/high_math_ode.candle'; ExpectedExit = 0 },
+        @{ Source = 'examples/high_math_fem.candle'; ExpectedExit = 0 },
+        @{ Source = 'examples/high_math_pde.candle'; ExpectedExit = 0 },
+        @{ Source = 'examples/high_math_matrix.candle'; ExpectedExit = 0 },
         @{ Source = 'examples/parallel_signals.candle'; ExpectedExit = 0 },
         @{ Source = 'examples/parallel_signal_graph.candle'; ExpectedExit = 0 },
         @{ Source = 'examples/parallel_handles.candle'; ExpectedExit = 0 },
@@ -105,6 +136,10 @@ try {
         @{ Source = 'examples/stdlib_strings.candle'; ExpectedExit = 0 },
         @{ Source = 'examples/stdlib_collections.candle'; ExpectedExit = 0 },
         @{ Source = 'examples/stdlib_conversion.candle'; ExpectedExit = 0 },
+        @{ Source = 'examples/markdown_regression.candle'; ExpectedExit = 0 },
+        @{ Source = 'examples/grandeur_stream_regression.candle'; ExpectedExit = 0 },
+        @{ Source = 'examples/grandeur_redraw_regression.candle'; ExpectedExit = 0 },
+        @{ Source = 'examples/keyed_reuse.candle'; ExpectedExit = 0 },
         @{ Source = 'examples/container_reference.candle'; ExpectedExit = 0 },
         @{ Source = 'examples/parallel_reduction.candle'; ExpectedExit = 0 },
         @{ Source = 'examples/parallel_gc_stress.candle'; ExpectedExit = 0 },
@@ -128,6 +163,13 @@ try {
         @{ Source = 'examples/nested_generics.candle'; ExpectedExit = 0 }
     )
 
+    if ($WithScip) {
+        $cases += @{ Source = 'examples/sciple_demo.candle'; ExpectedExit = 0 }
+        $cases += @{ Source = 'examples/sciple_nonlinear.candle'; ExpectedExit = 0 }
+        $cases += @{ Source = 'examples/sciple_minlp.candle'; ExpectedExit = 0 }
+        $cases += @{ Source = 'examples/sciple_params.candle'; ExpectedExit = 0 }
+        $cases += @{ Source = 'examples/sciple_symbolic.candle'; ExpectedExit = 0 }
+    }
     foreach ($case in $cases) {
         $source = $case.Source
         $name = [IO.Path]::GetFileNameWithoutExtension($source)
@@ -188,14 +230,29 @@ try {
             'examples/stdlib_parallel.candle',
             'examples/socket_demo.candle',
             'examples/websocket_demo.candle',
+            'examples/cpu_demo.candle',
+            'examples/sciple_demo.candle',
+            'examples/sciple_nonlinear.candle',
+            'examples/sciple_minlp.candle',
+            'examples/sciple_params.candle',
+            'examples/sciple_symbolic.candle',
             'examples/cli_regression.candle',
             'examples/operator_arithmetic.candle',
             'examples/operator_protocols.candle',
+            'examples/sciple_modules.candle',
             'examples/documentation.candle',
+            'examples/xml_demo.candle',
+            'examples/xml_stream.candle',
+            'examples/xml_regression.candle',
             'examples/panum_demo.candle',
             'examples/panum_regression.candle',
             'examples/panum_stats.candle',
             'examples/panum_linalg.candle',
+            'examples/high_math_calculus.candle',
+            'examples/high_math_ode.candle',
+            'examples/high_math_fem.candle',
+            'examples/high_math_pde.candle',
+            'examples/high_math_matrix.candle',
             'examples/parallel_section_exception.candle',
             'examples/parallel_double.candle',
             'examples/stdlib_conversion.candle',
@@ -243,11 +300,13 @@ try {
     $cliArgs = @('scripts/test-cli.py', '--bin-dir', $outputDir)
     if (!$Release) { $cliArgs += '--debug' }
     if ($Offline) { $cliArgs += '--offline' }
+    if ($WithScip) { $cliArgs += '--with-scip' }
     & python @cliArgs
     if ($LASTEXITCODE -ne 0) { throw 'command-line tests failed' }
     $mcpArgs = @('scripts/test-mcp.py', '--bin-dir', $outputDir)
     if (!$Release) { $mcpArgs += '--debug' }
     if ($Offline) { $mcpArgs += '--offline' }
+    if ($WithScip) { $mcpArgs += '--with-scip' }
     & python @mcpArgs
     if ($LASTEXITCODE -ne 0) { throw 'MCP tools tests failed' }
     Write-Host 'All Candle native differential tests passed.'

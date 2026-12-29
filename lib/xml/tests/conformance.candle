@@ -1,0 +1,62 @@
+/// Reads one file path per line and reports stream, DOM and round-trip conformance errors.
+/// 每行一个文件，分别报告流式读取、文档读取、写出后重新解析的错误。
+import cli;
+import xml;
+
+/// Drains the event stream, closes the reader and returns a JSON error string or null.
+String readEvents(String file) {
+    XmlReader input = XmlReader.fromFile(file);
+    try {
+        when (input.moveNext()) {}
+    } catch (XmlParseError e) {
+        return Json.quote(e.message);
+    } final {
+        input.close();
+    }
+    return "null";
+}
+
+/// Reparses serialized XML and checks text, element order, names, namespaces and attribute values.
+String roundTrip(XmlDocument original) {
+    try {
+        XmlDocument copy = Xml.parse(original.toXml());
+        List<XmlNode> left = original.descendants();
+        List<XmlNode> right = copy.descendants();
+        if (left.length != right.length || original.text() != copy.text()) {
+            return Json.quote("changed text or element count");
+        }
+        for (int i = 0; i < left.length; i++) {
+            XmlNode a = left[i];
+            XmlNode b = right[i];
+            if (a.name != b.name || a.namespaceUri != b.namespaceUri
+                || a.attributes.length != b.attributes.length) {
+                return Json.quote("changed element " + a.name);
+            }
+            for (XmlAttribute attr in a.attributes) {
+                XmlAttribute other = b.findAttribute(attr.name);
+                if (other == null || other.namespaceUri != attr.namespaceUri || other.value != attr.value) {
+                    return Json.quote("changed attribute " + attr.name);
+                }
+            }
+        }
+        return "null";
+    } catch (XmlError e) {
+        return Json.quote(e.message);
+    }
+}
+
+/// Emits one JSON result per input path, distinguishing stream, tree and round-trip failures.
+int main() {
+    when (true) {
+        String? path = Console.readLine();
+        if (path == null) { break; }
+        String stream = readEvents(path!);
+        try {
+            XmlDocument doc = Xml.parseFile(path!);
+            print("[" + stream + ",null," + roundTrip(doc) + "]");
+        } catch (XmlError e) {
+            print("[" + stream + "," + Json.quote(e.message) + ",null]");
+        }
+    }
+    return 0;
+}

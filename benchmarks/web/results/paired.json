@@ -1,0 +1,480 @@
+{
+  "current": {
+    "compiler_bytes": 24554496,
+    "dom": {
+      "median": {
+        "ready_ms": 179.69,
+        "page_wasm_mib": 12,
+        "renderers": 3,
+        "private_resident_mib": 40.219,
+        "workers": 0,
+        "build_ms": 160.134,
+        "deploy_bytes": 99804,
+        "gzip_bytes": 45000
+      },
+      "files": {
+        "index.html": 4380,
+        "main.js": 30716,
+        "main.wasm": 64708
+      },
+      "build_ms": [
+        223.14789998927154,
+        172.01829998521134,
+        164.93549998267554,
+        160.13350000139326,
+        148.8324000092689,
+        138.36219999939203,
+        144.61459999438375
+      ],
+      "samples": [
+        {
+          "ready_ms": 132.15000000596046,
+          "page_wasm_mib": 12,
+          "renderers": 3,
+          "private_resident_mib": 40.28125,
+          "workers": 0
+        },
+        {
+          "ready_ms": 241.2349999845028,
+          "page_wasm_mib": 12,
+          "renderers": 3,
+          "private_resident_mib": 40.29296875,
+          "workers": 0
+        },
+        {
+          "ready_ms": 168.77500000596046,
+          "page_wasm_mib": 12,
+          "renderers": 3,
+          "private_resident_mib": 40.7265625,
+          "workers": 0
+        },
+        {
+          "ready_ms": 172.1550000011921,
+          "page_wasm_mib": 12,
+          "renderers": 3,
+          "private_resident_mib": 40.21875,
+          "workers": 0
+        },
+        {
+          "ready_ms": 180.43000000715256,
+          "page_wasm_mib": 12,
+          "renderers": 3,
+          "private_resident_mib": 40.1796875,
+          "workers": 0
+        },
+        {
+          "ready_ms": 179.6899999976158,
+          "page_wasm_mib": 12,
+          "renderers": 3,
+          "private_resident_mib": 40.2109375,
+          "workers": 0
+        },
+        {
+          "ready_ms": 220.47999998927116,
+          "page_wasm_mib": 12,
+          "renderers": 3,
+          "private_resident_mib": 39.98828125,
+          "workers": 0
+        }
+      ]
+    },
+    "showcase": {
+      "median": {
+        "ready_ms": 285.36,
+        "page_wasm_mib": 16,
+        "renderers": 3,
+        "private_resident_mib": 60.121,
+        "workers": 3,
+        "build_ms": 155.49,
+        "deploy_bytes": 273405,
+        "gzip_bytes": 118232
+      },
+      "files": {
+        "index.html": 4380,
+        "main.js": 30110,
+        "main.mt.js": 50644,
+        "main.mt.wasm": 101803,
+        "main.wasm": 86468
+      },
+      "build_ms": [
+        151.81330000632443,
+        155.4904000076931,
+        160.14009999344125,
+        156.55919999699108,
+        151.053099980345,
+        156.17780000320636,
+        147.242200007895
+      ],
+      "samples": [
+        {
+          "ready_ms": 315.205000013113,
+          "page_wasm_mib": 16,
+          "renderers": 3,
+          "private_resident_mib": 59.83984375,
+          "workers": 3
+        },
+        {
+          "ready_ms": 188.71000000834465,
+          "page_wasm_mib": 16,
+          "renderers": 3,
+          "private_resident_mib": 60.296875,
+          "workers": 3
+        },
+        {
+          "ready_ms": 310.9699999988079,
+          "page_wasm_mib": 16,
+          "renderers": 3,
+          "private_resident_mib": 60.12109375,
+          "workers": 3
+        },
+        {
+          "ready_ms": 242.61000001430511,
+          "page_wasm_mib": 16,
+          "renderers": 3,
+          "private_resident_mib": 60.4296875,
+          "workers": 3
+        },
+        {
+          "ready_ms": 233.0450000166893,
+          "page_wasm_mib": 16,
+          "renderers": 3,
+          "private_resident_mib": 59.9296875,
+          "workers": 3
+        },
+        {
+          "ready_ms": 285.3600000143051,
+          "page_wasm_mib": 16,
+          "renderers": 3,
+          "private_resident_mib": 60.05078125,
+          "workers": 3
+        },
+        {
+          "ready_ms": 376.05500000715256,
+          "page_wasm_mib": 16,
+          "renderers": 3,
+          "private_resident_mib": 60.375,
+          "workers": 3
+        }
+      ]
+    },
+    "compute_typed": {
+      "median": {
+        "ready_ms": 95.815,
+        "page_wasm_mib": 16,
+        "renderers": 3,
+        "private_resident_mib": 55.988,
+        "workers": 5,
+        "build_ms": 166.738,
+        "deploy_bytes": 253611,
+        "gzip_bytes": 111012
+      },
+      "files": {
+        "compute.js": 2847,
+        "index.html": 8586,
+        "main.js": 25058,
+        "main.mt.js": 45580,
+        "main.mt.wasm": 92228,
+        "main.wasm": 79312
+      },
+      "build_ms": [
+        166.7375999968499,
+        211.2900000065565,
+        172.7973000088241,
+        157.30739998980425,
+        162.87739999825135,
+        183.22760000592098,
+        150.3487000009045
+      ],
+      "samples": [
+        {
+          "ready_ms": 108.54499998688698,
+          "page_wasm_mib": 16,
+          "renderers": 3,
+          "private_resident_mib": 55.8828125,
+          "workers": 5
+        },
+        {
+          "ready_ms": 92.40999999642372,
+          "page_wasm_mib": 16,
+          "renderers": 3,
+          "private_resident_mib": 55.98828125,
+          "workers": 5
+        },
+        {
+          "ready_ms": 105.05500000715256,
+          "page_wasm_mib": 16,
+          "renderers": 3,
+          "private_resident_mib": 55.77734375,
+          "workers": 5
+        },
+        {
+          "ready_ms": 90.53499999642372,
+          "page_wasm_mib": 16,
+          "renderers": 3,
+          "private_resident_mib": 55.8671875,
+          "workers": 5
+        },
+        {
+          "ready_ms": 95.81499999761581,
+          "page_wasm_mib": 16,
+          "renderers": 3,
+          "private_resident_mib": 56.17578125,
+          "workers": 5
+        },
+        {
+          "ready_ms": 98.54000002145767,
+          "page_wasm_mib": 16,
+          "renderers": 3,
+          "private_resident_mib": 56.12109375,
+          "workers": 5
+        },
+        {
+          "ready_ms": 90.61499997973442,
+          "page_wasm_mib": 16,
+          "renderers": 3,
+          "private_resident_mib": 56.0859375,
+          "workers": 5
+        }
+      ]
+    }
+  },
+  "baseline": {
+    "compiler_bytes": 24541696,
+    "dom": {
+      "median": {
+        "ready_ms": 239.245,
+        "page_wasm_mib": 32,
+        "renderers": 3,
+        "private_resident_mib": 40.137,
+        "workers": 0,
+        "build_ms": 170.717,
+        "deploy_bytes": 122742,
+        "gzip_bytes": 50541
+      },
+      "files": {
+        "index.html": 4306,
+        "main.js": 53729,
+        "main.wasm": 64707
+      },
+      "build_ms": [
+        256.2919000047259,
+        176.30240001017228,
+        197.0689999870956,
+        170.71729997405782,
+        146.46950000314973,
+        138.389300002018,
+        136.22390001546592
+      ],
+      "samples": [
+        {
+          "ready_ms": 165.6449999809265,
+          "page_wasm_mib": 32,
+          "renderers": 3,
+          "private_resident_mib": 40.49609375,
+          "workers": 0
+        },
+        {
+          "ready_ms": 250.11500000953674,
+          "page_wasm_mib": 32,
+          "renderers": 3,
+          "private_resident_mib": 40.13671875,
+          "workers": 0
+        },
+        {
+          "ready_ms": 413.92500001192093,
+          "page_wasm_mib": 32,
+          "renderers": 3,
+          "private_resident_mib": 40.20703125,
+          "workers": 0
+        },
+        {
+          "ready_ms": 294.02500000596046,
+          "page_wasm_mib": 32,
+          "renderers": 3,
+          "private_resident_mib": 40.0703125,
+          "workers": 0
+        },
+        {
+          "ready_ms": 213.20500001311302,
+          "page_wasm_mib": 32,
+          "renderers": 3,
+          "private_resident_mib": 40.09375,
+          "workers": 0
+        },
+        {
+          "ready_ms": 211.48500001430511,
+          "page_wasm_mib": 32,
+          "renderers": 3,
+          "private_resident_mib": 40.3515625,
+          "workers": 0
+        },
+        {
+          "ready_ms": 239.24500000476837,
+          "page_wasm_mib": 32,
+          "renderers": 3,
+          "private_resident_mib": 39.984375,
+          "workers": 0
+        }
+      ]
+    },
+    "showcase": {
+      "median": {
+        "ready_ms": 231.97,
+        "page_wasm_mib": 64,
+        "renderers": 3,
+        "private_resident_mib": 61.086,
+        "workers": 3,
+        "build_ms": 157.74,
+        "deploy_bytes": 320791,
+        "gzip_bytes": 129826
+      },
+      "files": {
+        "index.html": 4306,
+        "main.js": 53729,
+        "main.mt.js": 74487,
+        "main.mt.wasm": 101802,
+        "main.wasm": 86467
+      },
+      "build_ms": [
+        156.40399997937493,
+        160.42439997545443,
+        153.59480000915937,
+        158.04410001146607,
+        156.95699999923818,
+        157.73979999357834,
+        165.30749999219552
+      ],
+      "samples": [
+        {
+          "ready_ms": 323.0949999988079,
+          "page_wasm_mib": 64,
+          "renderers": 3,
+          "private_resident_mib": 61.140625,
+          "workers": 3
+        },
+        {
+          "ready_ms": 188.72499999403954,
+          "page_wasm_mib": 64,
+          "renderers": 3,
+          "private_resident_mib": 61.1796875,
+          "workers": 3
+        },
+        {
+          "ready_ms": 263.7349999845028,
+          "page_wasm_mib": 64,
+          "renderers": 3,
+          "private_resident_mib": 60.8671875,
+          "workers": 3
+        },
+        {
+          "ready_ms": 197.27500000596046,
+          "page_wasm_mib": 64,
+          "renderers": 3,
+          "private_resident_mib": 61.29296875,
+          "workers": 3
+        },
+        {
+          "ready_ms": 419.1700000166893,
+          "page_wasm_mib": 64,
+          "renderers": 3,
+          "private_resident_mib": 60.890625,
+          "workers": 3
+        },
+        {
+          "ready_ms": 231.9699999988079,
+          "page_wasm_mib": 64,
+          "renderers": 3,
+          "private_resident_mib": 60.71484375,
+          "workers": 3
+        },
+        {
+          "ready_ms": 221.0799999833107,
+          "page_wasm_mib": 64,
+          "renderers": 3,
+          "private_resident_mib": 61.0859375,
+          "workers": 3
+        }
+      ]
+    },
+    "compute_typed": {
+      "median": {
+        "ready_ms": 127.78,
+        "page_wasm_mib": 64,
+        "renderers": 3,
+        "private_resident_mib": 78.059,
+        "workers": 11,
+        "build_ms": 169.321,
+        "deploy_bytes": 312104,
+        "gzip_bytes": 124735
+      },
+      "files": {
+        "compute.js": 2789,
+        "index.html": 8065,
+        "main.js": 53729,
+        "main.mt.js": 74487,
+        "main.mt.wasm": 92976,
+        "main.wasm": 80058
+      },
+      "build_ms": [
+        167.5829000014346,
+        209.12050001788884,
+        165.24390000267886,
+        179.01849999907427,
+        179.16390000027604,
+        169.32099999394268,
+        156.83660001377575
+      ],
+      "samples": [
+        {
+          "ready_ms": 129.25999999046326,
+          "page_wasm_mib": 64,
+          "renderers": 3,
+          "private_resident_mib": 78.05859375,
+          "workers": 11
+        },
+        {
+          "ready_ms": 115.8299999833107,
+          "page_wasm_mib": 64,
+          "renderers": 3,
+          "private_resident_mib": 77.6640625,
+          "workers": 11
+        },
+        {
+          "ready_ms": 120.22499999403954,
+          "page_wasm_mib": 64,
+          "renderers": 3,
+          "private_resident_mib": 77.9765625,
+          "workers": 11
+        },
+        {
+          "ready_ms": 121.55500000715256,
+          "page_wasm_mib": 64,
+          "renderers": 3,
+          "private_resident_mib": 77.85546875,
+          "workers": 11
+        },
+        {
+          "ready_ms": 362.125,
+          "page_wasm_mib": 64,
+          "renderers": 3,
+          "private_resident_mib": 78.1796875,
+          "workers": 11
+        },
+        {
+          "ready_ms": 187.6550000011921,
+          "page_wasm_mib": 64,
+          "renderers": 3,
+          "private_resident_mib": 78.37890625,
+          "workers": 11
+        },
+        {
+          "ready_ms": 127.7800000011921,
+          "page_wasm_mib": 64,
+          "renderers": 3,
+          "private_resident_mib": 78.41015625,
+          "workers": 11
+        }
+      ]
+    }
+  }
+}

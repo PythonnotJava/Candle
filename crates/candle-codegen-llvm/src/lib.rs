@@ -1,6 +1,8 @@
 //! Textual LLVM IR backend for typed Candle IR.
 
 mod roots;
+mod wasm;
+pub use wasm::emit_wasm_llvm;
 use roots::RootPlan;
 
 include!("parts/part_001_emit_llvm.rs");

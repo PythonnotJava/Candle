@@ -186,6 +186,13 @@ final class Array<T> inherit Object {
         }
         double span = (stop - start).abs();
         double stride = step.abs();
+        // Halve both quantities when the distance between finite endpoints
+        // cannot be represented directly.
+        bool wide = span.isInfinite;
+        if (wide) {
+            span = (stop * 0.5 - start * 0.5).abs();
+            stride = stride * 0.5;
+        }
         int lo = 0;
         int hi = 1;
         when (hi * stride < span) {
@@ -198,14 +205,27 @@ final class Array<T> inherit Object {
             if (mid * stride < span) { lo = mid; } else { hi = mid; }
         }
         Array<T> result = Array<T>.zeros([hi]);
+        if (wide) {
+            result._raw_iota(start * 0.5, step * 0.5);
+            return result.add(result);
+        }
         return result._raw_iota(start, step);
     }
 
     static Array<T> linspace(double start, double stop, int num) {
+        if (num < 0) { throw MathRangeError("linspace requires a non-negative sample count"); }
         Array<T> result = Array<T>.zeros([num]);
         if (num == 0) { return result; }
         if (num == 1) { return result._raw_fill(start); }
-        result._raw_iota(start, (stop - start) / (num - 1));
+        double span = stop - start;
+        if (span.isInfinite && start.isFinite && stop.isFinite) {
+            double halfStep = (stop * 0.5 - start * 0.5) / (num - 1);
+            result._raw_iota(start * 0.5, halfStep);
+            result = result.add(result);
+        } else {
+            result._raw_iota(start, span / (num - 1));
+        }
+        result._set_flat(0, start);
         result._set_flat(num - 1, stop);
         return result;
     }
@@ -243,14 +263,40 @@ final class Array<T> inherit Object {
     T sum() { return this._raw_sum(); }
     T mean() {
         if (this.size == 0) { throw MathRangeError("mean of empty array"); }
-        return this.sum() / this.size;
+        T total = this.sum();
+        if (!total.isFinite) {
+            // A finite mean may exist even when its unscaled sum overflows.
+            double scale = this.max().abs();
+            double low = this.min().abs();
+            if (low > scale) { scale = low; }
+            if (scale > 0.0 && scale.isFinite) {
+                return (this.parallelMap(lambda (T x) => x / scale).sum() / this.size) * scale;
+            }
+        }
+        T avg = total / this.size;
+        // A rounded sum of identical inputs can be one ulp away from the
+        // input. In that case an uncorrected mean invents nonzero variance.
+        T first = this._get_flat(0);
+        if (avg != first && (avg-first).abs() <= first.abs()*0.00000000000001 &&
+                this.min() == this.max()) { return first; }
+        return avg;
     }
     T var({int ddof = 0}) {
         if (ddof < 0 || ddof >= this.size) { throw MathRangeError("invalid degrees of freedom"); }
         T avg = this.mean();
         return this._raw_variance(avg) / (this.size - ddof);
     }
-    T std({int ddof = 0}) { return this.var(ddof: ddof).sqrt(); }
+    T std({int ddof = 0}) {
+        T variance = this.var(ddof: ddof);
+        if (variance.isFinite && variance >= 10.0.pow(-300.0)) { return variance.sqrt(); }
+        // The deviation can be representable even if its square is not.
+        double lo = this.min();
+        double hi = this.max();
+        if (lo == hi || !lo.isFinite || !hi.isFinite) { return variance.sqrt(); }
+        double scale = lo.abs() > hi.abs() ? lo.abs() : hi.abs();
+        Array<T> normalized = this.parallelMap(lambda (T x) => x / scale);
+        return normalized.var(ddof: ddof).sqrt() * scale;
+    }
     T max() { return this._raw_max(); }
     T min() { return this._raw_min(); }
 

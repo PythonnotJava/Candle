@@ -44,8 +44,22 @@ impl<'a> FunctionBuilder<'a> {fn initialize_class_fields(
                 return Ok(());
             };
             let super_values = if let Some(expressions) = class.super_arguments.as_ref() {
-                // Constructor initializer expressions currently support parameter names.
-                expressions
+                // A compound super argument must see the constructor's parameters,
+                // not same-named locals in the code calling the constructor.
+                let scoped = expressions.iter().any(|e| !matches!(e, Expression::Name(_)));
+                if scoped {
+                    self.names.push(HashMap::new());
+                    self.constants.push(HashMap::new());
+                    // A default null argument is a raw pointer in CIR. Preserve the
+                    // declared object type for guarded calls such as x!.method().
+                    for ((name, &ty), &value) in class.constructor_names.iter()
+                        .zip(&class.constructor).zip(arguments)
+                    {
+                        let local = self.declare(name, ty, false);
+                        self.emit(Instruction::Store { local, value });
+                    }
+                }
+                let values = expressions
                     .iter()
                     .map(|expression| match expression {
                         Expression::Name(name) => {
@@ -64,12 +78,17 @@ impl<'a> FunctionBuilder<'a> {fn initialize_class_fields(
                         }
                         _ => self.lower_expression(expression),
                     })
-                    .collect::<Result<Vec<_>, _>>()?
+                    .collect::<Result<Vec<_>, _>>()?;
+                if scoped {
+                    self.names.pop();
+                    self.constants.pop();
+                }
+                values
             } else {
                 Vec::new()
             };
             if super_values.len() != parent_class.constructor.len() {
-                return Err(error("super constructor argument count mismatch"));
+                return Err(error(format!("super constructor argument count mismatch in {class_name} calling {parent}")));
             }
             self.initialize_class_fields(object, &parent, &super_values)?;
             // The base constructor's *body* has to run too, not just its field

@@ -1,0 +1,17 @@
+import wasm;
+
+/// Run the same compiled code on four stores and combine the results atomically.
+int main() {
+    WasmModule module = WasmModule.fromWat("(module "
+        + "(func (export \"square\") (param i32) (result i32) "
+        + "local.get 0 local.get 0 i32.mul))");
+    WasmPool pool = WasmPool(module, workers:4);
+    AtomicInt total = AtomicInt(0);
+    Parallel.forRange(1, 101, lambda (int i) {
+        total.add(pool.callInt("square", [i]));
+    }, grainSize:8);
+    print(total.load()); // 338350
+    pool.close();
+    module.close();
+    return 0;
+}

@@ -1,8 +1,0 @@
-typedef IntTransform = int Function(int);
-
-int main() {
-    int offset = 2;
-    IntTransform addOffset = lambda (int value) => value + offset;
-    print(addOffset(40));
-    return 0;
-}

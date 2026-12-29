@@ -13,6 +13,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--debug", action="store_true")
     parser.add_argument("--offline", action="store_true")
+    parser.add_argument("--with-scip", action="store_true")
     parser.add_argument("--bin-dir", type=Path, default=ROOT / "build" / "cli-tests")
     args = parser.parse_args()
     profile = "debug" if args.debug else "release"
@@ -66,6 +67,51 @@ def main():
             assert run(prefix, "read", stdin=b"no final newline") == ("no final newline\n", "")
             assert run(prefix, "read", code=1) == ("", "")
             print(f"PASS CLI {backend} arguments, validation and redirected streams")
+
+        if args.with_scip:
+            model = ROOT / "examples" / "models" / "capacity.pip"
+            for backend, prefix in compile_demo("sciple_cli").items():
+                dest = Path(work) / ("三次 model " + backend + ".cip")
+                for source, flags in ((model, ["--export", dest]), (dest, [])):
+                    text, err = run(prefix, "solve", source, "-vt10", *flags)
+                    lines = text.splitlines()
+                    assert not err and lines[0].endswith(" optimal"), (text, err)
+                    values = dict(line.split("=", 1) for line in lines[1:])
+                    for name, target in (("x", 3), ("y", 2), ("objective", 5), ("gap", 0)):
+                        assert abs(float(values[name]) - target) < 1e-5, values
+                # Native CIP export of the mixed-integer nonlinear production
+                # example. The objective link and capacity must both survive.
+                plant = model.with_name("plant.cip")
+                text, err = run(prefix, "solve", plant, "-vt10")
+                lines = text.splitlines()
+                assert not err and lines[0].endswith(" optimal"), (text, err)
+                values = dict(line.split("=", 1) for line in lines[1:])
+                for name, target in (("machines", 4), ("speed", 3.75), ("objective", 120.25)):
+                    assert abs(float(values[name]) - target) < 1e-5, values
+                text, err = run(prefix, "solve", plant, "--threads", "2", "--stats", "--abs-gap", "0")
+                values = dict(line.split("=", 1) for line in text.splitlines()[1:])
+                assert not err and int(values["threadsUsed"]) == 2 and float(values["wallSeconds"]) > 0, (text, err)
+                _, err = run(prefix, "solve", plant, "--threads", "65", code=2)
+                assert err
+                original = dest.read_bytes()
+                _, err = run(prefix, "solve", model, "--export", dest, code=1)
+                assert err and dest.read_bytes() == original
+                _, err = run(prefix, "solve", model, "--gap=-1", code=2)
+                assert err
+                print(f"PASS CLI {backend} MINLP solve, export and reimport")
+
+            for backend, prefix in compile_demo("minlp_demo").items():
+                for gap in ("0", "0.000001"):
+                    text, err = run(prefix, "--threads", "4", "--gap", gap, "--stats")
+                    status, *lines = text.splitlines()
+                    values = dict(line.split("=", 1) for line in lines)
+                    assert not err and values["verified"] == "true", (text, err)
+                    assert values["threadsUsed"] == "4" and float(values["gap"]) <= float(gap), text
+                    assert status.endswith(" optimal") or (gap != "0" and status.endswith(" gap_limit")), text
+                    for name, target in (("q1", 40), ("q2", 40), ("d", 80), ("u", 0), ("m", 2),
+                                         ("objective", 3874 / 29)):
+                        assert abs(float(values[name]) - target) < 1e-4, values
+                print(f"PASS CLI {backend} concurrent gas MINLP and gap limits")
 
 
 if __name__ == "__main__":

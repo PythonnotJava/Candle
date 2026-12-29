@@ -1,0 +1,156 @@
+/// ZIP metadata uses little-endian integers and packed DOS timestamps.
+
+/// ZIP format or extraction error.
+class ZipError {
+    /// Description of the failure.
+    final String message;
+    /// Byte position when known.
+    int offset;
+
+    /// Create an error without a source position.
+    ZipError(this.message) {
+        this.offset = -1;
+    }
+
+    /// Attach an archive byte offset to a diagnostic.
+    static ZipError at(String message, int offset) {
+        ZipError error = ZipError(message);
+        error.offset = offset;
+        return error;
+    }
+
+    /// Format a diagnostic with its optional location.
+    String toString() => this.offset < 0 ? this.message : this.message + " at byte " + this.offset.toString();
+}
+
+/// Metadata for a single central directory entry.
+final class ZipEntry {
+    /// Member name using forward slashes.
+    String name = "";
+    /// Decoded name before separator normalization.
+    String rawName = "";
+    /// Position of the central name before Unicode extra fields or path normalization.
+    int nameOffset = -1;
+    /// Encoded filename length used to compare the central and local headers.
+    int nameLength = 0;
+    /// Member comment.
+    String comment = "";
+    /// Original central directory extra fields.
+    List<int> extra = [];
+    /// Creator platform and version.
+    int versionMadeBy = 0;
+    /// Minimum version required for extraction.
+    int versionNeeded = 0;
+    /// General purpose flags.
+    int flags = 0;
+    /// Numeric compression method.
+    int compressionMethod = 0;
+    /// Packed DOS modification time.
+    int modifiedTime = 0;
+    /// Packed DOS modification date.
+    int modifiedDate = 0;
+    /// Expected CRC-32 of uncompressed data.
+    int crc32 = 0;
+    /// Encoded payload size in bytes.
+    int compressedSize = 0;
+    /// Decoded size in bytes.
+    int uncompressedSize = 0;
+    /// Disk containing the local header.
+    int diskNumberStart = 0;
+    /// Internal file attribute bits.
+    int internalAttributes = 0;
+    /// Host-specific external attributes.
+    int externalAttributes = 0;
+    /// Absolute local header position after prefix correction.
+    int localHeaderOffset = 0;
+    /// Whether the entry uses a ZIP64 extension.
+    bool zip64 = false;
+    /// Unix modification time when available.
+    int modifiedUnix = -1;
+    /// Unix access time when available.
+    int accessedUnix = -1;
+    /// Unix creation time when available.
+    int createdUnix = -1;
+
+    /// Check directory markers in the name, DOS flags or Unix mode.
+    bool isDirectory() {
+        if (this.name.endsWith("/")) { return true; }
+        if ((this.externalAttributes & 16) != 0) { return true; }
+        int mode = this.unixMode();
+        return (mode & 61440) == 16384;
+    }
+
+    /// Recognize regular files and entries without explicit type bits.
+    bool isFile() {
+        if (this.isDirectory()) { return false; }
+        int mode = this.unixMode();
+        if (mode != 0 && (mode & 61440) != 0 && (mode & 61440) != 32768) { return false; }
+        return true;
+    }
+
+    /// Check the Unix symbolic link mode.
+    bool isSymlink() {
+        int mode = this.unixMode();
+        return mode != 0 && (mode & 61440) == 40960;
+    }
+
+    /// Check the encryption flag.
+    bool isEncrypted() => (this.flags & 1) != 0;
+
+    /// Check the strong encryption flag.
+    bool isStrongEncrypted() => (this.flags & 64) != 0;
+
+    /// Check whether the name and comment use UTF-8.
+    bool isUTF8() => (this.flags & 2048) != 0;
+
+    /// Check whether a descriptor follows the member payload.
+    bool usesDataDescriptor() => (this.flags & 8) != 0;
+
+    /// Return a readable compression method name.
+    String compression() {
+        if (this.compressionMethod == 0) { return "stored"; }
+        if (this.compressionMethod == 8) { return "deflate"; }
+        return "method-" + this.compressionMethod.toString();
+    }
+
+    /// Return the uncompressed byte length.
+    int size() => this.uncompressedSize;
+
+    /// Extract Unix mode bits from external attributes.
+    int unixMode() => (this.externalAttributes >>> 16) & 65535;
+
+    /// Decode the DOS modification year.
+    int year() => ((this.modifiedDate >>> 9) & 127) + 1980;
+    /// Decode the DOS modification month.
+    int month() => (this.modifiedDate >>> 5) & 15;
+    /// Decode the DOS modification day.
+    int day() => this.modifiedDate & 31;
+    /// Decode the DOS modification hour.
+    int hour() => (this.modifiedTime >>> 11) & 31;
+    /// Decode the DOS modification minute.
+    int minute() => (this.modifiedTime >>> 5) & 63;
+    /// Decode the DOS seconds field in two-second units.
+    int second() => (this.modifiedTime & 31) * 2;
+
+    /// Format the DOS date and time without a time zone.
+    String modifiedText() {
+        return ZipEntry.pad4(this.year()) + "-" + ZipEntry.pad2(this.month()) + "-" + ZipEntry.pad2(this.day())
+            + " " + ZipEntry.pad2(this.hour()) + ":" + ZipEntry.pad2(this.minute()) + ":" + ZipEntry.pad2(this.second());
+    }
+
+    /// Pad a year to four digits.
+    private static String pad4(int value) {
+        String text = value.toString();
+        if (value < 0) { return text; }
+        when (text.length < 4) { text = "0" + text; }
+        return text;
+    }
+
+    /// Pad a date or time component to two digits.
+    private static String pad2(int value) {
+        String text = value.toString();
+        if (value < 0) { return text; }
+        if (text.length < 2) { text = "0" + text; }
+        return text;
+    }
+}

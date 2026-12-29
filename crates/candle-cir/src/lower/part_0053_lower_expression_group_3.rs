@@ -383,11 +383,7 @@ impl<'a> FunctionBuilder<'a> {
                                 content_type: values[2],
                                 encoding: values[3],
                             });
-                            // A failed open returns null and leaves an exception in
-                            // pending_exception. `check_pending_exception_now` only
-                            // routes it into an enclosing `try`; without one the frame
-                            // kept going and dereferenced the null handle later
-                            // (native backend segfaulted where the interpreter exited 1).
+                            // A failed open returns null. Propagate before storing the handle.
                             self.propagate_pending_exception_now()?;
                             self.emit(Instruction::FieldSet {
                                 object: result,
@@ -504,6 +500,7 @@ impl<'a> FunctionBuilder<'a> {
                                     object: receiver,
                                     index,
                                 });
+                                self.propagate_pending_exception_now()?;
                                 Ok(result)
                             }
                             "substring" if arguments.len() == 2 => {
@@ -517,6 +514,7 @@ impl<'a> FunctionBuilder<'a> {
                                     start,
                                     end,
                                 });
+                                self.propagate_pending_exception_now()?;
                                 Ok(result)
                             }
                             "contains" if arguments.len() == 1 => {
@@ -664,13 +662,13 @@ impl<'a> FunctionBuilder<'a> {
                             "read" => {
                                 let result = self.value(CirType::String);
                                 self.emit(Instruction::FileHandleRead { result, handle });
-                                self.check_pending_exception_now();
+                                self.propagate_pending_exception_now()?;
                                 return Ok(result);
                             }
                             "readLine" => {
                                 let result = self.value(CirType::String);
                                 self.emit(Instruction::FileHandleReadLine { result, handle });
-                                self.check_pending_exception_now();
+                                self.propagate_pending_exception_now()?;
                                 return Ok(result);
                             }
                             "readLines" => {
@@ -684,7 +682,7 @@ impl<'a> FunctionBuilder<'a> {
                                     handle,
                                     list_type_id: list.id,
                                 });
-                                self.check_pending_exception_now();
+                                self.propagate_pending_exception_now()?;
                                 return Ok(result);
                             }
                             "readBytes" => {
@@ -701,13 +699,13 @@ impl<'a> FunctionBuilder<'a> {
                                     count,
                                     list_type_id: list.id,
                                 });
-                                self.check_pending_exception_now();
+                                self.propagate_pending_exception_now()?;
                                 return Ok(result);
                             }
                             "tell" => {
                                 let result = self.value(CirType::Int);
                                 self.emit(Instruction::FileHandleTell { result, handle });
-                                self.check_pending_exception_now();
+                                self.propagate_pending_exception_now()?;
                                 return Ok(result);
                             }
                             "seek" => {
@@ -722,7 +720,7 @@ impl<'a> FunctionBuilder<'a> {
                                     offset,
                                     origin,
                                 });
-                                self.check_pending_exception_now();
+                                self.propagate_pending_exception_now()?;
                                 return Ok(result);
                             }
                             _ => unreachable!(),
@@ -738,7 +736,7 @@ impl<'a> FunctionBuilder<'a> {
                         });
                         let result = self.value(CirType::String);
                         self.emit(Instruction::FileReadText { result, path });
-                        self.check_pending_exception_now();
+                        self.propagate_pending_exception_now()?;
                         return Ok(result);
                     }
                     if class.name.starts_with("List__") {
@@ -1343,6 +1341,11 @@ impl<'a> FunctionBuilder<'a> {
                         candle_stdlib::primitives::Ret::IntList => self
                             .classes
                             .get("List__int")
+                            .map(|class| class.id)
+                            .unwrap_or(0),
+                        candle_stdlib::primitives::Ret::DoubleList => self
+                            .classes
+                            .get("List__double")
                             .map(|class| class.id)
                             .unwrap_or(0),
                         _ => 0,

@@ -1,0 +1,31 @@
+/// Invalid compression parameters, corrupt data or a closed stream.
+class ZlibError inherit Exception {
+    /// Preserve the diagnostic returned for this operation.
+    ZlibError(String message) : super(message);
+}
+
+/// Select the framing of a DEFLATE stream.
+final class ZlibFormat {
+    /// RFC 1950 with an Adler-32 trailer.
+    static final int zlib = 0;
+    /// RFC 1952 with CRC-32 and uncompressed length for each member.
+    static final int gzip = 1;
+    /// Unwrapped RFC 1951 data as used by ZIP method 8.
+    static final int raw = 2;
+    /// Detect zlib or gzip on input. Raw streams require an explicit choice.
+    static final int auto = 3;
+}
+
+/// Compression strategies supported by all three output formats.
+final class ZlibStrategy {
+    /// General-purpose matching.
+    static final int normal = 0;
+    /// Prefer shorter distances for filtered prediction data.
+    static final int filtered = 1;
+    /// Encode literals without searching for matching strings.
+    static final int huffmanOnly = 2;
+    /// Match runs of identical bytes.
+    static final int rle = 3;
+    /// Use fixed Huffman trees for compressed blocks.
+    static final int fixed = 4;
+}

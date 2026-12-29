@@ -1,0 +1,335 @@
+/// CSV regression tests for both execution backends.
+import csv.csv;
+
+/// Fail the CSV regression with a useful label.
+void verifyCsv(bool ok, String label) {
+    if (!ok) {
+        throw CsvError("csv regression: " + label, 0, 0);
+    }
+}
+
+/// Render line feeds visibly for comparison.
+String esc(String text) => text.replaceAll("\n", "\\n").replaceAll("\r", "\\r");
+
+/// Check headers and column access.
+void basics() {
+    CsvTable table = Csv.parse("name,age\nalice,30\nbob,25\n");
+    verifyCsv(table.rowCount() == 2, "rowCount");
+    verifyCsv(table.columnCount() == 2, "columnCount");
+    verifyCsv(!table.isEmpty(), "not empty");
+    verifyCsv(table.headerNames().joinWith("|") == "name|age", "header");
+    verifyCsv(table.columnIndex("age") == 1, "columnIndex");
+    verifyCsv(table.columnIndex("nope") == -1, "missing column");
+    verifyCsv(table.field(0, "name") == "alice", "field");
+    verifyCsv(table.field(1, "age") == "25", "field age");
+    verifyCsv(table.field(0, "nope") == "", "missing field");
+    verifyCsv(table.cell(0, 0) == "alice", "cell");
+    verifyCsv(table.cell(9, 0) == "" && table.cell(0, 9) == "", "cell out of range");
+    verifyCsv(table.intAt(1, 1) == 25, "intAt");
+    verifyCsv(table.rowAt(0).joinWith(",") == "alice,30", "rowAt");
+    verifyCsv(table.column("age").joinWith(",") == "30,25", "column");
+    verifyCsv(table.columnAt(0).joinWith(",") == "alice,bob", "columnAt");
+    verifyCsv(table.columnAt(-1).length == 0, "columnAt negative");
+}
+
+/// Check quoting, embedded newlines, BOM and line endings.
+void quoting() {
+    CsvTable q = Csv.parse("a,b\n\"x,y\",\"he said \"\"hi\"\"\"\n");
+    verifyCsv(q.cell(0, 0) == "x,y", "quoted comma");
+    verifyCsv(q.cell(0, 1) == "he said \"hi\"", "escaped quote");
+
+    CsvTable nl = Csv.parse("a,b\n\"line1\nline2\",z\n");
+    verifyCsv(nl.rowCount() == 1, "multiline rowCount");
+    verifyCsv(esc(nl.cell(0, 0)) == "line1\\nline2", "multiline cell");
+    verifyCsv(nl.cell(0, 1) == "z", "after multiline");
+
+    CsvTable crlf = Csv.parse("a,b\r\n1,2\r\n3,4\r\n");
+    verifyCsv(crlf.rowCount() == 2 && crlf.cell(1, 1) == "4", "crlf");
+
+    CsvTable cr = Csv.parse("a,b\r1,2\r3,4\r");
+    verifyCsv(cr.rowCount() == 2 && cr.cell(0, 0) == "1", "cr only");
+
+    String bomMark = "" + chr(65279);
+    CsvTable bom = Csv.parse(bomMark + "a,b\n1,2\n");
+    verifyCsv(bom.headerNames()[0] == "a", "bom stripped");
+    verifyCsv(bom.cell(0, 0) == "1", "bom body");
+}
+
+/// Exercise alternate dialects and whitespace options.
+void options() {
+    CsvOptions comment = CsvOptions.standard();
+    comment.withComment("#");
+    CsvTable cm = Csv.parseWith("# comment\na,b\n\n1,2\n# another\n3,4\n", comment);
+    verifyCsv(cm.rowCount() == 2, "comment+blank rows");
+    verifyCsv(cm.cell(1, 0) == "3", "after comment");
+
+    CsvTable nh = Csv.parseWith("1,2\n3,4\n", CsvOptions.noHeader());
+    verifyCsv(nh.rowCount() == 2 && nh.cell(0, 1) == "2", "no header");
+    verifyCsv(nh.headerless, "headerless flag");
+    verifyCsv(nh.headerNames()[0] == "0", "generated column name");
+
+    CsvTable tsv = Csv.parseWith("a\tb\n1\t2\n", CsvOptions.tsv());
+    verifyCsv(tsv.cell(0, 1) == "2", "tsv");
+
+    CsvTable semi = Csv.parseWith("a;b\n1;2\n", CsvOptions.semicolon());
+    verifyCsv(semi.cell(0, 1) == "2", "semicolon");
+
+    CsvTable pipe = Csv.parseWith("a|b\n1|2\n", CsvOptions.withDelimiter('|'));
+    verifyCsv(pipe.cell(0, 1) == "2", "custom delimiter");
+
+    CsvOptions trim = CsvOptions.standard();
+    trim.trimmed();
+    CsvTable trimmed = Csv.parseWith("a,b\n  x  , y \n", trim);
+    verifyCsv(trimmed.cell(0, 0) == "x" && trimmed.cell(0, 1) == "y", "trim spaces");
+    CsvTable untrimmed = Csv.parse("a,b\n  x  , y \n");
+    verifyCsv(untrimmed.cell(0, 0) == "  x  ", "keep spaces by default");
+
+    CsvOptions keep = CsvOptions.standard();
+    keep.keepEmptyLines();
+    CsvTable kept = Csv.parseWith("a,b\n1,2\n\n3,4\n", keep);
+    verifyCsv(kept.rowCount() >= 2, "keep empty lines");
+}
+
+/// Check empty, ragged and Unicode records.
+void edges() {
+    CsvTable empty = Csv.parse("");
+    verifyCsv(empty.rowCount() == 0 && empty.isEmpty(), "empty text");
+    verifyCsv(empty.columnCount() == 0, "empty columnCount");
+
+    CsvTable onlyHeader = Csv.parse("a,b\n");
+    verifyCsv(onlyHeader.rowCount() == 0, "header only rows");
+    verifyCsv(onlyHeader.columnCount() == 2, "header only cols");
+
+    CsvTable ef = Csv.parse("a,b,c\n1,,3\n,,\n");
+    verifyCsv(ef.cell(0, 1) == "", "empty middle");
+    verifyCsv(ef.rowCount() == 2, "trailing comma row");
+    verifyCsv(ef.cell(1, 0) == "" && ef.cell(1, 2) == "", "all empty row");
+    verifyCsv(ef.rowAt(1).length == 3, "empty row width");
+
+    CsvTable ragged = Csv.parse("a,b,c\n1,2\n1,2,3,4\n");
+    verifyCsv(ragged.cell(0, 2) == "", "ragged short row");
+    verifyCsv(ragged.cell(1, 3) == "4", "ragged long row");
+
+    CsvTable zh = Csv.parse("姓名,城市\n张三,北京\n");
+    verifyCsv(zh.field(0, "姓名") == "张三", "chinese header");
+    verifyCsv(zh.field(0, "城市") == "北京", "chinese value");
+
+    List<String> one = Csv.parseLine("x,\"y,z\",w");
+    verifyCsv(one.length == 3 && one[1] == "y,z", "parseLine");
+    verifyCsv(Csv.parseLine("").length == 1, "parseLine empty");
+}
+
+/// Verify escaping, line endings and serialization.
+void writing() {
+    CsvTable w = CsvTable.create(["name", "note"]);
+    List<String> r1 = List<String>();
+    r1.add("alice");
+    r1.add("a,b");
+    w.addRow(r1);
+    List<String> r2 = List<String>();
+    r2.add("bob");
+    r2.add("say \"hi\"");
+    w.addRow(r2);
+    List<String> r3 = List<String>();
+    r3.add("carol");
+    r3.add("line1\nline2");
+    w.addRow(r3);
+
+    String text = Csv.dump(w);
+    verifyCsv(text.indexOf("\"a,b\"") >= 0, "dump quotes comma");
+    verifyCsv(text.indexOf("\"say \"\"hi\"\"\"") >= 0, "dump escapes quote");
+    verifyCsv(text.indexOf("\"line1\nline2\"") >= 0, "dump quotes newline");
+
+    CsvTable back = Csv.parse(text);
+    verifyCsv(back.rowCount() == 3, "roundtrip rows");
+    verifyCsv(back.cell(0, 1) == "a,b", "roundtrip comma");
+    verifyCsv(back.cell(1, 1) == "say \"hi\"", "roundtrip quote");
+    verifyCsv(esc(back.cell(2, 1)) == "line1\\nline2", "roundtrip newline");
+
+    // Protect leading and trailing spaces.
+    String spaced = Csv.dump(CsvTable.create(["x"]));
+    verifyCsv(spaced == "x\n", "dump single header");
+
+    // Quote every field.
+    CsvOptions quoted = CsvOptions.standard();
+    quoted.quoted();
+    String all = Csv.dumpWith(w, quoted);
+    verifyCsv(all.indexOf("\"alice\"") >= 0, "quoteAll");
+
+    // Choose CRLF output.
+    CsvOptions crlf = CsvOptions.standard();
+    crlf.lineEnding("\r\n");
+    String withCrlf = Csv.dumpWith(w, crlf);
+    verifyCsv(withCrlf.indexOf("\r\n") >= 0, "crlf output");
+
+    // Serialize an empty table.
+    verifyCsv(Csv.dump(CsvTable()) == "", "dump empty table");
+
+    // Keep generated headers out of the output.
+    CsvTable headerless = CsvTable();
+    headerless.headerless = true;
+    List<String> row = List<String>();
+    row.add("1");
+    row.add("2");
+    headerless.rows.add(row);
+    verifyCsv(Csv.dump(headerless) == "1,2\n", "dump headerless");
+}
+
+/// Check mutations and record projection.
+void editing() {
+    CsvTable e = Csv.parse("a,b,c\n1,2,3\n4,5,6\n");
+    e.setField(0, "b", "99");
+    verifyCsv(e.cell(0, 1) == "99", "setField");
+    e.setCell(1, 2, "x");
+    verifyCsv(e.cell(1, 2) == "x", "setCell");
+    e.setField(0, "nope", "z");
+    verifyCsv(e.columnCount() == 3, "setField unknown column no-op");
+    e.setCell(5, 0, "late");
+    verifyCsv(e.rowCount() == 6, "setCell grows rows");
+    verifyCsv(e.cell(5, 0) == "late", "setCell new row value");
+    e.setCell(1, 5, "wide");
+    verifyCsv(e.cell(1, 5) == "wide", "setCell grows columns");
+
+    CsvTable add = Csv.parse("a,b\n1,2\n3,4\n");
+    add.addRow(List<String>());
+    verifyCsv(add.rowCount() == 3, "addRow");
+    Map<String, String> rec = Map<String, String>();
+    rec["a"] = "9";
+    rec["b"] = "8";
+    add.addRecord(rec);
+    verifyCsv(add.rowCount() == 4 && add.cell(3, 1) == "8", "addRecord");
+
+    Map<String, String> partial = Map<String, String>();
+    partial["a"] = "only";
+    add.addRecord(partial);
+    verifyCsv(add.cell(4, 1) == "", "addRecord fills missing");
+
+    List<String> values = List<String>();
+    values.add("10");
+    values.add("20");
+    values.add("30");
+    values.add("40");
+    add.addColumn("c", values);
+    verifyCsv(add.columnIndex("c") == 2, "addColumn header");
+    verifyCsv(add.cell(0, 2) == "10", "addColumn value");
+    verifyCsv(add.cell(2, 2) == "30" && add.cell(2, 0) == "", "align column on short row");
+    verifyCsv(add.cell(4, 2) == "", "addColumn missing value");
+
+    Map<String, String> record = add.record(0);
+    verifyCsv(record["a"] == "1" && record["c"] == "10", "record");
+    List<Map<String, String>> records = add.records();
+    verifyCsv(records.length == add.rowCount(), "records");
+    verifyCsv(records[0]["b"] == "2", "records value");
+}
+
+/// Validate numeric and Boolean conversions.
+void conversions() {
+    verifyCsv(CsvConv.toInt("42") == 42, "toInt");
+    verifyCsv(CsvConv.toInt("-7") == -7, "toInt negative");
+    verifyCsv(CsvConv.toInt("+5") == 5, "toInt plus");
+    verifyCsv(CsvConv.toInt(" 12 ") == 12, "toInt spaces");
+    verifyCsv(CsvConv.toInt("abc") == 0, "toInt bad");
+    verifyCsv(CsvConv.toInt("") == 0, "toInt empty");
+    verifyCsv(CsvConv.toDouble("3.5") > 3.4, "toDouble");
+    verifyCsv(CsvConv.toDouble("-2.25") < -2.2, "toDouble negative");
+    verifyCsv(CsvConv.toDouble("1e3") == 1000.0, "toDouble exponent");
+    verifyCsv(CsvConv.toDouble("x") == 0.0, "toDouble bad");
+    verifyCsv(CsvConv.toBool("yes"), "toBool yes");
+    verifyCsv(CsvConv.toBool("TRUE"), "toBool TRUE");
+    verifyCsv(CsvConv.toBool("1"), "toBool 1");
+    verifyCsv(!CsvConv.toBool("no"), "toBool no");
+    verifyCsv(!CsvConv.toBool(""), "toBool empty");
+}
+
+/// Check thrown and captured errors.
+void errors() {
+    CsvParseResult bad = Csv.tryParse("a,b\n\"unterminated\n");
+    verifyCsv(!bad.valid() && bad.error != null, "unterminated detected");
+    verifyCsv(bad.error.message.length > 0, "error message");
+    verifyCsv(bad.error.line >= 1, "error line");
+
+    CsvParseResult good = Csv.tryParse("a,b\n1,2\n");
+    verifyCsv(good.valid() && good.table.rowCount() == 1, "tryParse ok");
+
+    CsvParseResult emptyTry = Csv.tryParse("");
+    verifyCsv(emptyTry.valid(), "tryParse empty ok");
+
+    bool threw = false;
+    try {
+        Csv.parse("a,b\n\"oops\n");
+    } catch (CsvError error) {
+        threw = true;
+        verifyCsv(error.line >= 1, "thrown error line");
+    }
+    verifyCsv(threw, "parse throws on bad input");
+
+    CsvParseResult missing = Csv.tryParseWith("", CsvOptions.standard());
+    verifyCsv(missing.valid(), "tryParseWith ok");
+
+    bool fileThrew = false;
+    try {
+        Csv.parseFile(".toolshell/tmp/csv_missing_file_xyz.csv");
+    } catch (CsvError error) {
+        fileThrew = true;
+    }
+    verifyCsv(fileThrew, "parseFile missing throws");
+}
+
+/// Construct tables from records.
+void building() {
+    List<String> columns = List<String>();
+    columns.add("name");
+    columns.add("age");
+    List<Map<String, String>> records = List<Map<String, String>>();
+    Map<String, String> a = Map<String, String>();
+    a["name"] = "alice";
+    a["age"] = "30";
+    records.add(a);
+    Map<String, String> b = Map<String, String>();
+    b["name"] = "bob";
+    records.add(b);
+    CsvTable table = Csv.fromRecords(records, columns);
+    verifyCsv(table.rowCount() == 2, "fromRecords rows");
+    verifyCsv(table.cell(0, 1) == "30", "fromRecords value");
+    verifyCsv(table.cell(1, 1) == "", "fromRecords missing");
+    verifyCsv(table.headerNames().joinWith(",") == "name,age", "fromRecords header");
+
+    String preview = table.preview(1);
+    verifyCsv(preview.indexOf("alice") >= 0, "preview includes row");
+    verifyCsv(preview.indexOf("...") >= 0, "preview truncation marker");
+}
+
+/// Cover single-cell records, padded fields, short rows and CR-only comments.
+void roundTripEdges() {
+    CsvOptions opts = CsvOptions.noHeader().withComment("#").trimmed();
+    CsvTable values = Csv.parseWith("# note\r\"\"\r\"#value\"\r\" a \"   ,b\r", opts);
+    verifyCsv(values.rowCount() == 3 && values.cell(2, 0) == " a " && values.cell(2, 1) == "b", "padding");
+    CsvTable again = Csv.parseWith(Csv.dumpWith(values, opts), opts);
+    verifyCsv(again.rowCount() == 3 && again.cell(0, 0) == "" && again.cell(1, 0) == "#value", "single field");
+    verifyCsv(Csv.parseWith("", opts).headerless, "empty header mode");
+    CsvTable t = Csv.parse("a,b\n1\n2,3,extra\n");
+    t.addColumn("c", ["x","y","z"]);
+    verifyCsv(t.field(0, "c") == "x" && t.cell(1,3) == "extra" && t.field(2,"c") == "z", "ragged add");
+    verifyCsv(CsvConv.toDouble("1e-1000000000") == 0.0 && CsvConv.toInt("12x") == 0, "bounded conversion");
+}
+
+/// Run the CSV regression suite.
+int main() {
+    bool directoryRejected = false;
+    try { Csv.parseFile("lib/csv"); } catch (CsvError error) {
+        directoryRejected = true;
+    }
+    if (!directoryRejected) { return 1; }
+    roundTripEdges();
+    basics();
+    quoting();
+    options();
+    edges();
+    writing();
+    editing();
+    conversions();
+    errors();
+    building();
+    print("csv regression: all checks passed");
+    return 0;
+}

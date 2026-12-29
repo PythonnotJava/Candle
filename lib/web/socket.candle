@@ -1,0 +1,67 @@
+import web.native;
+import web.events;
+import web.bytes;
+import typed_data;
+
+/// Event-driven client backed by the browser WebSocket API.
+final class WebSocketClient {
+    /// Browser transport handle.
+    Object handle;
+
+    /// Begin connecting. Register the open handler before sending data.
+    WebSocketClient(String url, {String protocol = ""}) { this.handle = cweb_socket(url, protocol); }
+
+    /// Notify the caller once the socket is open.
+    WebSubscription onOpen(void Function() handler) {
+        return WebSubscription(cweb_socket_event(this.handle, 0, handler));
+    }
+
+    /// Receive complete UTF-8 messages in arrival order.
+    WebSubscription onText(void Function(String) handler) {
+        return WebSubscription(cweb_socket_text(this.handle, handler));
+    }
+
+    /// Receive complete binary messages as independent byte arrays.
+    WebSubscription onBytes(void Function(Uint8List) callback) {
+        int id = cweb_socket_bytes(this.handle, lambda (Object storage) {
+            void Function(Uint8List) handler = callback;
+            handler(WebBytes.adopt(storage));
+        });
+        return WebSubscription(id);
+    }
+
+    /// Receive the browser's error event. Diagnostic details may be withheld.
+    WebSubscription onError(void Function() handler) {
+        return WebSubscription(cweb_socket_event(this.handle, 3, handler));
+    }
+
+    /// Read closeCode and closeReason during this notification.
+    WebSubscription onClose(void Function() handler) {
+        return WebSubscription(cweb_socket_event(this.handle, 4, handler));
+    }
+
+    /// Send a complete UTF-8 text message on an open socket.
+    void send(String text) { cweb_socket_send(this.handle, text); }
+    /// Queue one binary message, copying only bytes in the visible view.
+    void sendBytes(Uint8List bytes) {
+        cweb_socket_send_bytes(this.handle, bytes.buffer.storage, bytes.offsetInBytes, bytes.length);
+    }
+    /// Initiate a close handshake. Codes 1000 and 3000 through 4999 are permitted.
+    void close({int code = 1000, String reason = ""}) { cweb_socket_close(this.handle, code, reason); }
+}
+
+/// Live WebSocket state and negotiated metadata.
+reflect WebSocketClient {
+    /// Browser ready state. Connecting, open, closing and closed map to 0 through 3.
+    int readyState => cweb_socket_number(this.handle, 0);
+    /// Bytes sent by the caller that remain queued by the browser.
+    int bufferedAmount => cweb_socket_number(this.handle, 1);
+    /// The effective connection URL.
+    String url => cweb_socket_string(this.handle, 0);
+    /// Negotiated application subprotocol or the empty string.
+    String protocol => cweb_socket_string(this.handle, 1);
+    /// Close code reported by the browser, zero before close.
+    int closeCode => cweb_socket_number(this.handle, 2);
+    /// Reason reported by the close event.
+    String closeReason => cweb_socket_string(this.handle, 2);
+}

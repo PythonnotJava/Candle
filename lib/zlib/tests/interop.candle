@@ -1,0 +1,36 @@
+import typed_data;
+import zlib;
+
+/// Decode Python fixtures and provide independent Candle outputs for byte-for-byte checks.
+int main() {
+    List<String> args = argv();
+    if (args.length != 2) { return 1; }
+    String root = args[1] + "/";
+    Uint8List source = Uint8List.readFile(root + "source.bin");
+    Uint8List dictionary = Uint8List.readFile(root + "dictionary.bin");
+    for (int i = 0; i < 30; i++) {
+        int format = i ~/ 10;
+        int level = i % 10;
+        String path = root + i.toString();
+        Uint8List encoded = Uint8List.readFile(path + ".python");
+        Uint8List decoded = Zlib.decompress(encoded, format:format, maxOutputBytes:source.length);
+        decoded.writeFile(path + ".plain");
+        ZlibEncoder stream = ZlibEncoder(format:format, level:level, strategy:level%5);
+        BytesBuilder result = BytesBuilder();
+        result.add(stream.add(Uint8List.sublistView(source, end:32768)));
+        result.add(stream.flush());
+        result.add(stream.finish(input:Uint8List.sublistView(source, start:32768)));
+        result.takeBytes().writeFile(path + ".candle");
+    }
+    for (int i = 0; i <= 2; i += 2) {
+        String path = root + "dict" + i.toString();
+        Uint8List encoded = Uint8List.readFile(path + ".python");
+        Zlib.decompress(encoded, format:i, dictionary:dictionary).writeFile(path + ".plain");
+        Zlib.compress(source, format:i, dictionary:dictionary).writeFile(path + ".candle");
+    }
+    Uint8List members = Uint8List.readFile(root + "members.gz");
+    Zlib.decompress(members, format:ZlibFormat.auto).writeFile(root + "members.plain");
+    print(Zlib.crc32(source));
+    print(Zlib.adler32(source));
+    return 0;
+}

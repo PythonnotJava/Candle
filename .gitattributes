@@ -1,0 +1,5 @@
+# Preserve byte-exact data and prelinked runtime images on Windows.
+*.wasm binary
+*.deflate binary
+*.zip binary
+*.bin binary

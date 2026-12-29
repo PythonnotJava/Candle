@@ -224,6 +224,22 @@ impl<'a> Interpreter<'a, '_> {
     // A reflected operator may apply even when the left type declares its
     // own operator whose parameter is incompatible. Use the same widening
     // and superclass/interface rules as the semantic checker.
+    /// 把值对齐到声明的标量类型：`double` 声明收到 int 时转成 double。
+    ///
+    /// 解释器里 int 与 double 是两个 Value 变体，原生后端在 LLVM 里是一次
+    /// `sitofp`。不对齐会让 `double t = i;` 里的 t 保持 int，后面
+    /// `t / steps` 走整数除法（0 而不是 0.125）。
+    fn widen_declared(&self, ty: &Option<TypeRef>, value: Value) -> Value {
+        let Some(ty) = ty else { return value; };
+        if ty.name.text != "double" {
+            return value;
+        }
+        match value {
+            Value::Int(n) => Value::Double(n as f64),
+            other => other,
+        }
+    }
+
     fn operator_accepts(&self, param: &TypeRef, arg: &Value, hint: OperandType) -> bool {
         let name = param.name.text.as_str();
         if hint.0 & OperandType::NULLABLE != 0 {

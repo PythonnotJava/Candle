@@ -1,0 +1,25 @@
+// 现有 Candle 可运行的对照示例。只调用业务函数，不依赖 MCP。
+import plant;
+
+void verify(Plan plan, int machines, double speed) {
+    double cost = operatingCost(machines, speed);
+    if (plan.machines != machines || !((plan.speed - speed).abs() < 0.00001)
+        || !((plan.cost - cost).abs() < 0.0001)) {
+        throw MathRangeError("Unexpected production plan");
+    }
+    double actualSpeed = (plan.speed * 100.0).round() / 100.0;
+    double actualCost = (plan.cost * 100.0).round() / 100.0;
+    print(f"machines={plan.machines} speed={actualSpeed} cost={actualCost}");
+}
+
+int main() {
+    print(docOf(operatingCost).description);
+    print(docOf(operatingCost).param("machines"));
+    Plant plant = Plant(15.0);
+    verify(plant.solve(1), 4, 3.75);
+    plant.setMachines(3);
+    verify(plant.solve(1), 3, 5.0);
+    plant.setMachines(0);
+    verify(plant.solve(1), 4, 3.75);
+    return 0;
+}

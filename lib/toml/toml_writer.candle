@@ -1,0 +1,223 @@
+/// Write scalar assignments before child tables so that reparsing preserves their ownership.
+import toml.toml_types export TomlValue, TomlDocument, TomlError, TomlDateTime, TomlKind;
+
+/// Serialize ordered TOML documents and standalone inline values.
+final class TomlWriter {
+    /// Format a hexadecimal escape component.
+    private static String hex(int code, int width) {
+        String digits = "0123456789ABCDEF";
+        StringBuffer result = StringBuffer();
+        for (int shift = (width - 1) * 4; shift >= 0; shift = shift - 4) {
+            result.writeChar(digits[(code >> shift) & 15]);
+        }
+        return result.toString();
+    }
+
+    /// Escape quotes, backslashes and disallowed control characters.
+    static String escapeString(String value) {
+        StringBuffer out = StringBuffer();
+        out.writeChar(chr(34));
+        for (int i = 0; i < value.length; i++) {
+            int c = ord(value[i]);
+            if (c == 34 || c == 92) {
+                out.writeChar(chr(92));
+                out.writeChar(chr(c));
+            } else if (c == 8) {
+                out.writeChar(chr(92));
+                out.writeChar('b');
+            } else if (c == 9) {
+                out.writeChar(chr(92));
+                out.writeChar('t');
+            } else if (c == 10) {
+                out.writeChar(chr(92));
+                out.writeChar('n');
+            } else if (c == 12) {
+                out.writeChar(chr(92));
+                out.writeChar('f');
+            } else if (c == 13) {
+                out.writeChar(chr(92));
+                out.writeChar('r');
+            } else if (c < 32 || c == 127) {
+                out.writeChar(chr(92));
+                out.writeChar('u');
+                out.write(TomlWriter.hex(c, 4));
+            } else {
+                out.writeChar(chr(c));
+            }
+        }
+        out.writeChar(chr(34));
+        return out.toString();
+    }
+
+    /// Check whether a key needs no quotes.
+    static bool isBareKey(String key) {
+        if (key.isEmpty) { return false; }
+        for (int i = 0; i < key.length; i++) {
+            int c = ord(key[i]);
+            bool allowed = (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+                || (c >= 48 && c <= 57) || c == 95 || c == 45;
+            if (!allowed) { return false; }
+        }
+        return true;
+    }
+
+    /// Choose bare or escaped syntax for a key.
+    static String formatKey(String key) {
+        if (TomlWriter.isBareKey(key)) { return key; }
+        return TomlWriter.escapeString(key);
+    }
+
+    /// Preserve the floating-point type and normalize special values.
+    static String formatFloat(double value) {
+        if (value.isNaN) { return "nan"; }
+        if (value.isInfinite) { return value < 0.0 ? "-inf" : "inf"; }
+        String text = value.toString();
+        if (text == "NaN") { return "nan"; }
+        if (text == "inf" || text == "Infinity") { return "inf"; }
+        if (text == "-inf" || text == "-Infinity") { return "-inf"; }
+        if (!text.contains(".") && !text.contains("e") && !text.contains("E")) {
+            text = text + ".0";
+        }
+        return text;
+    }
+
+    /// Write a scalar, array or table in value position.
+    private static void inlineValue(TomlValue value, StringBuffer out) {
+        if (value == null) { throw TomlError("cannot encode a null TOML value"); }
+        String kind = value.kind();
+        if (kind == TomlKind.String) {
+            out.write(TomlWriter.escapeString(value.asString()));
+        } else if (kind == TomlKind.Integer) {
+            out.write(value.asInt().toString());
+        } else if (kind == TomlKind.Float) {
+            out.write(TomlWriter.formatFloat(value.asDouble()));
+        } else if (kind == TomlKind.Bool) {
+            out.write(value.asBool() ? "true" : "false");
+        } else if (kind == TomlKind.DateTime || kind == TomlKind.LocalDateTime
+            || kind == TomlKind.LocalDate || kind == TomlKind.LocalTime) {
+            out.write(value.asDateTime().text);
+        } else if (kind == TomlKind.Array) {
+            out.writeChar(chr(91));
+            for (int i = 0; i < value.len(); i++) {
+                if (i > 0) { out.write(", "); }
+                TomlWriter.inlineValue(value.at(i), out);
+            }
+            out.writeChar(chr(93));
+        } else if (kind == TomlKind.Table) {
+            out.writeChar(chr(123));
+            List<String> keys = value.keys();
+            for (int i = 0; i < keys.length; i++) {
+                if (i > 0) { out.write(", "); }
+                String key = keys[i];
+                out.write(TomlWriter.formatKey(key));
+                out.write(" = ");
+                TomlWriter.inlineValue(value.child(key), out);
+            }
+            out.writeChar(chr(125));
+        } else {
+            throw TomlError("cannot encode TOML value of kind: " + kind);
+        }
+    }
+
+    /// Write a path with each key quoted independently.
+    private static void writePath(List<String> path, StringBuffer out) {
+        for (int i = 0; i < path.length; i++) {
+            if (i > 0) { out.writeChar(chr(46)); }
+            out.write(TomlWriter.formatKey(path[i]));
+        }
+    }
+
+    /// Copy a path and append a child name.
+    private static List<String> extend(List<String> path, String key) {
+        List<String> result = [];
+        for (int i = 0; i < path.length; i++) { result.add(path[i]); }
+        result.add(key);
+        return result;
+    }
+
+    /// Recognize arrays that should use double-bracket headers.
+    private static bool tableArray(TomlValue value) {
+        if (!value.isArray()) { return false; }
+        if (value.isArrayOfTables()) { return true; }
+        if (value.len() == 0) { return false; }
+        for (int i = 0; i < value.len(); i++) {
+            TomlValue item = value.at(i);
+            if (item == null || !item.isTable() || item.isInline()) { return false; }
+        }
+        return true;
+    }
+
+    /// Write a table or array element header.
+    private static void header(List<String> path, bool array, StringBuffer out) {
+        if (out.count() > 0) { out.write("\n"); }
+        out.write(array ? "[[" : "[");
+        TomlWriter.writePath(path, out);
+        out.write(array ? "]]\n" : "]\n");
+    }
+
+    /// Emit values before subtables to preserve their parent scope.
+    private static void body(TomlValue table, List<String> path, StringBuffer out) {
+        List<String> keys = table.keys();
+        List<String> values = [];
+        List<String> tables = [];
+        List<String> arrays = [];
+        for (int i = 0; i < keys.length; i++) {
+            String key = keys[i];
+            TomlValue child = table.child(key);
+            if (child == null) { throw TomlError("TOML table contains a null child: " + key); }
+            if (child.isTable() && !child.isInline()) {
+                tables.add(key);
+            } else if (TomlWriter.tableArray(child)) {
+                arrays.add(key);
+            } else {
+                values.add(key);
+            }
+        }
+        for (int i = 0; i < values.length; i++) {
+            String key = values[i];
+            out.write(TomlWriter.formatKey(key));
+            out.write(" = ");
+            TomlWriter.inlineValue(table.child(key), out);
+            out.writeChar(chr(10));
+        }
+        for (int i = 0; i < tables.length; i++) {
+            String key = tables[i];
+            TomlValue child = table.child(key);
+            List<String> childPath = TomlWriter.extend(path, key);
+            TomlWriter.header(childPath, false, out);
+            TomlWriter.body(child, childPath, out);
+        }
+        for (int i = 0; i < arrays.length; i++) {
+            String key = arrays[i];
+            TomlValue array = table.child(key);
+            List<String> childPath = TomlWriter.extend(path, key);
+            for (int j = 0; j < array.len(); j++) {
+                TomlValue element = array.at(j);
+                if (element == null || !element.isTable()) {
+                    throw TomlError("TOML array of tables contains a non-table element: " + key);
+                }
+                TomlWriter.header(childPath, true, out);
+                TomlWriter.body(element, childPath, out);
+            }
+        }
+    }
+
+    /// Serialize a document with a table root.
+    static String stringify(TomlDocument document) {
+        if (document == null || document.root == null) { throw TomlError("cannot encode a null TOML document"); }
+        if (!document.root.isTable()) { throw TomlError("TOML document root must be a table"); }
+        StringBuffer out = StringBuffer();
+        TomlWriter.body(document.root, [], out);
+        return out.toString();
+    }
+
+    /// Render one standalone value.
+    static String stringifyValue(TomlValue value) {
+        StringBuffer out = StringBuffer();
+        TomlWriter.inlineValue(value, out);
+        return out.toString();
+    }
+
+    /// Encode a complete document as TOML text.
+    static String encode(TomlDocument document) => TomlWriter.stringify(document);
+}

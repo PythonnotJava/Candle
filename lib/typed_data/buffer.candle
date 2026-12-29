@@ -1,0 +1,110 @@
+import typed_data.native;
+
+/// Byte-order codes for ByteData. Typed lists use little-endian Candle storage.
+final class Endian {
+    /// Most significant byte first, also the default for ByteData.
+    static final int big = 0;
+    /// Least significant byte first.
+    static final int little = 1;
+    /// Native numeric order on supported Candle targets.
+    static final int host = 1;
+}
+
+/// A fixed-size, garbage-collected byte allocation shared by any number of typed views.
+class ByteAllocation {
+    /// Managed reference to the compact allocation.
+    final Object storage;
+    /// Physical payload size, excluding the object header.
+    final int lengthInBytes;
+
+    /// Initialize immutable storage fields.
+    ByteAllocation(this.storage, this.lengthInBytes);
+}
+
+/// Owns the complete byte region, independently of its current interpretation.
+final class ByteBuffer inherit ByteAllocation {
+    /// Create zeroed bytes or adopt an existing native allocation.
+    ByteBuffer(int size, {Object? source = null}) : super(source == null ? td_alloc(size) : source!, size) {
+        if (size < 0 || size > 536870912) { throw RangeError("Invalid buffer length"); }
+        String error = td_error(this.storage);
+        if (error != "") { throw StateError(error); }
+        if (td_length(this.storage) != size) { throw RangeError("ByteBuffer size mismatch"); }
+    }
+}
+
+/// Immutable layout metadata for fixed-size views.
+class ByteLayout {
+    /// Allocation including bytes outside this view.
+    final ByteBuffer buffer;
+    /// First byte in this view.
+    final int offsetInBytes;
+    /// Element count.
+    final int length;
+    /// Bytes in each element.
+    final int elementSizeInBytes;
+    /// Total bytes spanned.
+    final int lengthInBytes;
+    /// Whether this view contains no elements.
+    final bool isEmpty;
+    /// Whether there is an accessible element.
+    final bool isNotEmpty;
+
+    /// Bind a checked shape to its backing allocation.
+    ByteLayout(this.buffer,this.offsetInBytes,this.length,this.elementSizeInBytes,this.lengthInBytes,this.isEmpty,this.isNotEmpty);
+}
+
+/// Shared behavior for fixed-size typed views.
+class TypedData inherit ByteLayout {
+    /// Check multiplication, alignment and the full extent.
+    TypedData(int count, int size, ByteBuffer? shared, int offset)
+        : super(TypedData.owner(count,size,shared,offset),offset,count,size,count*size,count==0,count>0);
+
+    /// Allocate only when no shared storage was supplied.
+    static ByteBuffer owner(int count,int size,ByteBuffer? shared,int offset) {
+        if (size <= 0 || count < 0 || count > 536870912 ~/ size) {
+            throw RangeError("Invalid typed list length");
+        }
+        int n = count * size;
+        ByteBuffer owner = shared == null ? ByteBuffer(n) : shared!;
+        if (offset < 0 || offset % size != 0 || offset > owner.lengthInBytes - n) {
+            throw RangeError("Unaligned or out-of-bounds view");
+        }
+        return owner;
+    }
+
+    /// Return the element count, rejecting a trailing partial element.
+    static int countBytes(int bytes, int size) {
+        if (bytes < 0 || size <= 0 || bytes % size != 0) { throw RangeError("Partial element"); }
+        return bytes ~/ size;
+    }
+
+    /// Resolve a byte offset and optional element count against a buffer.
+    static int countView(ByteBuffer owner, int offset, int size, int count) {
+        if (offset < 0 || offset > owner.lengthInBytes) { throw RangeError("Invalid view offset"); }
+        return count == -1 ? TypedData.countBytes(owner.lengthInBytes - offset, size) : count;
+    }
+
+    /// Validate the half-open source range and return its length in bytes.
+    int byteCount(int start, int end) {
+        if (start < 0 || end < start || end > this.length) { throw RangeError("Range outside typed data"); }
+        return (end - start) * this.elementSizeInBytes;
+    }
+
+    /// Check an index before translating it to a buffer-relative byte offset.
+    int byteIndex(int index) {
+        if (index < 0 || index >= this.length) { throw RangeError("Index outside typed data"); }
+        return this.offsetInBytes + index * this.elementSizeInBytes;
+    }
+
+    /// Copy a run of equally sized elements. Overlapping ranges are permitted.
+    void copyElements(int start, int end, TypedData other, int skip) {
+        int n = this.byteCount(start,end);
+        if (skip < 0 || skip > other.length - (end - start) || this.elementSizeInBytes != other.elementSizeInBytes) {
+            throw RangeError("Invalid typed source range");
+        }
+        if (!td_copy(this.buffer.storage, this.offsetInBytes + start * this.elementSizeInBytes,
+                     other.buffer.storage, other.offsetInBytes + skip * other.elementSizeInBytes, n)) {
+            throw StateError("Copy failed");
+        }
+    }
+}

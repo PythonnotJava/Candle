@@ -1,0 +1,247 @@
+import typed_data.native;
+
+/// Fixed-width component storage initialized by Float32x4.
+class Float32x4Channels {
+    /// Component x.
+    final double x;
+    /// Component y.
+    final double y;
+    /// Component z.
+    final double z;
+    /// Component w.
+    final double w;
+    /// Bind the rounded lanes.
+    Float32x4Channels(this.x, this.y, this.z, this.w);
+}
+
+/// Immutable 4-lane floating-point value with component-wise arithmetic.
+final class Float32x4 inherit Float32x4Channels {
+    /// Construct a value in lane order.
+    Float32x4(double x, double y, double z, double w) : super(td_f32(x), td_f32(y), td_f32(z), td_f32(w));
+
+    /// Fill every component with the supplied scalar.
+    static Float32x4 splat(double value) => Float32x4(value, value, value, value);
+    /// Return the additive identity.
+    static Float32x4 zero() => Float32x4.splat(0.0);
+
+    /// Return a component at a zero-based index.
+    @operator
+    double __get__(int index) {
+        if (index==0) { return this.x; }
+        if (index==1) { return this.y; }
+        if (index==2) { return this.z; }
+        if (index==3) { return this.w; }
+        throw RangeError("Invalid lane index");
+    }
+
+    /// Apply add to corresponding lanes.
+    @operator
+    Float32x4 __add__(Float32x4 b) => Float32x4(this.x+b.x, this.y+b.y, this.z+b.z, this.w+b.w);
+
+    /// Apply sub to corresponding lanes.
+    @operator
+    Float32x4 __sub__(Float32x4 b) => Float32x4(this.x-b.x, this.y-b.y, this.z-b.z, this.w-b.w);
+
+    /// Apply mul to corresponding lanes.
+    @operator
+    Float32x4 __mul__(Float32x4 b) => Float32x4(this.x*b.x, this.y*b.y, this.z*b.z, this.w*b.w);
+
+    /// Apply div to corresponding lanes.
+    @operator
+    Float32x4 __div__(Float32x4 b) => Float32x4(this.x/b.x, this.y/b.y, this.z/b.z, this.w/b.w);
+
+    /// Multiply every lane by a scalar.
+    Float32x4 scale(double s) => Float32x4(this.x*s, this.y*s, this.z*s, this.w*s);
+    /// Return the sum of the lane products.
+    double dot(Float32x4 b) => this.x*b.x+this.y*b.y+this.z*b.z+this.w*b.w;
+    /// Restrict each lane to the corresponding interval.
+    Float32x4 clamp(Float32x4 lo, Float32x4 hi) => Float32x4(this.x.clamp(lo.x,hi.x), this.y.clamp(lo.y,hi.y), this.z.clamp(lo.z,hi.z), this.w.clamp(lo.w,hi.w));
+    /// Return a copy with lanes in a new order.
+    Float32x4 shuffle(int x, int y, int z, int w) => Float32x4(this[x], this[y], this[z], this[w]);
+    /// Replace only the x component.
+    Float32x4 withX(double value) => Float32x4(value, this.y, this.z, this.w);
+    /// Replace only the y component.
+    Float32x4 withY(double value) => Float32x4(this.x, value, this.z, this.w);
+    /// Replace only the z component.
+    Float32x4 withZ(double value) => Float32x4(this.x, this.y, value, this.w);
+    /// Replace only the w component.
+    Float32x4 withW(double value) => Float32x4(this.x, this.y, this.z, value);
+}
+
+/// Immutable 2-lane floating-point value with component-wise arithmetic.
+final class Float64x2 {
+    /// Component x.
+    final double x;
+    /// Component y.
+    final double y;
+    /// Construct a value in lane order.
+    Float64x2(this.x, this.y);
+
+    /// Fill every component with the supplied scalar.
+    static Float64x2 splat(double value) => Float64x2(value, value);
+    /// Return the additive identity.
+    static Float64x2 zero() => Float64x2.splat(0.0);
+
+    /// Return a component at a zero-based index.
+    @operator
+    double __get__(int index) {
+        if (index==0) { return this.x; }
+        if (index==1) { return this.y; }
+        throw RangeError("Invalid lane index");
+    }
+
+    /// Apply add to corresponding lanes.
+    @operator
+    Float64x2 __add__(Float64x2 b) => Float64x2(this.x+b.x, this.y+b.y);
+
+    /// Apply sub to corresponding lanes.
+    @operator
+    Float64x2 __sub__(Float64x2 b) => Float64x2(this.x-b.x, this.y-b.y);
+
+    /// Apply mul to corresponding lanes.
+    @operator
+    Float64x2 __mul__(Float64x2 b) => Float64x2(this.x*b.x, this.y*b.y);
+
+    /// Apply div to corresponding lanes.
+    @operator
+    Float64x2 __div__(Float64x2 b) => Float64x2(this.x/b.x, this.y/b.y);
+
+    /// Multiply every lane by a scalar.
+    Float64x2 scale(double s) => Float64x2(this.x*s, this.y*s);
+    /// Return the sum of the lane products.
+    double dot(Float64x2 b) => this.x*b.x+this.y*b.y;
+    /// Restrict each lane to the corresponding interval.
+    Float64x2 clamp(Float64x2 lo, Float64x2 hi) => Float64x2(this.x.clamp(lo.x,hi.x), this.y.clamp(lo.y,hi.y));
+    /// Return a copy with lanes in a new order.
+    Float64x2 shuffle(int x, int y) => Float64x2(this[x], this[y]);
+    /// Replace only the x component.
+    Float64x2 withX(double value) => Float64x2(value, this.y);
+    /// Replace only the y component.
+    Float64x2 withY(double value) => Float64x2(this.x, value);
+}
+
+/// Immutable 4-lane floating-point value with component-wise arithmetic.
+final class Float64x4 {
+    /// Component x.
+    final double x;
+    /// Component y.
+    final double y;
+    /// Component z.
+    final double z;
+    /// Component w.
+    final double w;
+    /// Construct a value in lane order.
+    Float64x4(this.x, this.y, this.z, this.w);
+
+    /// Fill every component with the supplied scalar.
+    static Float64x4 splat(double value) => Float64x4(value, value, value, value);
+    /// Return the additive identity.
+    static Float64x4 zero() => Float64x4.splat(0.0);
+
+    /// Return a component at a zero-based index.
+    @operator
+    double __get__(int index) {
+        if (index==0) { return this.x; }
+        if (index==1) { return this.y; }
+        if (index==2) { return this.z; }
+        if (index==3) { return this.w; }
+        throw RangeError("Invalid lane index");
+    }
+
+    /// Apply add to corresponding lanes.
+    @operator
+    Float64x4 __add__(Float64x4 b) => Float64x4(this.x+b.x, this.y+b.y, this.z+b.z, this.w+b.w);
+
+    /// Apply sub to corresponding lanes.
+    @operator
+    Float64x4 __sub__(Float64x4 b) => Float64x4(this.x-b.x, this.y-b.y, this.z-b.z, this.w-b.w);
+
+    /// Apply mul to corresponding lanes.
+    @operator
+    Float64x4 __mul__(Float64x4 b) => Float64x4(this.x*b.x, this.y*b.y, this.z*b.z, this.w*b.w);
+
+    /// Apply div to corresponding lanes.
+    @operator
+    Float64x4 __div__(Float64x4 b) => Float64x4(this.x/b.x, this.y/b.y, this.z/b.z, this.w/b.w);
+
+    /// Multiply every lane by a scalar.
+    Float64x4 scale(double s) => Float64x4(this.x*s, this.y*s, this.z*s, this.w*s);
+    /// Return the sum of the lane products.
+    double dot(Float64x4 b) => this.x*b.x+this.y*b.y+this.z*b.z+this.w*b.w;
+    /// Restrict each lane to the corresponding interval.
+    Float64x4 clamp(Float64x4 lo, Float64x4 hi) => Float64x4(this.x.clamp(lo.x,hi.x), this.y.clamp(lo.y,hi.y), this.z.clamp(lo.z,hi.z), this.w.clamp(lo.w,hi.w));
+    /// Return a copy with lanes in a new order.
+    Float64x4 shuffle(int x, int y, int z, int w) => Float64x4(this[x], this[y], this[z], this[w]);
+    /// Replace only the x component.
+    Float64x4 withX(double value) => Float64x4(value, this.y, this.z, this.w);
+    /// Replace only the y component.
+    Float64x4 withY(double value) => Float64x4(this.x, value, this.z, this.w);
+    /// Replace only the z component.
+    Float64x4 withZ(double value) => Float64x4(this.x, this.y, value, this.w);
+    /// Replace only the w component.
+    Float64x4 withW(double value) => Float64x4(this.x, this.y, this.z, value);
+}
+
+/// Fixed-width component storage initialized by Int32x4.
+class Int32x4Channels {
+    /// Component x.
+    final int x;
+    /// Component y.
+    final int y;
+    /// Component z.
+    final int z;
+    /// Component w.
+    final int w;
+    /// Bind the rounded lanes.
+    Int32x4Channels(this.x, this.y, this.z, this.w);
+}
+
+/// Immutable 4-lane signed integer value with component-wise arithmetic.
+final class Int32x4 inherit Int32x4Channels {
+    /// Construct a value in lane order.
+    Int32x4(int x, int y, int z, int w) : super(td_i32(x), td_i32(y), td_i32(z), td_i32(w));
+
+    /// Fill every component with the supplied scalar.
+    static Int32x4 splat(int value) => Int32x4(value, value, value, value);
+    /// Return the additive identity.
+    static Int32x4 zero() => Int32x4.splat(0);
+
+    /// Return a component at a zero-based index.
+    @operator
+    int __get__(int index) {
+        if (index==0) { return this.x; }
+        if (index==1) { return this.y; }
+        if (index==2) { return this.z; }
+        if (index==3) { return this.w; }
+        throw RangeError("Invalid lane index");
+    }
+
+    /// Apply add to corresponding lanes.
+    @operator
+    Int32x4 __add__(Int32x4 b) => Int32x4(this.x+b.x, this.y+b.y, this.z+b.z, this.w+b.w);
+
+    /// Apply sub to corresponding lanes.
+    @operator
+    Int32x4 __sub__(Int32x4 b) => Int32x4(this.x-b.x, this.y-b.y, this.z-b.z, this.w-b.w);
+
+    /// Apply mul to corresponding lanes.
+    @operator
+    Int32x4 __mul__(Int32x4 b) => Int32x4(this.x*b.x, this.y*b.y, this.z*b.z, this.w*b.w);
+
+    /// Multiply every lane by a scalar.
+    Int32x4 scale(int s) => Int32x4(this.x*s, this.y*s, this.z*s, this.w*s);
+    /// Return the sum of the lane products.
+    int dot(Int32x4 b) => this.x*b.x+this.y*b.y+this.z*b.z+this.w*b.w;
+    /// Restrict each lane to the corresponding interval.
+    Int32x4 clamp(Int32x4 lo, Int32x4 hi) => Int32x4(this.x.clamp(lo.x,hi.x), this.y.clamp(lo.y,hi.y), this.z.clamp(lo.z,hi.z), this.w.clamp(lo.w,hi.w));
+    /// Return a copy with lanes in a new order.
+    Int32x4 shuffle(int x, int y, int z, int w) => Int32x4(this[x], this[y], this[z], this[w]);
+    /// Replace only the x component.
+    Int32x4 withX(int value) => Int32x4(value, this.y, this.z, this.w);
+    /// Replace only the y component.
+    Int32x4 withY(int value) => Int32x4(this.x, value, this.z, this.w);
+    /// Replace only the z component.
+    Int32x4 withZ(int value) => Int32x4(this.x, this.y, value, this.w);
+    /// Replace only the w component.
+    Int32x4 withW(int value) => Int32x4(this.x, this.y, this.z, value);
+}

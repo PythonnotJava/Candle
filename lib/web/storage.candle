@@ -1,0 +1,17 @@
+import web.native;
+
+/// An origin-scoped browser storage area. The session variant is tab-scoped.
+final class WebStorage {
+    /// True for sessionStorage and false for localStorage.
+    final bool session;
+    /// Select one of the two browser storage areas.
+    WebStorage(this.session);
+    /// Get the associated UTF-8 string. Missing keys return null.
+    String? getItem(String key) => cweb_storage_get(this.session, key);
+    /// Store a UTF-8 value under the supplied key.
+    void setItem(String key, String value) { cweb_storage_write(this.session, 0, key, value); }
+    /// Remove one key if present.
+    void removeItem(String key) { cweb_storage_write(this.session, 1, key, ""); }
+    /// Remove all entries for this origin in the selected area.
+    void clear() { cweb_storage_write(this.session, 2, "", ""); }
+}

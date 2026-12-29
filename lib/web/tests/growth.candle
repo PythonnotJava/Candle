@@ -1,0 +1,26 @@
+import web;
+import typed_data;
+
+Uint8List edit(Uint8List b) {
+    if (b.length == 0) { return b; }
+    b[0] = 55;
+    b[b.length-1] = 255;
+    return b;
+}
+
+Future<int> main() async {
+    Web.setComputeWorkers(1);
+    Uint8List large = Uint8List(8388610);
+    large[0] = 1;
+    large[8388609] = 200;
+    large[1] = 6;
+    Uint8List region = Uint8List.sublistView(large,start:1,end:8388609);
+    for (int i = 0; i < 3; i++) {
+        Uint8List output = await Web.compute(edit, [region]);
+        if (output.sum() != 310 || output.length != 8388608 || large[1] != 6) {return 1;}
+    }
+    Uint8List empty = await Web.compute(edit, [Uint8List(0)]);
+    if (empty.length != 0) {return 2;}
+    print("growth-ok");
+    return 0;
+}

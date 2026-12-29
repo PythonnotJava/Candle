@@ -1,0 +1,8 @@
+/// Public numerical modules. Array, Slice and DType are also in the prelude.
+import panum.array;
+import panum.stats;
+import panum.linalg;
+import panum.fft;
+import panum.random;
+
+export { Array, DType, Slice, Stats, TimeSeries, Normalize, LinAlg, LuResult, QrResult, EighResult, SvdResult, EigResult, FFT, Convolve, Filter, Spectrum, SignalGen, Random };

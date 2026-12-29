@@ -1,0 +1,156 @@
+import xml.types;
+
+/// Matches a qualified name or an expanded namespace name, with optional wildcard support.
+/// 普通名称按原文匹配，{uri}local 按展开名匹配，不依赖文档中的前缀。
+final class XmlPathName {
+    /// Qualified or local spelling to match, or an asterisk for any name.
+    String name = "";
+    /// Required namespace URI when expanded-name matching is enabled.
+    String uri = "";
+    /// Whether to compare namespace URI and local name separately.
+    bool expanded = false;
+
+    /// Compares the requested name with a candidate and enforces the namespace even for expanded wildcards.
+    bool accepts(String qualified, String local, String namespaceUri) {
+        if (this.expanded) {
+            return this.uri == namespaceUri && (this.name == "*" || this.name == local);
+        }
+        return this.name == "*" || this.name == qualified;
+    }
+}
+
+/// Specifies an attribute-presence test and an optional exact value comparison.
+final class XmlPathFilter {
+    /// Name pattern for candidate attributes.
+    XmlPathName attribute;
+    /// Whether matching requires the given value as well as the name.
+    bool checkValue = false;
+    /// Expected value when the predicate includes equality.
+    String value = "";
+
+    /// Creates a presence test for the supplied attribute pattern.
+    XmlPathFilter(this.attribute);
+}
+
+/// Describes one element selection and its predicates along a path.
+final class XmlPathStep {
+    /// Element name or wildcard that must match at this step.
+    XmlPathName element;
+    /// Whether this step can continue searching through deeper descendants.
+    bool deep;
+    /// Attribute predicates that must all pass before a position is counted.
+    List<XmlPathFilter> filters = [];
+    /// One-based sibling position among matches, or zero for every match.
+    int position = 0;
+
+    /// Starts a child or descendant search without predicates.
+    XmlPathStep(this.element, this.deep);
+}
+
+/// Parses the XML query subset into element steps, attribute predicates and sibling positions.
+/// 先完整检查路径，即使某个中间步骤完全没有命中，也不会静默忽略后续语法错误。
+final class XmlPath {
+    /// Whether matching begins at the tree root rather than the current context.
+    bool absolute = false;
+    /// Parsed steps in the order they must match.
+    List<XmlPathStep> steps = [];
+    /// Trimmed path expression retained for scanning.
+    private String source;
+    /// Position of the next unconsumed path character.
+    private int cursor = 0;
+
+    /// Parses a path and rejects malformed names, misplaced positions and incomplete predicates.
+    XmlPath(String path) {
+        this.source = path.trim();
+        if (this.source.isEmpty) { this.fail("expected a path"); }
+        if (this.source == ".") { return; }
+        this.absolute = this.peek() == "/";
+        if (this.source == "/") { return; }
+        if (this.source.startsWith("./")) { this.cursor = 1; }
+        when (this.cursor < this.source.length) {
+            bool deep = false;
+            if (this.take("/")) { deep = this.take("/"); }
+            XmlPathStep step = XmlPathStep(this.readName(), deep);
+            when (this.take("[")) {
+                if (step.position != 0) { this.fail("position must be the last predicate"); }
+                this.spaces();
+                if (this.take("@")) { step.filters.add(this.readAttribute()); }
+                else { step.position = this.readPosition(); }
+                this.spaces();
+                if (!this.take("]")) { this.fail("expected ]"); }
+            }
+            this.steps.add(step);
+            if (this.cursor < this.source.length && this.peek() != "/") { this.fail("expected /"); }
+        }
+    }
+
+    /// Throws XmlError with a one-based character position in the path.
+    private void fail(String message) {
+        throw XmlError("invalid XML path at " + (this.cursor + 1).toString() + " - " + message);
+    }
+
+    /// Inspects the next character without consuming it, returning an empty string at the end.
+    private String peek() {
+        if (this.cursor >= this.source.length) { return ""; }
+        return this.source.charAt(this.cursor);
+    }
+
+    /// Advances one character only when the expected delimiter matches.
+    private bool take(String character) {
+        if (this.peek() != character) { return false; }
+        this.cursor++;
+        return true;
+    }
+
+    /// Skips whitespace separating predicate components.
+    private void spaces() {
+        when (this.cursor < this.source.length && " \t\r\n".contains(this.peek())) { this.cursor++; }
+    }
+
+    /// Reads a qualified name, an expanded name in braces or a wildcard.
+    private XmlPathName readName() {
+        XmlPathName pattern = XmlPathName();
+        if (this.take("{")) {
+            int end = this.source.indexOfFrom("}", this.cursor);
+            if (end < 0) { this.fail("expected } after namespace URI"); }
+            pattern.expanded = true;
+            pattern.uri = this.source.substring(this.cursor, end);
+            this.cursor = end + 1;
+        }
+        int begin = this.cursor;
+        when (this.cursor < this.source.length && !"/[]= \t\r\n".contains(this.peek())) { this.cursor++; }
+        pattern.name = this.source.substring(begin, this.cursor);
+        if (pattern.name != "*" && (!XmlNames.valid(pattern.name)
+            || (pattern.expanded && pattern.name.contains(":")))) {
+            this.fail("expected XML name or wildcard");
+        }
+        return pattern;
+    }
+
+    /// Parses the attribute after an at-sign and any quoted comparison value.
+    private XmlPathFilter readAttribute() {
+        XmlPathFilter filter = XmlPathFilter(this.readName());
+        this.spaces();
+        if (this.take("=")) {
+            this.spaces();
+            String quote = this.peek();
+            if (quote != "'" && quote != "\"") { this.fail("expected quoted attribute value"); }
+            this.cursor++;
+            int end = this.source.indexOfFrom(quote, this.cursor);
+            if (end < 0) { this.fail("unterminated attribute value"); }
+            filter.checkValue = true;
+            filter.value = this.source.substring(this.cursor, end);
+            this.cursor = end + 1;
+        }
+        return filter;
+    }
+
+    /// Reads a positive, one-based position and rejects zero and missing digits.
+    private int readPosition() {
+        int begin = this.cursor;
+        when (this.cursor < this.source.length && "0123456789".contains(this.peek())) { this.cursor++; }
+        int position = this.source.substring(begin, this.cursor).toIntOr(0);
+        if (position < 1) { this.fail("expected @attribute or positive position"); }
+        return position;
+    }
+}

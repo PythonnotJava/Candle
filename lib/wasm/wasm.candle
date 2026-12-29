@@ -1,0 +1,129 @@
+import typed_data;
+import wasm.types;
+import wasm.native;
+import wasm.instance;
+import wasm.imports;
+import wasm.memory;
+
+export { Wasm, WasmEngine, WasmModule, WasmConfig, WasiConfig, WasmError, WasmInstance,
+    WasmPool, WasmFunction, WasmGlobal, WasmTable, WasmMemory, WasmImports, WasmSymbol,
+    WasmValue, WasmType };
+
+/// Reusable compiled guest code. Each instantiation creates independent mutable state.
+final class WasmModule {
+    /// Reference to compiled code, independent of the original input buffer.
+    final Object handle;
+    /// Wrap a checked module resource.
+    WasmModule(this.handle);
+
+    /// Compile a .wasm file from disk. No guest code runs until instantiation.
+    static WasmModule fromFile(String path) {
+        if (Fs.isDir(path) || !Fs.exists(path)) { throw WasmError("cannot read module " + path); }
+        if (Fs.size(path) > 67108864) { throw WasmError("module exceeds 64 MiB"); }
+        try {
+            return WasmModule.fromBytes(Uint8List.readFile(path));
+        } catch (StateError error) {
+            throw WasmError(error.message);
+        }
+    }
+
+    /// Compile exactly the bytes covered by the supplied typed view.
+    static WasmModule fromBytes(Uint8List bytes) {
+        Object module = cw_compile(bytes.buffer.storage, bytes.offsetInBytes, bytes.length);
+        return WasmModule(WasmResult.check(module));
+    }
+
+    /// Compile WebAssembly text in memory.
+    static WasmModule fromWat(String text) => WasmModule(WasmResult.check(cw_wat(text)));
+
+    /// Enumerate imports or exports without executing the module.
+    private List<WasmSymbol> symbols(bool incoming) {
+        int count = WasmResult.number(cw_info(this.handle, incoming, 0, 0));
+        List<WasmSymbol> items = List<WasmSymbol>();
+        for (int i = 0; i < count; i++) {
+            items.add(WasmSymbol(
+                WasmResult.text(cw_info(this.handle, incoming, i, 1)),
+                WasmResult.text(cw_info(this.handle, incoming, i, 2)),
+                WasmResult.text(cw_info(this.handle, incoming, i, 3)),
+                WasmResult.text(cw_info(this.handle, incoming, i, 4))));
+        }
+        return items;
+    }
+    /// Host definitions required by the module, in declaration order.
+    List<WasmSymbol> imports() => this.symbols(true);
+    /// Available functions, globals, memories and tables.
+    List<WasmSymbol> exports() => this.symbols(false);
+
+    /// Bind an isolated store to the compiled module.
+    /// @param config Memory, fuel, table and optional time limits.
+    /// @param imports Explicit numeric host functions.
+    /// @param wasi Optional console and argument support, disabled by default.
+    /// @return An instance that owns its memory until closed or collected.
+    WasmInstance instantiate({WasmConfig? config = null, WasmImports? imports = null, WasiConfig? wasi = null}) {
+        WasmImports bindings = imports == null ? WasmImports() : imports!.snapshot();
+        Object owner = this.stores(1, config, bindings, wasi);
+        return WasmInstance(WasmMemory(owner, "memory"), bindings);
+    }
+
+    /// Create independent stores while retaining one compiled code image.
+    Object stores(int count, WasmConfig? config, WasmImports bindings, WasiConfig? wasi) {
+        WasmConfig limits = config == null ? WasmConfig() : config!;
+        int console = wasi == null ? 0 : (wasi!.clocks ? 3 : 1);
+        String args = wasi == null ? "" : wasi!.encode();
+        List<int> settings = [limits.maxMemory, limits.fuel, limits.timeoutMs, count, console, limits.maxTableElements];
+        Object r = cw_instantiate(this.handle, settings, bindings.names(), args,
+            lambda (int slot, int a, int b) => bindings.invoke(slot, a, b));
+        return WasmResult.check(r);
+    }
+    /// Release this reference. Existing instances can continue to run.
+    void close() { cw_close(this.handle); }
+    /// True after explicit close.
+    bool isClosed() => cw_closed(this.handle);
+}
+
+/// A bounded group of stores for concurrent calls from parallel sections.
+/// Stores retain state between leases. Use a single instance for stateful protocols.
+final class WasmPool inherit WasmCalls {
+    /// Construct the pool from one reusable module.
+    WasmPool(WasmModule module, {int workers = 1, WasmConfig? config = null, WasmImports? imports = null})
+        : super(module.stores(workers, config, imports == null ? WasmImports() : imports!, null),
+            imports == null ? WasmImports() : imports!.snapshot());
+}
+
+/// An explicit module cache keyed by the exact path supplied by the caller.
+final class WasmEngine {
+    /// Compiled modules retained by this cache.
+    private Map<String, WasmModule> cache;
+    /// Start with no named modules.
+    WasmEngine() { this.cache = Map<String, WasmModule>(); }
+
+    /// Compile the file on first use, then reuse the same module until eviction.
+    WasmModule load(String path) {
+        if (this.cache.containsKey(path)) {
+            WasmModule old = this.cache[path];
+            if (!old.isClosed()) { return old; }
+        }
+        WasmModule module = WasmModule.fromFile(path);
+        this.cache[path] = module;
+        return module;
+    }
+    /// Forget a named module without closing existing references.
+    void evict(String path) { this.cache.remove(path); }
+    /// Drop the cache's references while retaining previously issued instances.
+    void clear() { this.cache = Map<String, WasmModule>(); }
+}
+
+/// Shortcuts for validating, compiling and loading WebAssembly programs.
+final class Wasm {
+    /// Check a binary view without creating an instance.
+    static bool validate(Uint8List bytes) => cw_validate(bytes.buffer.storage, bytes.offsetInBytes, bytes.length);
+
+    /// Compile binary input for repeated instantiation.
+    static WasmModule compile(Uint8List bytes) => WasmModule.fromBytes(bytes);
+
+    /// Load, compile and instantiate a binary file with optional host capabilities.
+    static WasmInstance load(String path, {WasmConfig? config = null, WasmImports? imports = null, WasiConfig? wasi = null}) {
+        WasmModule module = WasmModule.fromFile(path);
+        return module.instantiate(config:config, imports:imports, wasi:wasi);
+    }
+}

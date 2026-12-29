@@ -15,7 +15,8 @@ fn cir_type_mangle(ty: CirType, classes: &HashMap<String, ClassLayout>) -> Strin
         CirType::Bool => "bool".into(),
         CirType::Char => "char".into(),
         CirType::String => "String".into(),
-        CirType::Object(3) | CirType::Ptr | CirType::Nullable(_) => "Object".into(),
+        CirType::Object(3) | CirType::Ptr => "Object".into(),
+        CirType::Nullable(_) => format!("{}{}", candle_ast::NULLABLE_TYPE_PREFIX, cir_type_mangle(ty.non_nullable(), classes)),
         CirType::Object(id) => classes
             .values()
             .find(|class| class.id == id)
@@ -30,20 +31,7 @@ fn prelude_map_types(name: &str, classes: &HashMap<String, u32>) -> Option<(CirT
     let mut parts = suffix.splitn(2, "__");
     let key = parts.next()?;
     let value = parts.next()?;
-    let decode = |part: &str| match part {
-        "int" => CirType::Int,
-        "double" => CirType::Double,
-        "bool" => CirType::Bool,
-        "char" => CirType::Char,
-        "String" => CirType::String,
-        "Object" => CirType::Object(3),
-        other => classes
-            .get(other)
-            .copied()
-            .map(CirType::Object)
-            .unwrap_or(CirType::Ptr),
-    };
-    Some((decode(key), decode(value)))
+    Some((prelude_argument(key, classes), prelude_argument(value, classes)))
 }
 
 fn prelude_element_type(name: &str, classes: &HashMap<String, u32>) -> Option<CirType> {
@@ -54,7 +42,14 @@ fn prelude_element_type(name: &str, classes: &HashMap<String, u32>) -> Option<Ci
         .or_else(|| name.strip_prefix("Future__"))
         .or_else(|| name.strip_prefix("Stream__"))
         .or_else(|| name.strip_prefix("Set__"))?;
-    Some(match suffix {
+    Some(prelude_argument(suffix, classes))
+}
+
+fn prelude_argument(name: &str, classes: &HashMap<String, u32>) -> CirType {
+    if let Some(inner) = name.strip_prefix(candle_ast::NULLABLE_TYPE_PREFIX) {
+        return prelude_argument(inner, classes).nullable();
+    }
+    match name {
         "int" => CirType::Int,
         "double" => CirType::Double,
         "bool" => CirType::Bool,
@@ -66,7 +61,7 @@ fn prelude_element_type(name: &str, classes: &HashMap<String, u32>) -> Option<Ci
             .copied()
             .map(CirType::Object)
             .unwrap_or(CirType::Ptr),
-    })
+    }
 }
 
 pub(super) fn generator_reference_mask(locals: &[Local]) -> u64 {

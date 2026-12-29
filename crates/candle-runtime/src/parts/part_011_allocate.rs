@@ -18,6 +18,9 @@ impl Heap {
                 GC_SAFEPOINT_REQUESTED.store(true, Ordering::Release);
             }
         }
+        if let ObjectPayload::NativeBytes(b) = &payload {
+            self.array_bytes_since_gc = self.array_bytes_since_gc.saturating_add(b.size());
+        }
         if let ObjectPayload::Array(a) = &payload {
             if std::sync::Arc::strong_count(&a.data.read().unwrap()) == 1 {
                 self.array_bytes_since_gc = self.array_bytes_since_gc.saturating_add(a.size * 8);
@@ -74,7 +77,7 @@ impl Heap {
                 | ObjectPayload::HttpResponse { .. }
                 | ObjectPayload::FileHandle { .. }
                 | ObjectPayload::AtomicInt { .. }
-                | ObjectPayload::Array(_) => {}  // Array 不包含 GC 引用
+                | ObjectPayload::NativeResource(_) | ObjectPayload::NativeBytes(_) | ObjectPayload::Array(_) => {}  // Array 不包含 GC 引用
                 ObjectPayload::ListIterator { list, .. } => {
                     worklist.push(*list);
                 }

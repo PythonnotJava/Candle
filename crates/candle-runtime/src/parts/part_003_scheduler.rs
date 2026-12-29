@@ -95,6 +95,10 @@ impl<const N: usize> std::ops::DerefMut for Slots<N> {
 }
 
 enum ObjectPayload {
+    /// Packed package storage contains no references into the managed heap.
+    NativeBytes(Box<candle_typed_data::Buffer>),
+    /// Engine handles have no GC children. Type erasure keeps optional code out of heap drop glue.
+    NativeResource(Box<dyn std::any::Any + Send + Sync>),
     String(ManagedString),
     Type {
         represented_id: u32,

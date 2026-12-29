@@ -1,0 +1,76 @@
+import typed_data.buffer;
+import typed_data.scalars;
+import typed_data.byte_data;
+import typed_data.builder;
+import typed_data.vectors;
+import typed_data.vector_lists;
+
+export { ByteBuffer, TypedData, Endian, BytesBuilder, ByteData, Int8List, Uint8List, Uint8ClampedList, Int16List, Uint16List, Int32List, Uint32List, Int64List, Uint64List, Float32List, Float64List, Float32x4List, Float64x2List, Float64x4List, Int32x4List, Float32x4, Float64x2, Float64x4, Int32x4 };
+
+/// Type-specific zero-copy accessors on an existing byte buffer.
+reflect ByteBuffer {
+    /// Interpret an aligned region as ByteData.
+    ByteData asByteData() {
+        return ByteData.view(this);
+    }
+    /// Interpret an aligned region as Int8List.
+    Int8List asInt8List() {
+        return Int8List.view(this);
+    }
+    /// Interpret an aligned region as Uint8List.
+    Uint8List asUint8List() {
+        return Uint8List.view(this);
+    }
+    /// Interpret an aligned region as Uint8ClampedList.
+    Uint8ClampedList asUint8ClampedList() {
+        return Uint8ClampedList.view(this);
+    }
+    /// Interpret an aligned region as Int16List.
+    Int16List asInt16List() {
+        return Int16List.view(this);
+    }
+    /// Interpret an aligned region as Uint16List.
+    Uint16List asUint16List() {
+        return Uint16List.view(this);
+    }
+    /// Interpret an aligned region as Int32List.
+    Int32List asInt32List() {
+        return Int32List.view(this);
+    }
+    /// Interpret an aligned region as Uint32List.
+    Uint32List asUint32List() {
+        return Uint32List.view(this);
+    }
+    /// Interpret an aligned region as Int64List.
+    Int64List asInt64List() {
+        return Int64List.view(this);
+    }
+    /// Interpret an aligned region as Uint64List.
+    Uint64List asUint64List() {
+        return Uint64List.view(this);
+    }
+    /// Interpret an aligned region as Float32List.
+    Float32List asFloat32List() {
+        return Float32List.view(this);
+    }
+    /// Interpret an aligned region as Float64List.
+    Float64List asFloat64List() {
+        return Float64List.view(this);
+    }
+    /// Interpret an aligned region as Float32x4List.
+    Float32x4List asFloat32x4List() {
+        return Float32x4List.view(this);
+    }
+    /// Interpret an aligned region as Float64x2List.
+    Float64x2List asFloat64x2List() {
+        return Float64x2List.view(this);
+    }
+    /// Interpret an aligned region as Float64x4List.
+    Float64x4List asFloat64x4List() {
+        return Float64x4List.view(this);
+    }
+    /// Interpret an aligned region as Int32x4List.
+    Int32x4List asInt32x4List() {
+        return Int32x4List.view(this);
+    }
+}

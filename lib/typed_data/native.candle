@@ -1,0 +1,45 @@
+/// Native alloc binding for typed_data.
+ellipsis Object td_alloc(int n);
+/// Native length binding for typed_data.
+ellipsis int td_length(Object b);
+/// Native error binding for typed_data.
+ellipsis String td_error(Object b);
+/// Native read file binding for typed_data.
+ellipsis Object td_read_file(String path);
+/// Native write file binding for typed_data.
+ellipsis String td_write_file(Object b, int start, int len, String path);
+/// Native copy binding for typed_data.
+ellipsis bool td_copy(Object dst, int to, Object src, int from, int n);
+/// Native get i binding for typed_data.
+ellipsis int td_get_i(Object b, int at, int kind, int order);
+/// Native put i binding for typed_data.
+ellipsis bool td_put_i(Object b, int at, int kind, int order, int value);
+/// Native f32 binding for typed_data.
+ellipsis double td_f32(double v);
+/// Native i32 binding for typed_data.
+ellipsis int td_i32(int v);
+/// Native get f binding for typed_data.
+ellipsis double td_get_f(Object b, int at, int n, int order);
+/// Native put f binding for typed_data.
+ellipsis bool td_put_f(Object b, int at, int n, int order, double value);
+/// Native fill i binding for typed_data.
+ellipsis bool td_fill_i(Object b, int at, int count, int kind, int value);
+/// Native fill f binding for typed_data.
+ellipsis bool td_fill_f(Object b, int at, int count, int n, double value);
+/// Native sum i binding for typed_data.
+ellipsis int td_sum_i(Object b, int at, int count, int kind);
+/// Native sum f binding for typed_data.
+ellipsis double td_sum_f(Object b, int at, int count, int n);
+
+/// Pack integer slots into a single native allocation.
+ellipsis Object td_pack_i(List<int> values, int width, bool clamped);
+/// Pack floating-point slots at the requested precision.
+ellipsis Object td_pack_f(List<double> values, int width);
+/// Multiply every floating-point lane in a contiguous region.
+ellipsis bool td_scale_f(Object b, int offset, int length, int width, double factor);
+/// Format an unsigned bit pattern.
+ellipsis String td_unsigned(int value);
+/// Encode a string directly to its UTF-8 bytes.
+ellipsis Object td_utf8(String text);
+/// Decode exactly one packed view as UTF-8.
+ellipsis String td_text(Object bytes, int at, int len, bool strict);

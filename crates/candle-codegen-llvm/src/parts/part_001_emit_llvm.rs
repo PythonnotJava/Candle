@@ -9,7 +9,7 @@ pub struct CodegenError {
 }
 
 pub fn emit_llvm(module: &Module, module_name: &str) -> Result<String, CodegenError> {
-    emit_module(module, module_name, "")
+    emit_module(module, module_name, "", None)
 }
 
 /// A native executable has one complete, linked Candle module. Its entry point
@@ -17,10 +17,10 @@ pub fn emit_llvm(module: &Module, module_name: &str) -> Result<String, CodegenEr
 /// lets LLVM prune unused Prelude functions and specialize direct calls. The
 /// ordinary IR emitter retains external linkage for standalone consumers.
 pub fn emit_executable_llvm(module: &Module, module_name: &str) -> Result<String, CodegenError> {
-    emit_module(module, module_name, "internal ")
+    emit_module(module, module_name, "internal ", None)
 }
 
-fn emit_module(module: &Module, module_name: &str, linkage: &str) -> Result<String, CodegenError> {
+fn emit_module(module: &Module, module_name: &str, linkage: &str, wasm_exports: Option<&[String]>) -> Result<String, CodegenError> {
     let signatures: HashMap<_, _> = module
         .functions
         .iter()
@@ -40,6 +40,9 @@ fn emit_module(module: &Module, module_name: &str, linkage: &str) -> Result<Stri
         escape_llvm_name(module_name)
     )
     .unwrap();
+    if wasm_exports.is_some() {
+        writeln!(output, "target triple = \"wasm32-unknown-emscripten\"").unwrap();
+    }
     writeln!(output).unwrap();
     writeln!(output, "declare void @candle_rt_stdout_write(ptr, i1)").unwrap();
     writeln!(output, "declare void @candle_rt_stderr_write(ptr, i1)").unwrap();
@@ -103,7 +106,7 @@ fn emit_module(module: &Module, module_name: &str, linkage: &str) -> Result<Stri
                 | Param::Any => "ptr",
             });
         }
-        if matches!(entry.ret, candle_stdlib::primitives::Ret::StringList | candle_stdlib::primitives::Ret::IntList) {
+        if matches!(entry.ret, candle_stdlib::primitives::Ret::StringList | candle_stdlib::primitives::Ret::IntList | candle_stdlib::primitives::Ret::DoubleList) {
             if !signature.is_empty() {
                 signature.push_str(", ");
             }
@@ -118,7 +121,8 @@ fn emit_module(module: &Module, module_name: &str, linkage: &str) -> Result<Stri
             candle_stdlib::primitives::Ret::HttpResponse => "ptr",
             candle_stdlib::primitives::Ret::String
             | candle_stdlib::primitives::Ret::StringList
-            | candle_stdlib::primitives::Ret::IntList => "ptr",
+            | candle_stdlib::primitives::Ret::IntList
+            | candle_stdlib::primitives::Ret::DoubleList => "ptr",
         };
         writeln!(output, "declare {ret} @{}({signature})", entry.symbol).unwrap();
     }
@@ -513,7 +517,7 @@ fn emit_module(module: &Module, module_name: &str, linkage: &str) -> Result<Stri
                 function_values.insert(target.as_str());
             }
         }
-        emit_function(&mut output, function, &signatures, &strings, &math_wrappers, linkage)?;
+        emit_function(&mut output, function, &signatures, &strings, &math_wrappers, linkage, if wasm_exports.is_some() { 4 } else { 8 })?;
     }
 
     // 函数值（ConstFunction）要求被调用者走 closure ABI：(ptr %env, args...)。
@@ -535,6 +539,10 @@ fn emit_module(module: &Module, module_name: &str, linkage: &str) -> Result<Stri
         emit_function_value_thunk(&mut output, function, linkage);
     }
 
+    if let Some(exports) = wasm_exports {
+        wasm::entry_points(&mut output, module, exports)?;
+        return Ok(output);
+    }
     if let Some(main) = module
         .functions
         .iter()
@@ -767,6 +775,7 @@ fn emit_function(
     strings: &HashMap<String, usize>,
     math_wrappers: &HashSet<&str>,
     linkage: &str,
+    pointer_align: u8,
 ) -> Result<(), CodegenError> {
     for instruction in function.blocks.iter().flat_map(|block| &block.instructions) {
         if let Instruction::ParallelRun { id, dependencies, .. } = instruction {
@@ -978,7 +987,7 @@ fn emit_function(
     for block in &function.blocks {
         writeln!(output, "bb{}:", block.id).unwrap();
         for instruction in &block.instructions {
-            emit_instruction(output, instruction, function, signatures, strings, site)?;
+            emit_instruction(output, instruction, function, signatures, strings, site, pointer_align)?;
             site += 1;
             if let Some(result) = instruction.result() {
                 if is_gc_reference(value_type(function, result)?) && roots.values[result as usize] {

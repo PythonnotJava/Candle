@@ -545,12 +545,13 @@ impl<'a> FunctionBuilder<'a> {fn expression_type(&self, expression: &Expression)
                             _ => Err(error(format!("unknown File method `{}`", member.text))),
                         };
                     }
-                    let hidden = class
-                        .methods
-                        .get(&member.text)
+                    // A chained access also needs the return type of a reflected method.
+                    // Keep the same instance-before-extension priority as call lowering.
+                    let hidden = class.methods.get(&member.text).cloned()
+                        .or_else(|| self.extension_method(CirType::Object(class_id), &member.text))
                         .ok_or_else(|| error(format!("unknown method `{}`", member.text)))?;
                     self.signatures
-                        .get(hidden)
+                        .get(&hidden)
                         .map(|signature| signature.return_type)
                         .ok_or_else(|| error("method signature missing"))
                 }

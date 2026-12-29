@@ -23,6 +23,7 @@ fn emit_instruction(
     signatures: &HashMap<&str, &Function>,
     strings: &HashMap<String, usize>,
     site: usize,
+    pointer_align: u8,
 ) -> Result<(), CodegenError> {
     match instruction {
         Instruction::ConstInt { result, value } => {
@@ -474,14 +475,14 @@ fn emit_instruction(
             // to the runtime — the code pointers and the environments.
             for (index, task) in tasks.iter().enumerate() {
                 writeln!(output, "  %parallel_task_slot_{id}_{index} = getelementptr inbounds [{count} x ptr], ptr %parallel_tasks_{id}, i64 0, i64 {index}").unwrap();
-                writeln!(output, "  store ptr @{}, ptr %parallel_task_slot_{id}_{index}, align 8", llvm_symbol(native_function_name(&task.function))).unwrap();
+                writeln!(output, "  store ptr @{}, ptr %parallel_task_slot_{id}_{index}, align {pointer_align}", llvm_symbol(native_function_name(&task.function))).unwrap();
                 writeln!(output, "  %parallel_env_slot_{id}_{index} = getelementptr inbounds [{count} x ptr], ptr %parallel_envs_{id}, i64 0, i64 {index}").unwrap();
                 match task.closure {
                     Some(closure) => {
-                        writeln!(output, "  store ptr %v{closure}, ptr %parallel_env_slot_{id}_{index}, align 8").unwrap();
+                        writeln!(output, "  store ptr %v{closure}, ptr %parallel_env_slot_{id}_{index}, align {pointer_align}").unwrap();
                     }
                     None => {
-                        writeln!(output, "  store ptr null, ptr %parallel_env_slot_{id}_{index}, align 8").unwrap();
+                        writeln!(output, "  store ptr null, ptr %parallel_env_slot_{id}_{index}, align {pointer_align}").unwrap();
                     }
                 }
             }

@@ -1,0 +1,30 @@
+import typed_data;
+import zlib;
+import zip.zip_types export ZipError;
+import zip.zip_bits;
+export { ZipInflater, ZipBitReader, ZipHuffman };
+
+/// Preserve ZIP error types while sharing the standard DEFLATE engine.
+final class ZipInflater {
+    /// Construct the stateless inflater.
+    ZipInflater();
+
+    /// Validate a regular byte list before packing it into a Uint8List.
+    static List<int> inflate(List<int> compressed, {int maxOutput = 268435456}) {
+        if (compressed == null) { throw ZipError("DEFLATE input cannot be null"); }
+        if (maxOutput < 1) { throw ZipError("DEFLATE maxOutput must be positive"); }
+        for (int i = 0; i < compressed.length; i++) {
+            if (compressed[i] < 0 || compressed[i] > 255) { throw ZipError.at("invalid DEFLATE byte", i); }
+        }
+        return ZipInflater.decode(Uint8List.fromList(compressed), maxOutput).toList();
+    }
+
+    /// Decode an already validated member without widening its output until CRC checks pass.
+    static Uint8List decode(Uint8List compressed, int maxOutput) {
+        try {
+            return Zlib.inflate(compressed, maxOutputBytes:maxOutput);
+        } catch (ZlibError error) {
+            throw ZipError(error.message);
+        }
+    }
+}
