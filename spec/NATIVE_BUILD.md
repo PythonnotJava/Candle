@@ -9,7 +9,7 @@ candlec run app.candle --release --grandeur cpu
 
 原生 Release 在类型检查之后，从主函数和有副作用的静态初始化函数出发，沿调用关系筛选要交给 LLVM 的代码。即使从未调用某个函数，函数体里的语义错误仍会报告。生成的入口会注册保留下来的类型和父类，类型编号保持不变。程序中的函数值、闭包、动态分派、并行任务、异步续体和生成器都参与分析。
 
-为了保留可观测行为，编译器保留运行时预留类型、动态分派的全部候选方法以及不能证明安全删除的静态初始化。未读取的纯标量常量可以删除。链接器根据保留的外部声明选择 Grandeur 和 Wasm 运行库。普通 Debug 继续保留便于调试的函数定义，显式选择 CPU 渲染时也会先分析可达代码。检查、解释执行、`emit` 和浏览器目标沿用各自的流程。
+为了保留可观测行为，编译器保留运行时预留类型、动态分派的全部候选方法以及不能证明安全删除的静态初始化。未读取的纯标量常量可以删除。链接器根据保留的外部声明选择 Grandeur 和 Wasm 运行库。含外部函数的第三方包和显式选择 CPU 渲染的程序在 Debug 构建时也会分析可达代码，避免未使用的功能引入可选依赖。检查、解释执行、`emit` 和浏览器目标沿用各自的流程。
 
 ## Grandeur 渲染选项
 
@@ -20,7 +20,15 @@ candlec run app.candle --release --grandeur cpu
 
 两个参数都可用于 `build` 和原生 `run`。CPU 模式支持常规 2D 窗口、文字、变换、图片和 PNG 导出。可达代码使用原生网格、3D 场景或逐像素透明窗口时，编译器会指出相关接口并提示使用默认模式。需要频繁绘制大面积动画的应用，建议先对比两种模式的帧率。
 
-Windows SDK 的 `scripts/install-sdk.ps1` 构建两份静态库，分别为 `bin/grandeur.lib` 和 `bin/grandeur_cpu.lib`。每个程序按选项链接其中一份。只分发 EXE 时无需附带这两份构建用静态库。
+桌面渲染库由 [Grandeur](https://github.com/Spiritst/grandeur) 自行构建。在 SDK 根目录运行 `.\pkgs\grandeur\build.ps1`，生成包内的 `bin/grandeur.lib`、`bin/grandeur-cpu.lib` 和 `bin/grandeur-icon.res`。只构建软件渲染器可传 `-CpuOnly`。普通窗口不需要音频包。读取本地音频波形时请另行构建 [cmedia](https://github.com/Spiritst/cmedia)。
+
+## 第三方原生库
+
+`CANDLE_LIB` 指定包所在目录，未指定时使用 `<SDK>/pkgs`。每个包的 `SKILL.md` 可以声明 `metadata.native.windows-x64`。单个静态库可以写相对路径。多后端使用映射，`default` 指定静态库，`interpreter` 指定解释器插件，`resource` 指定 Windows 资源。路径必须留在包目录内。编译器在链接时读取当前清单，命中缓存时也会重新选择后端。解释器只在首次调用时加载相应插件，仅安装来源可信的原生包。
+
+使用 `CANDLE_AUDIO_BACKEND=system` 或 `portable` 时，cmedia 切换至包内对应的静态库或解释器插件。未设置时使用默认后端。`native-providers` 可将个别外部符号交给其他包提供。例如 Grandeur 的文件波形接口由 cmedia 实现，只有可达的调用需要它。
+
+原生应用发布时无需携带构建用的 `.lib`、`.res` 或 Candle 解释器插件。程序使用的外部图片、字体、配置文件和运行时动态库（如 SCIP）仍需单独提供。
 
 ## 增量编译
 

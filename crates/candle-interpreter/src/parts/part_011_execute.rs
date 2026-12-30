@@ -29,24 +29,31 @@ pub fn execute_with_args(
 /// stack, which is too small for large bootstrapping programs even when their
 /// runtime call depth is valid. This entry point captures standard output.
 pub fn execute_with_stack(unit: &CompilationUnit) -> Result<ExecutionResult, String> {
-    run_on_stack(unit, None)
+    run_on_stack(unit, None, &Default::default())
 }
 
 /// Run an interactive CLI program with its own argv and live standard streams.
 /// The captured-output entry points above remain available for embedders.
 pub fn execute_program(unit: &CompilationUnit, argv: &[String]) -> Result<i64, String> {
-    run_on_stack(unit, Some(argv)).map(|result| result.exit_code)
+    execute_program_with_plugins(unit, argv, &Default::default())
+}
+
+/// Only declared native symbols from the selected packages may load a plug-in.
+pub fn execute_program_with_plugins(unit: &CompilationUnit, argv: &[String], plugins: &std::collections::BTreeMap<String, std::path::PathBuf>) -> Result<i64,String> {
+    run_on_stack(unit, Some(argv), plugins).map(|result| result.exit_code)
 }
 
 fn run_on_stack(
     unit: &CompilationUnit,
     program: Option<&[String]>,
+    plugins: &std::collections::BTreeMap<String, std::path::PathBuf>,
 ) -> Result<ExecutionResult, String> {
     std::thread::scope(|scope| {
         std::thread::Builder::new()
             .name("candle-interpreter".into())
             .stack_size(INTERPRETER_STACK_SIZE)
             .spawn_scoped(scope, || {
+                let _scope = extension::install(plugins);
                 let mut interpreter = Interpreter::new(unit);
                 interpreter.argv = program;
                 interpreter.live_stdout = program.is_some();

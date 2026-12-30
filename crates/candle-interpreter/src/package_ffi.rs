@@ -131,8 +131,6 @@ pub(super) fn call(
     }
     candle_typed_data::typed_data_abi!(bind);
     candle_zlib::zlib_abi!(bind);
-    candle_image::image_abi!(bind);
-    candle_media::audio_abi!(bind);
     candle_wasm::wasm_abi!(bind);
     None
 }

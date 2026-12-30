@@ -18,8 +18,7 @@ use std::{
 pub(crate) struct Generated {
     pub llvm: String,
     pub wasm: bool,
-    pub gui: bool,
-    pub audio: bool,
+    pub symbols: Vec<String>,
     /// Successful builds with diagnostics must re-run their checker.
     pub cacheable: bool,
 }
@@ -28,8 +27,7 @@ pub(crate) struct Object {
     pub link_inputs: Vec<PathBuf>,
     pub path: PathBuf,
     pub wasm: bool,
-    pub gui: bool,
-    pub audio: bool,
+    pub packages: crate::packages::Sources,
     // Keep the object stable until the caller finishes linking.
     _lease: Lease,
 }
@@ -41,8 +39,7 @@ struct Record {
     ir: String,
     object: String,
     wasm: bool,
-    gui: bool,
-    audio: bool,
+    packages: crate::packages::Sources,
 }
 
 fn digest(bytes: &[u8]) -> String {
@@ -257,7 +254,7 @@ pub(crate) fn compile(
     object_path: &Path,
     profile: BuildProfile,
     serve: bool,
-    generate: impl FnOnce(ModuleGraph) -> Result<Generated, String>,
+    generate: impl FnOnce(ModuleGraph, bool) -> Result<Generated, String>,
 ) -> Result<Object, String> {
     let lease = Lease::acquire(ll_path, object_path)
         .map_err(|e| format!("cannot reserve native build files: {e}"))?;
@@ -280,8 +277,7 @@ pub(crate) fn compile(
             return Ok(Object {
                 path: obj.to_path_buf(),
                 link_inputs: record.sources.package_link_inputs(sdk),
-                gui: record.gui,
-                audio: record.audio,
+                packages: record.packages.clone(),
                 wasm: record.wasm,
                 _lease: lease,
             });
@@ -296,7 +292,9 @@ pub(crate) fn compile(
     let link_inputs = candle_modules::native_inputs::package_link_inputs(
         graph.modules.iter().map(|m| m.path.as_path()), sdk,
     );
-    let generated = generate(graph)?;
+    let mut packages = crate::packages::Sources::capture(&graph, sdk);
+    let generated = generate(graph, packages.has_externals())?;
+    packages.retain(&generated.symbols);
     let ir_hash = digest(generated.llvm.as_bytes());
     // Whitespace, comments, or a changed unreachable routine may leave an
     // identical optimized module. Reuse the object after checking the new IR.
@@ -318,8 +316,7 @@ pub(crate) fn compile(
                     ir: ir_hash,
                     object,
                     wasm: generated.wasm,
-                    gui: generated.gui,
-                    audio: generated.audio,
+                    packages: packages.clone(),
                 };
                 if record.store(&manifest).is_none() {
                     trace("manifest write skipped");
@@ -330,8 +327,7 @@ pub(crate) fn compile(
     Ok(Object {
         link_inputs,
         path: obj.to_path_buf(),
-        gui: generated.gui,
-        audio: generated.audio,
+        packages,
         wasm: generated.wasm,
         _lease: lease,
     })

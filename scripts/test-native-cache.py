@@ -129,6 +129,47 @@ int twice(int count) => count*2;
         assert (description + " the input.").encode() in ir
     print("MCP documentation invalidation passed")
 
+    if os.name == "nt" and os.environ.get("PROCESSOR_ARCHITECTURE", "").lower() == "amd64":
+        # Keep the test independent of a developer's third-party packages.
+        # Both build profiles must prune unused externals, including calls
+        # hidden inside an unused library function. Only run may load DLLs.
+        package = first / "optional"
+        (package / "lib").mkdir(parents=True)
+        (package / "lib/optional.candle").write_text(
+            "ellipsis int optional_read(); int readOptional(){return optional_read();}",
+            encoding="utf8")
+        descriptor = package / "SKILL.md"
+        header = """---
+name: optional
+description: Test package
+metadata:
+  native:
+    windows-x64:
+      default: bin/first.lib
+      interpreter: bin/optional.dll
+---
+"""
+        descriptor.write_text(header, encoding="utf8")
+        entry = work / "optional_test.candle"
+        entry.write_text("import optional; int main(){print(77);return 0;}", encoding="utf8")
+        for mode in ("debug", "release"):
+            build(77, "miss", source=entry, mode=mode)
+        cmd = [compiler, "run", entry, "--backend", "interpreter"]
+        ok = subprocess.run(cmd, cwd=work, env=env, capture_output=True, timeout=60)
+        assert ok.returncode == 0 and ok.stdout.strip() == b"77", (ok.stderr, ok.stdout)
+        entry.write_text("import optional; int main(){print(readOptional());return 0;}", encoding="utf8")
+        build(None, "first.lib", source=entry)
+        descriptor.write_text(header.replace("first.lib", "second.lib"), encoding="utf8")
+        log = build(None, "second.lib", source=entry)
+        assert "native cache: hit" in log, log
+        missing = subprocess.run(cmd, cwd=work, env=env, capture_output=True, timeout=60)
+        assert missing.returncode and b"optional.dll" in missing.stderr, missing.stderr
+        descriptor.write_text(header.replace("first.lib", "../../bad.lib"), encoding="utf8")
+        build(None, "invalid native package path", source=entry)
+        descriptor.write_text(header[:-4] + "  native-providers:\n    optional_read: absent\n---\n", encoding="utf8")
+        build(None, "requires package absent", source=entry)
+        print("Dead package calls, lazy interpreter plug-ins, optional providers and relink validation passed")
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)

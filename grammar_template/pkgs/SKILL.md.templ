@@ -34,6 +34,12 @@ metadata:
   # 可选。按平台和架构指定链接用的静态库，路径相对包根目录。
   # native:
   #   windows-x64: "bin/{{package}}.lib"
+  # 或用下面的映射指定多个后端。按需保留对应文件。
+  # native:
+  #   windows-x64:
+  #     default: "bin/{{package}}.lib"
+  #     interpreter: "bin/{{package}}.dll"
+  #     resource: "bin/{{package}}-icon.res"
 
   # 可选。入口文件中直接声明 @register 或 @registerWrapper 函数。
   # mcp:

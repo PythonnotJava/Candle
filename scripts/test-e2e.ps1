@@ -10,7 +10,6 @@ $oldCargoOffline = $env:CARGO_NET_OFFLINE
 $oldLoopback = $env:CANDLE_TEST_LOOPBACK
 Push-Location $root
 try {
-    & (Join-Path $PSScriptRoot 'prepare-packages.ps1') -Offline:$Offline
     if ($Offline) { $env:CARGO_NET_OFFLINE = 'true' }
     $env:CANDLE_TEST_LOOPBACK = '1'
     $profile = if ($Release) { '--release' } else { '--debug' }

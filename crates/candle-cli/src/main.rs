@@ -3,6 +3,7 @@ mod cir_dump;
 mod devtools;
 mod mcp;
 mod native_cache;
+mod packages;
 mod semantic_dump;
 mod web;
 
@@ -17,7 +18,7 @@ use candle_cir::{format_module, lower};
 use candle_codegen_llvm::{ProbeMode, emit_executable_llvm, emit_llvm};
 use candle_diagnostics::Severity;
 use candle_generics::monomorphize;
-use candle_interpreter::execute_program;
+use candle_interpreter::execute_program_with_plugins;
 use candle_lambda::lift_lambdas;
 use candle_lexer::lex;
 use candle_modules::load_with_sdk as load_modules;
@@ -180,9 +181,13 @@ fn run_command(args: Vec<String>) -> Result<i32, String> {
         return Err("--grandeur requires --backend native".into());
     }
     if backend == "interpreter" {
-        let (_, unit) = frontend(&input, serve)?;
+        let sdk = workspace_root();
+        let graph = load_modules(&input, &sdk)?;
+        let sources = packages::Sources::capture(&graph, &sdk);
+        let (_, unit, _) = frontend_from_graph(graph, serve, true, None)?;
+        let plugins = sources.resolve(&sdk, Renderer::Auto, true, Vec::new())?.plugins;
         program_args.insert(0, input);
-        let code = execute_program(&unit, &program_args)
+        let code = execute_program_with_plugins(&unit, &program_args, &plugins)
             .map_err(|error| format!("runtime error: {error}"))?;
         return Ok(code as i32);
     }
@@ -484,13 +489,14 @@ fn build_native(
     let output_path = output.map(Path::to_path_buf).unwrap_or(default_output);
     let toolchain = native_toolchain()?;
     let object = native_cache::compile(
-        &toolchain, source_path, &ll_path, &object_path, profile, serve, |graph| {
+        &toolchain, source_path, &ll_path, &object_path, profile, serve, |graph, package_externals| {
             let (source, unit, cacheable) = frontend_from_graph(graph, serve, true, None)?;
             let mut module = lower(&unit)
                 .map_err(|error| format!("CIR lowering failed: {}", error.message))?;
             // Only prune an executable after all diagnostics are collected.
-            // CPU builds also need the live FFI set to validate renderer support.
-            if profile == BuildProfile::Release || renderer == Renderer::Cpu {
+            // Debug builds must also exclude unreachable package calls. An
+            // unused declaration may need a separately installed provider.
+            if profile == BuildProfile::Release || renderer == Renderer::Cpu || package_externals {
                 candle_cir::prune_native(&mut module);
             }
             renderer.validate(&module)?;
@@ -503,8 +509,8 @@ fn build_native(
                 f.is_external && candle_interpreter::is_wasm_primitive(&f.name)
             });
             Ok(native_cache::Generated {
-                llvm, wasm, gui: needs_grandeur(&module),
-                audio: needs_audio(&module), cacheable,
+                llvm, wasm,
+                symbols: module.functions.iter().filter(|f| f.is_external).map(|f| f.name.clone()).collect(), cacheable,
             })
         },
     )?;
@@ -513,37 +519,13 @@ fn build_native(
     } else if object.wasm {
         toolchain.build_wasm_runtime()?
     } else {
-        toolchain.build_program_runtime(profile, object.audio)?
+        toolchain.build_runtime(profile)?
     };
-    let gui = if object.gui {
-        Some(match renderer {
-            Renderer::Auto => toolchain.build_grandeur(profile)?,
-            Renderer::Cpu => toolchain.build_grandeur_cpu()?,
-        })
-    } else {
-        None
-    };
+    let plan = object.packages.resolve(&toolchain.workspace_root, renderer, false, object.link_inputs)?;
     toolchain.link_with_packages(
-        &object.path, &runtime, gui.as_deref(), &object.link_inputs, &output_path, profile,
+        &object.path, &runtime, plan.gui.as_deref(), &plan.inputs, &output_path, profile,
     )?;
     Ok(output_path)
-}
-
-/// Grandeur's waveform bridge also needs the codec backend even when a
-/// program has no direct import of the `cmedia` package.
-fn needs_audio(module: &candle_cir::Module) -> bool {
-    module.functions.iter().any(|f| {
-        f.is_external && (f.name.starts_with("audio_") || f.name == "grandeur_audio_waveform")
-    })
-}
-
-fn needs_grandeur(module: &candle_cir::Module) -> bool {
-    // Searching the rendered LLVM text also matched paths, string literals
-    // and ordinary function names, silently switching console programs to
-    // the Windows GUI subsystem. Inspect the actual native declarations.
-    module.functions.iter().any(|function| {
-        function.is_external && function.name.starts_with("grandeur_")
-    })
 }
 
 fn frontend(path: &str, serve: bool) -> Result<(SourceFile, candle_ast::CompilationUnit), String> {
@@ -675,39 +657,4 @@ fn print_help() {
     println!(
         "Candle compiler {}\n\nUSAGE:\n    candlec <COMMAND>\n\nCOMMANDS:\n    build <file> [options]       Build a native program, Wasm module or website\n    run <file> [options]         Run with native or interpreter backend\n    profile <file> [options]     Record an instrumented native Release run\n    devtools [file]              Open a .ctrace, .exe or .dll in the viewer\n    check <file> [--mcp]         Resolve names and check types\n    emit <kind> <file>           Emit tokens, stable AST dump, AST, CIR, or LLVM IR\n    version [--verbose]          Print compiler/toolchain version\n    help                         Print this help\n\nRUN OPTIONS:\n    --backend native|interpreter Select execution backend (default native)\n    -- [arguments...]            Pass remaining arguments to the program\n\nBUILD OPTIONS:\n    -o, --output <path>          Output file or web directory\n    --target native|wasm|web     Compilation target (default native)\n    --export name[,name...]      Export scalar and String functions to Wasm\n    --threads N                  Web parallelism, 1 to 32 including main thread\n    --grandeur auto|cpu          Native renderer for build/run (cpu requires Windows 2D)\n    --debug                      Debug build or run (default)\n    --release                    Optimized build or run\n\nPROFILE OPTIONS:\n    -o file.ctrace               Output (default build/devtools/<name>.ctrace)\n    --open                       Open recording in DevTools after exit\n    --timeline                   Skip function and frame timing probes\n    --focus pattern[,pattern]    Time matching Candle functions only\n    --events N                   Timeline capacity, 64..100000 (default 24000)\n    --grandeur auto|cpu          Choose native renderer\n    -- [arguments...]            Pass remaining arguments to the program\n\nMCP TOOLS (2026-07-28):\n    --mcp                        Generate a server entry point for run/build/check\n    --transport stdio|http       Runtime transport (default stdio)\n    --host IP --port N           HTTP POST /mcp (default 127.0.0.1:8080)\n    --timeout MS                 Default tool timeout (30000 ms)", env!("CARGO_PKG_VERSION")
     );
-}
-
-#[cfg(test)]
-mod native_link_tests {
-    use super::*;
-    use candle_cir::{CirType, Function, Module};
-
-    #[test]
-    fn grandeur_requires_a_native_symbol_with_the_toolkit_prefix() {
-        let mut module = Module {
-            types: vec![], statics: vec![], static_initializers: vec![],
-            functions: vec![Function {
-                name: "grandeur_example".into(),
-                is_external: false,
-                return_type: CirType::Void,
-                async_resume: false, generator_resume: false, generator_close: false,
-                generator_dispatch: vec![], generator_reference_mask: 0,
-                parameters: vec![], locals: vec![], value_types: vec![], blocks: vec![],
-            }],
-        };
-        assert!(!needs_grandeur(&module));
-        module.functions[0].is_external = true;
-        module.functions[0].name = "not_grandeur_background".into();
-        assert!(!needs_grandeur(&module));
-        module.functions[0].name = "grandeur_background".into();
-        assert!(needs_grandeur(&module));
-        assert!(!needs_audio(&module));
-        for name in ["grandeur_audio_waveform", "audio_probe_json", "audio_convert_json"] {
-            module.functions[0].name = name.into();
-            assert!(needs_audio(&module));
-            module.functions[0].is_external = false;
-            assert!(!needs_audio(&module));
-            module.functions[0].is_external = true;
-        }
-    }
 }

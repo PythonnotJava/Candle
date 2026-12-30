@@ -25,6 +25,12 @@ struct Node {
     imports: Vec<(Vec<String>, usize)>,
 }
 
+/// Canonical roots in exactly the same priority order as import resolution.
+pub fn package_roots(sdk: &Path) -> Vec<PathBuf> {
+    Loader::new(Some(sdk), env::var_os("CANDLE_LIB").as_deref())
+        .package_roots.iter().filter_map(|p| normalize(p).ok()).collect()
+}
+
 /// Resolve an optional package archive from the current import graph. Paths
 /// are derived from the selected package root on every link, including hits.
 pub fn package_archives<'a>(paths: impl Iterator<Item = &'a Path>, sdk: &Path) -> Vec<PathBuf> {

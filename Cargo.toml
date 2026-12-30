@@ -19,17 +19,13 @@ members = [
     "crates/candle-stdlib",
     "crates/candle-toolchain",
     "crates/candle-cli",
-    "pkgs/grandeur",
-    "pkgs/cpu",
-    "pkgs/sciple",
     "crates/candle-xml",
     "crates/candle-typed-data",
     "crates/candle-zlib",
     "crates/candle-wasm",
     "crates/candle-runtime-wasm",
-    "pkgs/image",
-    "pkgs/cmedia",
 ]
+exclude = ["pkgs", "extensions"]
 resolver = "2"
 
 [workspace.package]
@@ -56,12 +52,7 @@ candle-codegen-wasm = { path = "crates/candle-codegen-wasm" }
 candle-codegen-llvm = { path = "crates/candle-codegen-llvm" }
 candle-stdlib = { path = "crates/candle-stdlib" }
 candle-toolchain = { path = "crates/candle-toolchain" }
-grandeur = { path = "pkgs/grandeur" }
-candle-cpu = { path = "pkgs/cpu" }
-candle-sciple = { path = "pkgs/sciple" }
 candle-xml = { path = "crates/candle-xml" }
 candle-wasm = { path = "crates/candle-wasm" }
 candle-typed-data = { path = "crates/candle-typed-data" }
 candle-zlib = { path = "crates/candle-zlib" }
-candle-image = { path = "pkgs/image" }
-candle-media = { path = "pkgs/cmedia", default-features = false }

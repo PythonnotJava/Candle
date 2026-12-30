@@ -128,35 +128,3 @@ macro_rules! bind {
 }
 candle_typed_data::typed_data_abi!(bind);
 candle_zlib::zlib_abi!(bind);
-candle_image::image_abi!(bind);
-candle_media::audio_abi!(bind);
-
-/// In-process waveform bridge for GUI consumers. Only a caller-owned slice
-/// of peaks crosses the C ABI. The selected runtime owns the decoder.
-///
-/// # Safety
-/// `path` must point to `len` readable UTF-8 bytes and `out` to `count`
-/// writable f32 values. Buffers must be disjoint and valid for this call.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn candle_rt_audio_peaks(
-    path: *const u8,
-    len: usize,
-    out: *mut f32,
-    count: usize,
-) -> usize {
-    if path.is_null() || out.is_null() || len == 0 || len > isize::MAX as usize
-        || !(1..=1_048_576).contains(&count)
-    {
-        return 0;
-    }
-    let Ok(path) = std::str::from_utf8(unsafe { std::slice::from_raw_parts(path, len) }) else {
-        return 0;
-    };
-    match candle_media::waveform(path, count) {
-        Ok(wave) if wave.peaks.len() == count => {
-            unsafe { std::ptr::copy_nonoverlapping(wave.peaks.as_ptr(), out, count) };
-            count
-        }
-        _ => 0,
-    }
-}

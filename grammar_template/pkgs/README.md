@@ -68,7 +68,7 @@ metadata:
     transport: stdio
 ```
 
-- `native` 只列出链接用的静态库。路径相对包根目录，平台键同时注明架构。纯 Candle 项目省略该区块。当前 Windows 自动链接约定为 `lib/native.candle` 配合 `bin/<包名>.lib`。
+- `native` 可填写单个静态库路径，也可以用 `default`、`interpreter` 和 `resource` 分别配置链接时静态库、解释器插件和 Windows 资源。路径相对包根目录。纯 Candle 项目省略该区块。见[原生构建指南](../../spec/NATIVE_BUILD.md)。
 - `mcp` 的存在表示项目提供工具入口。省略整个区块表示未声明服务。仅提供 MCP 的项目可以只写 `mcp`，不用声明原生库。
 - `entry` 是相对包根目录的 Candle 源文件。当前编译器查找入口文件中直接声明的 `@register` 或 `@registerWrapper` 函数。可参考 [mcp_tools.candle](../symbol/mcp_tools.candle)。
 - `transport` 可省略，默认 `stdio`，也可写 `http`。主机、端口和默认超时留给启动命令配置。读取清单不会启动服务。

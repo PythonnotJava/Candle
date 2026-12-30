@@ -2,12 +2,16 @@
 
 Candle DevTools 是用 Candle 和 Grandeur 写的 Windows 原生查看器。它可以在本地分析程序退出时生成的运行记录，也可以直接查看普通 EXE 和 DLL 的文件组成。使用 SDK 时无需启动服务器或安装浏览器插件。
 
+## 安装可选扩展
+
+从 SDK 根目录将 [DevTools](https://github.com/Spiritst/devtools) 放入 `extensions/devtools`。构建查看器之前请安装 [Grandeur](https://github.com/Spiritst/grandeur) 并构建 CPU 渲染器。若只采集数据，可用 `-ProfileOnly` 跳过查看器和 Grandeur。使用二进制 SDK 时，向扩展构建脚本传入 `-SourceRoot <Candle 源码目录>`。
+
 ## 从一个并行程序开始
 
 在 SDK 根目录运行下面的命令。示例程序会计算三个批次，每批包含四个 section，通过 `ready` 和 `tiles` 发布中间结果。程序输出应为 `21327467961`。
 
 ```powershell
-candlec profile tools/devtools/pipeline.candle --open
+candlec profile extensions/devtools/lib/pipeline.candle --open
 ```
 
 打开概览后，选择「并行」，观察 Section 0 发布 `ready` 后如何继续计算，Section 1 如何利用这个信号开始处理数据。切到「异步」能看到三次延时。若要观察更多回收事件，可在临时 PowerShell 会话中设置 `$env:CANDLE_GC_THRESHOLD=1400` 再跑一次。改变 GC 阈值会影响性能数据。
@@ -62,18 +66,19 @@ candlec devtools
 
 ```powershell
 candlec devtools build/app.exe
-candle-devtools --png build/app.ctrace overview.png 0
-candle-devtools --png build/app.exe size.png 6
+./extensions/devtools/bin/candle-devtools.exe --png build/app.ctrace overview.png 0
+./extensions/devtools/bin/candle-devtools.exe --png build/app.exe size.png 6
 ```
 
 ## 从源码构建和验证
 
 ```powershell
 ./scripts/install-sdk.ps1
-python scripts/test-devtools.py --gui --bench
+./extensions/devtools/build.ps1
+python extensions/devtools/tests/test-devtools.py --gui --bench
 python scripts/test-native-cache.py
 ```
 
-查看器源码位于 [tools/devtools](../tools/devtools/)，[测试脚本](../scripts/test-devtools.py) 会使用临时目录。GUI 测试需要 Windows 桌面会话，基准测试会轮换运行普通 Release 和三种采集方式，预热一轮后报告五轮中位数，计时区间不含编译、启动和记录写入。
+查看器源码位于 [DevTools](https://github.com/Spiritst/devtools/tree/main/lib)，[测试脚本](https://github.com/Spiritst/devtools/blob/main/tests/test-devtools.py) 会使用临时目录。GUI 测试需要 Windows 桌面会话，基准测试会轮换运行普通 Release 和三种采集方式，预热一轮后报告五轮中位数，计时区间不含编译、启动和记录写入。
 
 普通构建与采集构建使用独立运行库和缓存。采集命令适用于原生程序，包括通过标准库运行 Wasm 模块的原生程序。浏览器内运行的 WebAssembly、解释器和远程进程暂不支持采集。

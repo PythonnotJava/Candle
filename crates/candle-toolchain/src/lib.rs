@@ -117,42 +117,8 @@ impl NativeToolchain {
     ///
     /// A debug build of a *program* should be debuggable, not 2.5x slower for
     /// reasons that live in a library the author never sees.
-    pub fn build_runtime(&self, profile: BuildProfile) -> Result<PathBuf, String> {
-        self.build_program_runtime(profile, true)
-    }
-
-    /// Use the small archive when no reachable declaration needs audio. Some
-    /// codec lookup tables survive the Windows linker even with dead stripping.
-    /// An older SDK with only the default archive must still work.
-    pub fn build_program_runtime(&self, _profile: BuildProfile, audio: bool) -> Result<PathBuf, String> {
-        let requested = std::env::var("CANDLE_AUDIO_BACKEND").unwrap_or_default();
-        let backend = if !audio && matches!(requested.as_str(), "" | "auto")
-            && self.host.contains("windows")
-            && (self.cargo.is_some() || self.workspace_root.join("bin/audio-system")
-                .join(runtime_library_name()).is_file())
-        {
-            "system"
-        } else {
-            requested.as_str()
-        };
-        let flags: &[&str] = match backend {
-            "" | "auto" => return self.library("candle-runtime", runtime_library_name()),
-            "system" if self.host.contains("windows") => &["--no-default-features"],
-            "portable" => &["--features", "audio-portable"],
-            _ => return Err("CANDLE_AUDIO_BACKEND must be auto, portable or system (Windows only)".into()),
-        };
-        // Keep variants isolated so simultaneous links cannot exchange archives.
-        let Some(cargo) = &self.cargo else {
-            let path = self.workspace_root.join("bin").join(format!("audio-{backend}")).join(runtime_library_name());
-            return path.is_file().then_some(path).ok_or_else(|| format!("missing {backend} audio runtime in this SDK"));
-        };
-        let target = self.workspace_root.join("target").join(format!("audio-{backend}"));
-        let mut command = Command::new(cargo);
-        command.current_dir(&self.workspace_root)
-            .args(["build", "-q", "--release", "-p", "candle-runtime"])
-            .args(flags).arg("--target-dir").arg(&target);
-        run(&mut command, "audio runtime build")?;
-        Ok(target.join("release").join(runtime_library_name()))
+    pub fn build_runtime(&self, _profile: BuildProfile) -> Result<PathBuf, String> {
+        self.library("candle-runtime", runtime_library_name())
     }
 
     /// The WebAssembly archive includes the normal runtime and the JIT adapters.
@@ -164,53 +130,12 @@ impl NativeToolchain {
     /// Keep probes out of ordinary executables, even when recording and building concurrently.
     pub fn build_profile_runtime(&self, wasm: bool) -> Result<PathBuf, String> {
         let suffix = if wasm { "_wasm" } else { "" };
-        let Some(cargo) = &self.cargo else {
-            let name = if cfg!(windows) { format!("candle_profile{suffix}.lib") }
-                       else { format!("libcandle_profile{suffix}.a") };
-            let path = self.workspace_root.join("bin").join(name);
-            return path.is_file().then_some(path).ok_or_else(|| "missing DevTools runtime in this SDK".into());
-        };
-        let target = self.workspace_root.join("target/devtools");
-        let mut command = Command::new(cargo);
-        command.current_dir(&self.workspace_root)
-            .args(["build", "-q", "--release", "-p", "candle-runtime", "--features",
-                   "candle-runtime/devtools", "--target-dir"]).arg(&target);
-        if wasm { command.args(["-p", "candle-runtime-wasm"]); }
-        run(&mut command, "DevTools runtime build")?;
-        let name = if cfg!(windows) { format!("candle_runtime{suffix}.lib") }
-                   else { format!("libcandle_runtime{suffix}.a") };
-        Ok(target.join("release").join(name))
-    }
-
-    /// Builds the GUI toolkit static library. Only called when the program
-    /// actually references a `grandeur_*` symbol, so a plain Candle program
-    /// never pays for (or links) winit/wgpu.
-    pub fn build_grandeur(&self, _profile: BuildProfile) -> Result<PathBuf, String> {
-        self.library("grandeur", grandeur_library_name())
-    }
-
-    /// Opt-in Windows software renderer. Keep a distinct Cargo target tree so
-    /// simultaneous full and CPU builds never exchange static archives.
-    pub fn build_grandeur_cpu(&self) -> Result<PathBuf, String> {
-        if !self.host.contains("windows-msvc") {
-            return Err("--grandeur cpu currently requires Windows MSVC".into());
+        let name = if cfg!(windows) { format!("candle_profile{suffix}.lib") }
+                   else { format!("libcandle_profile{suffix}.a") };
+        let path = self.workspace_root.join("extensions/devtools/bin").join(name);
+        if path.is_file() { Ok(path) } else {
+            Err(format!("missing {}. Install https://github.com/Spiritst/devtools in extensions/devtools and run its build.ps1",path.display()))
         }
-        let Some(cargo) = &self.cargo else {
-            let archive = self.workspace_root.join("bin/grandeur_cpu.lib");
-            return if archive.is_file() {
-                Ok(archive)
-            } else {
-                Err("missing bin/grandeur_cpu.lib in this SDK; install the CPU renderer or use --grandeur auto".into())
-            };
-        };
-        let target = self.workspace_root.join("target/grandeur-cpu");
-        let mut command = Command::new(cargo);
-        command.current_dir(&self.workspace_root)
-            .args(["build", "-q", "--release", "-p", "grandeur",
-                   "--no-default-features", "--features", "cpu-only", "--target-dir"])
-            .arg(&target);
-        run(&mut command, "Grandeur CPU build")?;
-        Ok(target.join("release").join(grandeur_library_name()))
     }
 
     pub fn link_executable(
@@ -243,7 +168,7 @@ impl NativeToolchain {
         extra: Option<&Path>,
         packages: &[PathBuf],
         output: &Path,
-        profile: BuildProfile,
+        _profile: BuildProfile,
     ) -> Result<(), String> {
         if let Some(parent) = output.parent() {
             if !parent.as_os_str().is_empty() {
@@ -256,90 +181,9 @@ impl NativeToolchain {
         if let Some(extra) = extra {
             command.arg(extra);
         }
-        // The package icon and Grandeur fallback both own Windows group 1.
-        // A console renderer may carry a package icon without selecting the GUI subsystem.
-        let has_icon = packages.iter().any(|p| p.extension().is_some_and(|x| x == "res"));
-        if extra.is_some() && !has_icon {
-            if let Some(icon) = self.grandeur_icon_resource(profile) {
-                command.arg(icon);
-            }
-        }
         add_host_link_args_with(&mut command, &self.host, extra.is_some())?;
         command.arg("-o").arg(output);
         run(&mut command, "native executable link")
-    }
-
-    /// Compiles the Grandeur logo (`pkgs/grandeur/assets/grandeur.rc`) into a
-    /// COFF resource object and returns its path so it can be handed to the
-    /// linker. Returns `None` when no resource compiler is available — a
-    /// missing icon must never break a build.
-    ///
-    /// `cargo:rustc-link-arg` from the `grandeur` build script only applies to
-    /// `grandeur`'s own binaries, and a Candle program is linked by clang here,
-    /// so the resource has to travel through this path.
-    pub fn grandeur_icon_resource(&self, profile: BuildProfile) -> Option<PathBuf> {
-        if self.cargo.is_none() {
-            let icon = self.workspace_root.join("bin/grandeur-icon.res");
-            return icon.is_file().then_some(icon);
-        }
-        let source = self
-            .workspace_root
-            .join("pkgs/grandeur/assets/grandeur.rc");
-        let icon = self
-            .workspace_root
-            .join("pkgs/grandeur/assets/grandeur.ico");
-        if !source.exists() || !icon.exists() {
-            return None;
-        }
-        let output = self
-            .workspace_root
-            .join("target")
-            .join(profile.directory())
-            .join("grandeur-icon.res");
-        // Recompile only when the .rc or the .ico is newer than the object.
-        if let Ok(existing) = output.metadata() {
-            if let Ok(modified) = existing.modified() {
-                let source_modified = fs::metadata(&source).and_then(|meta| meta.modified()).ok();
-                let icon_modified = fs::metadata(&icon).and_then(|meta| meta.modified()).ok();
-                let newest = [source_modified, icon_modified]
-                    .into_iter()
-                    .flatten()
-                    .max();
-                if let Some(newest) = newest {
-                    if modified >= newest {
-                        return Some(output);
-                    }
-                }
-            }
-        }
-        fs::create_dir_all(output.parent()?).ok()?;
-        if self.compile_resource("llvm-rc", &source, &output)
-            || self.compile_resource("windres", &source, &output)
-        {
-            Some(output)
-        } else {
-            None
-        }
-    }
-
-    /// Runs one resource compiler. `llvm-rc` spells the output flag `/fo`,
-    /// `windres` spells it `-o ... -O coff`.
-    fn compile_resource(&self, tool: &str, source: &Path, output: &Path) -> bool {
-        let Some(compiler) = which_any(&[format!("{tool}.exe"), tool.to_owned()]) else {
-            return false;
-        };
-        // Both tools resolve the `.ico` named inside the `.rc` relative to the
-        // working directory, so run from the asset directory.
-        let directory = source.parent().unwrap_or_else(|| Path::new("."));
-        let name = source.file_name().unwrap_or_default();
-        let mut command = Command::new(compiler);
-        command.current_dir(directory);
-        if tool == "llvm-rc" {
-            command.arg("/fo").arg(output).arg(name);
-        } else {
-            command.arg("-i").arg(name).arg("-o").arg(output).args(["-O", "coff"]);
-        }
-        matches!(command.status(), Ok(status) if status.success())
     }
 
     /// Reuse the probe from discovery, including target and installation path.
@@ -468,14 +312,6 @@ fn add_host_link_args_with(command: &mut Command, host: &str, gui: bool) -> Resu
         ));
     }
     Ok(())
-}
-
-fn grandeur_library_name() -> &'static str {
-    if cfg!(windows) {
-        "grandeur.lib"
-    } else {
-        "libgrandeur.a"
-    }
 }
 
 fn runtime_library_name() -> &'static str {

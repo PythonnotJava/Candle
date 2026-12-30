@@ -40,6 +40,8 @@ candle run
 
 [安装和调用库](https://www.robot-shadow.cn/extend/candle/docs/#packages) · [第三方库仓库](https://github.com/Spiritst/pkgs) · [Grandeur](https://github.com/Spiritst/grandeur) · [Vitality](https://github.com/Spiritst/vitality) · [cmedia](https://github.com/Spiritst/cmedia)
 
+原生库位于各自包的 `bin` 目录。从源码安装时运行包内的 `build.ps1`。参阅[原生构建](spec/NATIVE_BUILD.md)和[可选 DevTools](https://github.com/Spiritst/devtools)。
+
 ## 并行计算
 
 `parallel` 会等所有分区完成。`signal(ready)` 块成功结束后，两个等待中的分区就能读取共享结果，生产者也能继续计算。第四个分区可以独立启动。

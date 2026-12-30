@@ -453,6 +453,9 @@ impl<'a> Interpreter<'a, '_> {
             if let Some(value) = package_ffi::call(self, name, &arguments) {
                 return value;
             }
+            if let Some(value) = extension::call(name, &arguments) {
+                return value;
+            }
             return Ok(self.external_stub_result(name));
         }
         // The checker also provides synthetic exception constructors without

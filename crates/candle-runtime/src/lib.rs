@@ -39,8 +39,8 @@ include!("parts/part_020_array.rs");  // Panum Array 支持
 include!("parts/part_021_stdlib_bridge.rs");
 include!("parts/part_022_stdlib_process.rs");
 include!("parts/part_026_socket.rs");
-include!("parts/part_025_sciple.rs");
 include!("parts/part_026_xml.rs");
 include!("parts/part_023_websocket.rs");
-include!("parts/part_024_cpu.rs");
 pub mod package_ffi;
+
+mod extension;

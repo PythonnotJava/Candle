@@ -9,8 +9,11 @@ use std::{
 
 fn launch(path: Option<&Path>) -> Result<(), String> {
     let viewer = workspace_root()
-        .join("bin")
+        .join("extensions/devtools/bin")
         .join(format!("candle-devtools{}", env::consts::EXE_SUFFIX));
+    if !viewer.is_file() {
+        return Err("Install https://github.com/Spiritst/devtools in extensions/devtools and run its build.ps1".into());
+    }
     let mut cmd = Command::new(&viewer);
     if let Some(file) = path {
         if !file.is_file() {

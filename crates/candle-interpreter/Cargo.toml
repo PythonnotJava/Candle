@@ -6,16 +6,13 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+libloading = "0.8.9"
 candle-ast.workspace = true
 candle-stdlib.workspace = true
-candle-cpu.workspace = true
-candle-sciple.workspace = true
 candle-xml.workspace = true
 candle-typed-data.workspace = true
 candle-zlib.workspace = true
 candle-wasm.workspace = true
-candle-image.workspace = true
-candle-media = { workspace = true, features = ["extended"] }
 corosensei = "0.3.4"
 
 [dev-dependencies]

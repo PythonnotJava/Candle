@@ -40,6 +40,8 @@ The launcher checks installed packages without downloading them. Projects that u
 
 [Package guide](https://www.robot-shadow.cn/extend/candle/docs/?lang=en#packages) · [Package repository](https://github.com/Spiritst/pkgs) · [Grandeur](https://github.com/Spiritst/grandeur) · [Vitality](https://github.com/Spiritst/vitality) · [cmedia](https://github.com/Spiritst/cmedia)
 
+Native libraries live in each package's `bin` directory. Run the package's `build.ps1` once when installing from source. [Native builds](spec/NATIVE_BUILD.md) · [Optional DevTools](https://github.com/Spiritst/devtools)
+
 ## Parallel work
 
 A `parallel` block waits for all its sections. When `signal(ready)` finishes, both waiting sections can read the published value while the producer continues. The fourth section can start immediately.

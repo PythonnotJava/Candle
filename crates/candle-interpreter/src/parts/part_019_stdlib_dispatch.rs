@@ -9,9 +9,6 @@ pub fn call_stdlib(
     name: &str,
     arguments: &[Value],
 ) -> Option<Result<Value, RuntimeError>> {
-    if name.starts_with("stdCpu") {
-        return Some(call_cpu(name, arguments));
-    }
     use candle_stdlib::{datetime, encode, fsx, hash, json, processx, regexp};
     let text = |index: usize| -> Option<String> {
         match arguments.get(index) {
@@ -421,7 +418,6 @@ pub fn call_stdlib(
             Value::Void
         }
         "httpStreamStatus" => Value::String(std_stream_status(integer(0))),
-        "scipleSolveJson" => Value::String(candle_sciple::solve_json(&text(0)?)),
         "stdXmlOpen" => Value::Int(candle_xml::open(text(0)?, integer(1), integer(2), integer(3), integer(4))),
         "stdXmlRead" => Value::String(candle_xml::read(integer(0), integer(1))),
         "stdXmlClose" => { candle_xml::close(integer(0)); Value::Void },

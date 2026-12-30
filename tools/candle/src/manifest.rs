@@ -26,9 +26,16 @@ pub struct Metadata {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub dependencies: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    native: BTreeMap<String, String>,
+    native: BTreeMap<String, Native>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mcp: Option<Mcp>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(untagged)]
+enum Native {
+    Archive(String),
+    Variants(BTreeMap<String, String>),
 }
 
 #[derive(Deserialize, Serialize)]
@@ -146,8 +153,19 @@ impl Metadata {
                 other => other,
             };
             let key = format!("{target}-{arch}");
-            if let Some(path) = self.native.get(&key) {
-                check_member(root, Path::new(path)).map_err(|e| format!("native.{key}: {e}"))?;
+            match self.native.get(&key) {
+                Some(Native::Archive(path)) => {
+                    check_member(root, Path::new(path)).map_err(|e| format!("native.{key}: {e}"))?;
+                }
+                Some(Native::Variants(entries)) => {
+                    // The compiler validates availability for the selected backend only.
+                    for path in entries.values() {
+                        if path.is_empty() || Path::new(path).components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
+                            return Err(format!("native.{key}: expected package-relative paths"));
+                        }
+                    }
+                }
+                None => {}
             }
         }
         if let Some(mcp) = &self.mcp {

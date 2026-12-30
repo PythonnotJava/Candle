@@ -1,12 +1,15 @@
-# Restore the sources used by the SDK build without overwriting local packages.
-param([switch]$Offline)
+# Optional package sources. The base SDK never invokes this script.
+param([switch]$Offline, [string]$PackageRoot)
 $ErrorActionPreference = 'Stop'
 $sdk = Split-Path -Parent $PSScriptRoot
-$packages = Join-Path $sdk 'pkgs'
+if (!$PackageRoot) {
+    $PackageRoot = ($env:CANDLE_LIB -split [IO.Path]::PathSeparator | Where-Object { $_ } | Select-Object -First 1)
+}
+$packages = if ($PackageRoot) { [IO.Path]::GetFullPath($PackageRoot) } else { Join-Path $sdk 'pkgs' }
 $sources = @(
-    @{ repo = 'pkgs'; revision = '5434c929299a9606f035369b5812742e390b8588'; names = @('cpu','image','sciple','markdown') }
-    @{ repo = 'cmedia'; revision = '68d5b70e4ccc370c4e4adea900d1cb0651455e17'; names = @('cmedia') }
-    @{ repo = 'grandeur'; revision = '5c2e71f3b1091c016899d684f92267b5482e2ef0'; names = @('grandeur') }
+    @{ repo = 'pkgs'; revision = 'e8a5cdd712cceb9886bfc2d68b41d316d5425669'; names = @('cpu','image','sciple','markdown') }
+    @{ repo = 'cmedia'; revision = '89b5da2e6d002099f402f7fdee5c6306c90484e6'; names = @('cmedia') }
+    @{ repo = 'grandeur'; revision = 'f659d485fb8d82edf78c24891b129b3d9424ba13'; names = @('grandeur') }
 )
 foreach ($source in $sources) {
     $missing = @()
