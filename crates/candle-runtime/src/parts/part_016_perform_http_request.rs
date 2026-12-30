@@ -1259,6 +1259,9 @@ pub extern "C" fn candle_rt_flush_stdout() {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn candle_rt_gc_shutdown() {
+    // Capture the heap before clearing roots and performing the shutdown collection.
+    #[cfg(feature = "devtools")]
+    devtools::finish(&heap().lock().expect("Candle heap lock poisoned"));
     {
         let mut scheduler = scheduler().lock().expect("scheduler lock poisoned");
         scheduler.ready.clear();

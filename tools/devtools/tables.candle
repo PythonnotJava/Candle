@@ -1,0 +1,230 @@
+import grandeur.abstraction.ffi;
+import recording;
+import drawing;
+
+/// A single scrollable table for all inspector pages. Only visible rows are
+/// formatted, so scrolling does not recreate thousands of strings per frame.
+final class Inspector {
+    int scroll=0;
+    int selected=-1;
+    int sub=0;
+    int order=0;
+    List<int> ranks=[];
+
+    void reset() {this.scroll=0; this.selected=-1; this.sub=0; this.order=0; this.ranks=[];}
+
+    int metric(Cost f,int order) {
+        if (order==1) {return f.total;}
+        if (order==2) {return f.calls;}
+        if (order==3) {return f.peak;}
+        return f.own;
+    }
+
+    /// Stable descending sort. The original self-time order is the tie breaker.
+    void rank(Capture c,int order) {
+        this.order=order;
+        this.scroll=0; this.selected=-1;
+        List<int> indexes=[];
+        for (int i=0;i<c.costs.length;i++) {indexes.add(i);}
+        int span=1;
+        when (span<indexes.length) {
+            List<int> next=[];
+            for (int first=0;first<indexes.length;first+=2*span) {
+                int mid=(first+span).clamp(0,indexes.length);
+                int end=(mid+span).clamp(0,indexes.length);
+                int i=first;int j=mid;
+                when (i<mid || j<end) {
+                    if (j>=end || (i<mid && this.metric(c.costs[indexes[i]],order)>=this.metric(c.costs[indexes[j]],order))) {
+                        next.add(indexes[i]);i++;
+                    } else {next.add(indexes[j]);j++;}
+                }
+            }
+            indexes=next;span*=2;
+        }
+        this.ranks=indexes;
+    }
+
+    String heading(int id,String name) {
+        return this.order==id ? name+" ↓" : name;
+    }
+
+    void paint(Pointer p,Capture c,int page,double x,double y,double w,double h) {
+        String title="函数耗时";
+        String a="调用次数";String b="自身耗时";String d="累计耗时";String e="最长单次";
+        int count=c.costs.length;
+        TrackSet block=c.jobs;
+        bool links=false;
+        if (page==2 || page==4) {
+            if (page==4) {block=c.waits;}
+            title="事件明细";a="线程";b="开始";d="持续时间";e=page==2?"任务组":"Future";
+            count=block.spans.length;
+        }
+        if (page==3) {
+            links=this.sub==1;
+            if (links) {
+                title="对象引用";a="";b="";d="";e="引用数";
+                count=c.edges.length;
+            } else {
+                title="对象类型";a="上次 GC 后";b="退出前";d="记录字节";e="占比";
+                count=c.objects.length;
+            }
+        }
+        if (page==5) {
+            title="帧回调";a="开始";b="耗时";d="绘制调用";e="API 调用";
+            count=c.frames.spans.length;
+        }
+        if (page==6) {
+            title="文件组成明细";a="文件大小";b="虚拟大小";d="文件占比";e="";
+            count=c.parts.length;
+        }
+        panel(x,y,w,h);
+        double ca=x+w*0.53;
+        double cb=x+w*0.67;
+        double cd=x+w*0.82;
+        double ce=x+w-22.0;
+        double hy=y+25.0;
+        if (page==1) {
+            if (p.hit(ca-100.0,y,110.0,50.0) && p.click) {this.rank(c,2);}
+            if (p.hit(cb-100.0,y,110.0,50.0) && p.click) {this.rank(c,0);}
+            if (p.hit(cd-100.0,y,110.0,50.0) && p.click) {this.rank(c,1);}
+            if (p.hit(ce-100.0,y,110.0,50.0) && p.click) {this.rank(c,3);}
+            if (p.hit(ca-99.0,y,ce-ca+100.0,48.0)) {grandeur_cursor("pointer");}
+            a=this.heading(2,a);b=this.heading(0,b);d=this.heading(1,d);e=this.heading(3,e);
+        }
+        strong(title+"   "+count.toString(),x+20.0,hy);
+        right(a,ca,hy,Theme.soft);right(b,cb,hy,Theme.soft);
+        right(d,cd,hy,Theme.soft);right(e,ce,hy,Theme.soft);
+        rule(x+1.0,y+49.0,w-2.0);
+        if (count==0) {
+            center("此记录没有相关数据",x+w*0.5,y+h*0.56,14.0,Theme.muted,0);
+            return;
+        }
+        int rows=integral((h-60.0)/34.0).clamp(1,count);
+        if (p.hit(x,y,w,h) && p.wheel!=0.0) {
+            this.scroll+=p.wheel>0.0?-3:3;
+        }
+        this.scroll=this.scroll.clamp(0,count-rows);
+        for (int j=0;j<rows;j++) {
+            int i=this.scroll+j;
+            double cy=y+68.0+34.0*j;
+            bool hover=p.hit(x+1.0,cy-16.0,w-2.0,33.0);
+            if (hover && p.click) { this.selected=this.selected==i?-1:i; }
+            if (hover || this.selected==i) {
+                box(x+6.0,cy-16.0,w-12.0,32.0,5.0,this.selected==i?Theme.active:Theme.raised);
+            }
+            String name="";String av="";String bv="";String dv="";String ev="";
+            int color=Theme.mint;
+            double ratio=0.0;
+            if (page==1) {
+                int idx=this.ranks.length>0 ? this.ranks[i] : i;
+                Cost f=c.costs[idx];
+                name=c.symbol(f.id);av=f.calls.toString();bv=duration(f.own);dv=duration(f.total);ev=duration(f.peak);
+                int peak=this.metric(c.costs[this.ranks.length>0?this.ranks[0]:0],this.order);
+                if (peak>0) {ratio=this.metric(f,this.order).toDouble()/peak;}
+            }
+            if (page==2 || page==4) {
+                Span item=block.spans[i];
+                name=item.title();av="T"+item.lane.toString();bv=duration(item.start);
+                dv=item.ns>0?duration(item.ns):"—";ev="#"+item.group.toString();
+                color=eventColorForTable(item.kind);
+                if (block.peak>0) {ratio=item.ns.toDouble()/block.peak;}
+            }
+            if (page==3) {
+                if (!links) {
+                    Item obj=c.objects[i];name=obj.name;
+                    av=c.collections>0 ? obj.c.toString() : "—";
+                    bv=obj.a.toString();dv=bytesLabel(obj.b);ev=percent(obj.b,c.tracked);
+                    if (c.tracked>0) {ratio=obj.b.toDouble()/c.tracked;}
+                } else {
+                    Item ref=c.edges[i];name=ref.name;ev=ref.c.toString();
+                    if (c.edges[0].c>0) {ratio=ref.c.toDouble()/c.edges[0].c;}
+                }
+                color=Theme.sky;
+            }
+            if (page==5) {
+                Span frame=c.frames.spans[i];name="Frame  "+(i+1).toString();
+                av=duration(frame.start);bv=duration(frame.ns);dv=frame.b.toString();ev=frame.a.toString();
+                if (frame.ns>16666667) {color=Theme.rose;}
+                if (c.frames.peak>0) {ratio=frame.ns.toDouble()/c.frames.peak;}
+            }
+            if (page==6) {
+                Item part=c.parts[i];name=part.name;
+                av=bytesLabel(part.a);bv=bytesLabel(part.b);dv=percent(part.a,c.binary);
+                if (c.binary>0) {ratio=part.a.toDouble()/c.binary;}
+                color=colorAt(i);
+            }
+            dot(x+23.0,cy,3.0,color);
+            clipped(name,x+37.0,cy,w*0.29-36.0,Theme.text);
+            trackBar(x+w*0.30,cy,w*0.109,5.0,ratio,color);
+            right(av,ca,cy,Theme.soft);right(bv,cb,cy,Theme.text);right(dv,cd,cy,Theme.soft);right(ev,ce,cy,Theme.soft);
+            if (hover) {p.hint(name,av+"    "+bv+"    "+dv+"    "+ev);}
+        }
+        if (rows<count) {
+            double rail=h-57.0;
+            box(x+w-7.0,y+52.0,3.0,rail,1.5,Theme.edge);
+            double thumb=(rail*rows/count).clamp(12.0,rail);
+            box(x+w-7.0,y+52.0+(rail-thumb)*this.scroll/(count-rows),3.0,thumb,1.5,Theme.muted);
+        }
+    }
+}
+
+int eventColorForTable(String k) {
+    if (k=="Signal" || k=="Suspend") {return Theme.lilac;}
+    if (k=="Dependency" || k=="Await") {return Theme.amber;}
+    if (k=="Team" || k=="Complete") {return Theme.sky;}
+    if (k=="Fail") {return Theme.rose;}
+    return Theme.mint;
+}
+
+/// Full-width frame duration or GC population chart. Multiple events in one
+/// screen column are reduced to their peak to avoid hiding spikes.
+void samples(Pointer p,Capture c,double x,double y,double w,double h,bool frameMode) {
+    panel(x,y,w,h);
+    TrackSet data=frameMode ? c.frames : c.gc;
+    String title=frameMode?"界面回调耗时":"GC 前后对象数量";
+    strong(title,x+20.0,y+26.0);
+    right(frameMode?"红色表示回调超过 16.67 ms":"蓝色为回收前   ·   绿色为回收后",x+w-20.0,y+26.0,Theme.soft);
+    int size=data.spans.length;
+    if (size==0) {
+        center(frameMode?(c.focused || !c.timed?"请用完整计时模式记录界面回调":"未记录界面回调"):"运行期间没有触发垃圾回收",x+w*0.5,y+h*0.55,14.0,Theme.soft,0);
+        return;
+    }
+    double area=w-112.0;
+    double height=h-85.0;
+    double left=x+86.0;
+    double base=y+h-30.0;
+    int max=frameMode ? data.peak : c.peak;
+    if (max<1) {max=1;}
+    for (int i=0;i<4;i++) {
+        double gy=base-height*i/3.0;
+        rule(left,gy,area);
+        right(frameMode?duration(max*i~/3):(max*i~/3).toString(),left-11.0,gy,Theme.muted);
+    }
+    int buckets=integral(area/3.0).clamp(1,size);
+    double step=area/buckets;
+    for (int j=0;j<buckets;j++) {
+        int k=j*size~/buckets;
+        int end=(j+1)*size~/buckets;
+        int chosen=k;
+        int greatest=-1;
+        for (int i=k;i<end;i++) {
+            Span e=data.spans[i];
+            int v=frameMode?e.ns:e.a;
+            if (v>greatest) {chosen=i; greatest=v;}
+        }
+        Span e=data.spans[chosen];
+        double v=height*greatest/max;
+        double bw=(step*0.72).clamp(1.0,72.0);
+        double pos=left+step*(j+0.5)-bw*0.5;
+        int color=frameMode ? (e.ns>16666667?Theme.rose:Theme.mint) : Theme.sky;
+        box(pos,base-v,bw,v,2.0,color);
+        if (!frameMode) {
+            double live=height*e.b/max;
+            box(pos,base-live,bw,live,2.0,Theme.mint);
+        }
+        if (p.hit(left+step*j,base-height,step,height)) {
+            p.hint(e.title()+"  #"+(chosen+1).toString(),duration(e.start)+"   +   "+duration(e.ns));
+        }
+        if (step>74.0) {center("#"+(chosen+1).toString(),pos+bw*0.5,base+15.0,11.0,Theme.muted,0);}
+    }
+}

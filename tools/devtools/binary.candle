@@ -1,0 +1,67 @@
+/// Inspect an ordinary Windows build without loading it as code. Only the DOS
+/// header, COFF fields and section table are needed, even for large executables.
+import recording;
+
+int pe16(List<int> b,int i) => b[i]+256*b[i+1];
+int pe32(List<int> b,int i) => pe16(b,i)+65536*pe16(b,i+2);
+
+List<int> blockAt(File file,int at,int size) {
+    if (at<0 || at+size>file.length) {throw StateError("Invalid PE offset");}
+    file.seek(at);
+    List<int> bytes=file.readBytes(size);
+    if (bytes.length!=size) {throw StateError("Short PE header");}
+    return bytes;
+}
+
+void insertPart(Capture c,Item part) {
+    int at=c.parts.length;
+    c.parts.add(part);
+    when (at>0 && c.parts[at-1].a<part.a) {
+        c.parts[at]=c.parts[at-1];
+        at--;
+    }
+    c.parts[at]=part;
+}
+
+void readImage(Capture c,String path) {
+    File f=File(path,contentType:FileContentType.binary);
+    try {
+        List<int> dos=blockAt(f,0,64);
+        if (pe16(dos,0)!=23117) {throw StateError("Missing MZ");}
+        int base=pe32(dos,60);
+        List<int> coff=blockAt(f,base,26);
+        int count=pe16(coff,6);
+        int magic=pe16(coff,24);
+        int size=pe16(coff,20);
+        if (pe32(coff,0)!=17744 || count==0 || count>96 || size<2 || (magic!=267 && magic!=523)) {
+            throw StateError("Invalid PE image");
+        }
+        List<int> table=blockAt(f,base+24+size,40*count);
+        int remainder=f.length;
+        int last=base+24+size+40*count;
+        for (int k=0;k<count;k++) {
+            int at=40*k;
+            Item part=Item();
+            for (int i=at;i<at+8 && table[i]!=0;i++) {
+                int ch=table[i];
+                part.name=part.name+chr(ch>=32 && ch<127 ? ch : 63);
+            }
+            part.a=pe32(table,at+16);
+            part.b=pe32(table,at+8);
+            int pos=pe32(table,at+20);
+            if (part.a>0) {
+                if (pos<last || pos+part.a>f.length) {throw StateError("Invalid section bounds");}
+                last=pos+part.a;
+            }
+            remainder-=part.a;
+            insertPart(c,part);
+        }
+        Item rest=Item();
+        rest.name="Headers + other";rest.a=remainder;
+        insertPart(c,rest);
+        c.binary=f.length;
+        c.image=true;
+        List<String> pieces=path.replaceAll("\\","/").split('/');
+        c.name=pieces[pieces.length-1];
+    } final {f.close();}
+}

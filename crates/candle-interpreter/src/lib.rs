@@ -26,4 +26,5 @@ include!("parts/part_017_run.rs");
 include!("parts/part_018_array.rs");
 include!("parts/part_019_stdlib_dispatch.rs");
 include!("parts/part_020_parallel.rs");
+include!("parts/part_022_cpu.rs");
 mod package_ffi;

@@ -21,7 +21,7 @@ int main() {
 }
 ```
 
-接口与错误路径回归见[回归测试](tests/regression.candle)。测试归档由[生成脚本](tests/make_fixtures.py)产生。
+完整可运行示例见[演示](../../examples/zip_demo.candle)，接口与错误路径回归见[回归测试](../../examples/zip_regression.candle)。测试归档由[生成脚本](tests/make_fixtures.py)产生。
 
 ## 门面 API
 
@@ -129,8 +129,9 @@ lib/zip/
 从仓库根目录运行：
 
 ```powershell
-bin/candlec.exe run lib/zip/tests/regression.candle
-bin/candlec.exe run lib/zip/tests/regression.candle --backend native
+bin/candlec.exe run examples/zip_demo.candle
+bin/candlec.exe run examples/zip_regression.candle
+bin/candlec.exe run examples/zip_regression.candle --backend native
 ```
 
 回归测试覆盖：stored 与 deflate 文本/二进制、长重复数据和空 deflate、目录/符号链接/Unix 模式、UTF-8 与 CP437 名称、Unicode Path Extra、Extended Timestamp、数据描述符、ZIP64 目录与条目扩展、自解压前缀、stored/fixed/dynamic 三种 DEFLATE 块、CRC 标准向量、加密/未知方法/CRC 错误、截断与坏签名、`maxEntries`/`maxOutput` 限制、内存解压与释放。夹具可用 `python lib/zip/tests/make_fixtures.py` 重新生成（仅依赖 Python 标准库）。

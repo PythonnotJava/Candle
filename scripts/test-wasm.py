@@ -16,7 +16,7 @@ ADD = bytes.fromhex(
 
 def run(root, *argv, stress=False):
     """Run outside the checkout to avoid implicit SDK or package discovery."""
-    env = dict(os.environ, CANDLE_ROOT=str(SDK), CANDLE_LIB=str(root / "stale"))
+    env = dict(os.environ, CANDLE_LIB=str(root / "stale"))
     if stress:
         env["CANDLE_GC_STRESS"] = "1"
     proc = subprocess.run(argv, cwd=root, env=env, capture_output=True, timeout=90)

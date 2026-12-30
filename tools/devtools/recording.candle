@@ -1,0 +1,302 @@
+/// Candle DevTools recording v1. Integers carry nanoseconds and bytes without
+/// rounding until the final paint pass. The viewer never executes trace content.
+
+int integral(double n) {
+    int acc=0;
+    int bit=n<65536.0 ? 32768 : 1125899906842624;
+    when (bit>0) {
+        if (acc+bit<=n) { acc+=bit; }
+        bit=bit >> 1;
+    }
+    return acc;
+}
+
+String decimal(int n, int unit) {
+    int p=(n%unit)*100+unit~/2;
+    int q=p~/unit;
+    int head=n~/unit;
+    if (q>=100) { head++; q=0; }
+    return head.toString()+"."+(q<10 ? "0" : "")+q.toString();
+}
+
+String duration(int n) {
+    if (n<1000) { return n.toString()+" ns"; }
+    if (n<1000000) { return decimal(n,1000)+" µs"; }
+    if (n<1000000000) { return decimal(n,1000000)+" ms"; }
+    return decimal(n,1000000000)+" s";
+}
+
+String bytesLabel(int n) {
+    if (n<1024) { return n.toString()+" B"; }
+    if (n<1048576) { return decimal(n,1024)+" KiB"; }
+    return decimal(n,1048576)+" MiB";
+}
+
+String percent(int n,int total) {
+    if (total<=0) { return "0%"; }
+    return decimal(integral(10000.0*n/total),100)+"%";
+}
+
+String displayName(String raw) {
+    if (raw.startsWith("__candle_m")) {
+        int at=raw.indexOfFrom("_",10);
+        if (at>0 && at+1<raw.length) {raw=raw.substring(at+1,raw.length);}
+    }
+    if (raw.startsWith("__parallel_task_")) {return raw.replaceFirst("__parallel_task_","section #");}
+    if (raw.startsWith("__candle_lambda_")) {return raw.replaceFirst("__candle_lambda_","λ");}
+    if (raw.startsWith("__reflect_")) {return raw.replaceFirst("__reflect_","reflect ");}
+    return raw.replaceAll("__",".");
+}
+
+final class Cost {
+    int id=0;
+    String name="";
+    int calls=0;
+    int own=0;
+    int total=0;
+    int peak=0;
+}
+
+final class StackNode {
+    int id=0;
+    int parent=0;
+    int fn=0;
+    int calls=0;
+    int total=0;
+    int lane=0;
+    int start=0;
+    int child=0;
+    int depth=0;
+}
+
+final class Span {
+    String kind="";
+    String signalLabel="";
+    int lane=0;
+    int start=0;
+    int ns=0;
+    int group=0;
+    int a=0;
+    int b=0;
+    int track=0;
+
+    String title() {
+        String id=this.a.toString();
+        if (this.kind=="Team") {return "Team "+this.group.toString()+"   ·   "+id+" workers";}
+        if (this.kind=="Worker") {return "Worker "+id;}
+        if (this.kind=="Signal") {return "Signal  "+this.signalLabel;}
+        if (this.kind=="Section") {return "Section "+id;}
+        if (this.kind=="Range") {return "Range  ["+id+", "+this.b.toString()+")";}
+        if (this.kind=="Stride") {return "For   i = "+id+"   步长 "+this.b.toString();}
+        if (this.kind=="Dependency") {return "Section "+id+" 等待 "+this.signalLabel;}
+        if (this.kind=="Await") {return "Future "+this.group.toString()+" 等待 #"+id;}
+        if (this.kind=="Suspend") {return "Suspend   ·   state "+this.b.toString();}
+        if (this.kind=="Timer") {return "Timer   ·   "+duration(this.a*1000);}
+        if (this.kind=="Frame") {return "Frame   ·   "+id+" API    "+this.b.toString()+" draw";}
+        if (this.kind=="GC") {return "GC   ·   "+id+" → "+this.b.toString();}
+        return this.kind+"   #"+this.group.toString();
+    }
+}
+
+final class Item {
+    String name="";
+    int id=0;
+    int a=0;
+    int b=0;
+    int c=0;
+}
+
+final class TrackSet {
+    List<Span> spans=[];
+    List<String> names=[];
+    int first=9223372036854775807;
+    int last=0;
+    int peak=0;
+    int tasks=0;
+    int signals=0;
+    int teams=0;
+    Map<int,int> indexes=Map<int,int>();
+
+    int index(int id,String name) {
+        if (this.indexes.containsKey(id)) {return this.indexes[id];}
+        int k=this.names.length;
+        this.indexes[id]=k;
+        this.names.add(name);
+        return k;
+    }
+
+    void add(Span s) {
+        this.spans.add(s);
+        if (s.start<this.first) {this.first=s.start;}
+        if (s.start+s.ns>this.last) {this.last=s.start+s.ns;}
+        if (s.ns>this.peak) {this.peak=s.ns;}
+    }
+}
+
+int field(List<String> fields,int i) {
+    int n=fields[i].toIntOr(-1);
+    if (n<0) {throw StateError("Invalid numeric field");}
+    return n;
+}
+
+final class Capture {
+    String name="";
+    int wall=0;
+    int cpu=0;
+    int rss=0;
+    int allocated=0;
+    int peak=0;
+    int resident=0;
+    int collections=0;
+    int freed=0;
+    int pause=0;
+    int dropped=0;
+    int binary=0;
+    bool timed=false;
+    bool image=false;
+    bool focused=false;
+    bool cut=false;
+    int events=0;
+    int costTotal=0;
+    int rootTotal=0;
+    int tracked=0;
+    int futures=0;
+    int failures=0;
+    int draws=0;
+    int slow=0;
+    int frameTime=0;
+    List<Cost> costs=[];
+    List<StackNode> nodes=[];
+    Map<int,String> symbols=Map<int,String>();
+    Map<int,String> labels=Map<int,String>();
+    Map<String,int> signalTracks=Map<String,int>();
+    Map<int,String> types=Map<int,String>();
+    List<Item> objects=[];
+    List<Item> edges=[];
+    List<Item> parts=[];
+    TrackSet jobs=TrackSet();
+    TrackSet waits=TrackSet();
+    TrackSet gc=TrackSet();
+    TrackSet frames=TrackSet();
+
+    String symbol(int fn) {
+        if (this.symbols.containsKey(fn)) {return this.symbols[fn];}
+        return "#"+fn.toString();
+    }
+
+    String typeName(int id) {
+        if (this.types.containsKey(id)) {return this.types[id];}
+        return "#"+id.toString();
+    }
+
+    void addSpan(List<String> v) {
+        Span e=Span();
+        e.kind=v[1]; e.lane=field(v,2); e.start=field(v,3); e.ns=field(v,4);
+        e.group=field(v,5); e.a=v[6].toIntOr(0); e.b=v[7].toIntOr(0);
+        if (e.start>this.wall || e.ns>this.wall-e.start) {throw StateError("Event outside recording");}
+        this.events++;
+        String k=e.kind;
+        if (k=="GC") {this.gc.add(e);return;}
+        if (k=="Frame") {
+            this.frames.add(e);
+            this.frameTime+=e.ns;
+            this.draws+=e.b;
+            if (e.ns>16666667) {this.slow++;}
+            return;
+        }
+        if (k=="Team" || k=="Worker" || k=="Section" || k=="Range" || k=="Stride" || k=="Dependency" || k=="Signal") {
+            if (k=="Team") {this.jobs.teams++;}
+            if (k=="Section" || k=="Range" || k=="Stride") {this.jobs.tasks++;}
+            if (k=="Signal") {this.jobs.signals++;}
+            if (k=="Dependency" || k=="Signal") {
+                int signalId=k=="Signal"?e.a:e.b;
+                int key=e.group*4294967296+signalId;
+                e.signalLabel=this.labels.containsKey(key)?this.labels[key]:"#"+signalId.toString();
+            }
+            if (k=="Dependency") {
+                if (!this.signalTracks.containsKey(e.signalLabel)) {
+                    this.signalTracks[e.signalLabel]=-1-this.jobs.names.length;
+                }
+                e.track=this.jobs.index(this.signalTracks[e.signalLabel],"等待 "+e.signalLabel);
+            }
+            else if (k=="Team") {e.track=this.jobs.index(0,"任务组");}
+            else {e.track=this.jobs.index(e.lane,"线程 "+e.lane.toString());}
+            this.jobs.add(e);
+        } else {
+            if (k=="Future") {this.futures++;}
+            if (k=="Fail") {this.failures++;}
+            if (k=="Await") {this.waits.tasks++;}
+            // Future IDs are already dense enough for the UI. Limit the number of
+            // distinct tracks in enormous recordings without discarding the events.
+            if (this.waits.names.length<512 || this.waits.indexes.containsKey(e.group)) {
+                e.track=this.waits.index(e.group,"Future "+e.group.toString());
+            } else {e.track=this.waits.index(-1,"其他 Future");}
+            this.waits.add(e);
+        }
+    }
+
+    void row(List<String> v) {
+        String tag=v[0];
+        if (tag=="L" && v.length==4) {
+            this.labels[field(v,1)*4294967296+field(v,2)]=v[3];
+        } else if (tag=="F" && v.length==7) {
+            Cost f=Cost();
+            f.id=field(v,1); f.name=v[2]; f.calls=field(v,3);
+            f.own=field(v,4); f.total=field(v,5); f.peak=field(v,6);
+            this.costs.add(f); this.symbols[f.id]=displayName(f.name); this.costTotal+=f.own;
+        } else if (tag=="N" && v.length==7) {
+            StackNode n=StackNode();
+            n.id=field(v,1);n.parent=field(v,2);n.fn=field(v,3);
+            n.calls=field(v,4);n.total=field(v,5);n.lane=field(v,6);
+            if (n.id!=this.nodes.length+1 || n.parent>=n.id || !this.symbols.containsKey(n.fn)) {throw StateError("Invalid tree");}
+            if (n.parent==0) {
+                n.start=this.rootTotal;
+                this.rootTotal+=n.total;
+            } else {
+                StackNode p=this.nodes[n.parent-1];
+                if (p.lane!=n.lane || p.total-p.child<n.total) {throw StateError("Invalid child interval");}
+                n.start=p.start+p.child;
+                p.child+=n.total;
+                n.depth=p.depth+1;
+            }
+            this.nodes.add(n);
+        } else if (tag=="T" && v.length==8) {this.addSpan(v);}
+        else if (tag=="O" && v.length==6) {
+            Item it=Item();
+            it.id=field(v,1); it.name=v[2];
+            it.a=field(v,3); it.b=field(v,4); it.c=field(v,5);
+            this.tracked+=it.b;
+            this.objects.add(it); this.types[it.id]=it.name;
+        } else if (tag=="E" && v.length==4) {
+            Item link=Item();
+            link.a=field(v,1);link.b=field(v,2);link.c=field(v,3);
+            link.name=this.typeName(link.a)+"   →   "+this.typeName(link.b);
+            this.edges.add(link);
+        } else if (tag=="B" && v.length==4) {
+            Item part=Item();
+            part.name=v[1];part.a=field(v,2);part.b=field(v,3);
+            this.parts.add(part);
+        } else {throw StateError("Unrecognized record");}
+    }
+
+    void load(String path) {
+        File file=File(path);
+        if (file.length>33554432) {file.close();throw StateError("Recording is too large");}
+        List<String> lines=file.readLines();
+        file.close();
+        if (lines.length<2 || lines.length>250000) {throw StateError("Incomplete recording");}
+        List<String> h=lines[0].split('\t');
+        if (h.length!=16 || h[0]!="CANDLE" || h[1]!="1") {throw StateError("Unknown recording format");}
+        if (h[14]!="calls" && h[14]!="timeline" && h[14]!="focus") {throw StateError("Invalid timing mode");}
+        this.name=h[2];this.wall=field(h,3);this.cpu=field(h,4);this.rss=field(h,5);
+        this.allocated=field(h,6);this.peak=field(h,7);this.resident=field(h,8);
+        this.collections=field(h,9);this.freed=field(h,10);this.pause=field(h,11);
+        this.dropped=field(h,12);this.binary=field(h,13);this.focused=h[14]=="focus";this.timed=h[14]!="timeline";this.cut=field(h,15)!=0;
+        for (int i=1;i<lines.length-1;i++) {
+            if (lines[i].length>65536) {throw StateError("Invalid line size");}
+            this.row(lines[i].split('\t'));
+        }
+        List<String> end=lines[lines.length-1].split('\t');
+        if (end.length!=2 || end[0]!="END" || field(end,1)!=this.events) {throw StateError("Truncated recording");}
+    }
+}

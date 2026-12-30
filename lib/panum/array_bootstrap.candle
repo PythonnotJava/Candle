@@ -107,6 +107,13 @@ final class Array<T> inherit Object {
         unimplemented();
     }
 
+    /// Dense solve and packed multiplication on contiguous numeric snapshots.
+    @builtin
+    Array<T> _blas_solve(Array<T> rhs) { unimplemented(); }
+
+    @builtin
+    Array<T> _blas_fast(Array<T> other) { unimplemented(); }
+
     /// [原语 13] 并行 map（应用函数到每个元素）
     @builtin
     Array<T> _parallel_map(T Function(T) func) {
@@ -318,6 +325,13 @@ final class Array<T> inherit Object {
     }
 
     Array<T> matmul(Array<T> other) { return this._blas_matmul(other); }
+    /// Permits fused multiply-add and blocked accumulation on native CPUs.
+    Array<T> matmulFast(Array<T> other) { return this._blas_fast(other); }
+    /// Solve A X = B. The result retains the right-hand side's rank and shape.
+    Array<T> solve(Array<T> rhs) {
+        try { return this._blas_solve(rhs); }
+        catch (RangeError e) { throw MathRangeError(e.message); }
+    }
     T dot(Array<T> other) { return this._raw_dot(other); }
     Array<T> transpose() { return this._raw_transpose(); }
     Array<T> copy() { return this._raw_copy(); }

@@ -14,6 +14,8 @@ struct State {
 }
 
 struct Sections {
+    #[cfg(feature = "devtools")]
+    start: u64,
     state: Mutex<State>,
     changed: Condvar,
 }
@@ -37,6 +39,8 @@ impl Sections {
         }
         let ready = (0..count).filter(|&i| missing[i] == 0).collect();
         Some(Self {
+            #[cfg(feature = "devtools")]
+            start: devtools::now(),
             state: Mutex::new(State {
                 ready,
                 waiters,
@@ -53,9 +57,13 @@ impl Sections {
         let Some(waiters) = state.waiters.get_mut(signal as usize) else {
             return;
         };
+        #[cfg(feature = "devtools")]
+        devtools::signal(signal);
         let mut released = 0;
         // Take once so even a repeated notification cannot run a task twice.
         for index in std::mem::take(waiters) {
+            #[cfg(feature = "devtools")]
+            devtools::waiting(self.start, signal, index);
             state.missing[index] -= 1;
             if state.missing[index] == 0 {
                 state.ready.push_back(index);
@@ -131,6 +139,8 @@ pub(super) fn run(tasks: &[(usize, usize)], edges: &[u64], workers: usize) -> bo
                 // with the Candle closure ABI, valid through this team's join.
                 let task: unsafe extern "C" fn(*mut CandleObject) =
                     unsafe { std::mem::transmute(address) };
+                #[cfg(feature = "devtools")]
+                let _duration = devtools::scope("Section", index as i64, 0);
                 unsafe { task(environment as *mut CandleObject) };
                 if candle_rt_exception_has() {
                     failure.record();

@@ -76,3 +76,5 @@ int main() {
 ## 错误、等待与测试
 
 Socket、ServerSocket 和 UdpSocket 的 `setTimeout(ms)` 设置后续等待，默认 10000 毫秒。0 表示无限等待，负数无效。TCP 使用系统单次读写超时，读满或写完涉及多次系统调用时总耗时可能超过设定值。域名解析和等待同方向的锁也可能额外耗时。操作失败会抛出 `SocketException`，可用 `e.timedOut` 区分超时，用 `e.message` 查看原因。
+
+在仓库根目录执行 `python scripts/test-network.py --offline` 可构建并运行 [Socket 示例](../../examples/socket_demo.candle) 和 [WebSocket 示例](../../examples/websocket_demo.candle)，覆盖两种后端的全部客户端与服务端组合。首次安装依赖时可省略 `--offline`。测试只使用本机回环地址。

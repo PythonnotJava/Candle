@@ -5,4 +5,4 @@ import panum.linalg;
 import panum.fft;
 import panum.random;
 
-export { Array, DType, Slice, Stats, TimeSeries, Normalize, LinAlg, LuResult, QrResult, EighResult, SvdResult, EigResult, FFT, Convolve, Filter, Spectrum, SignalGen, Random };
+export { Array, DType, Slice, Stats, TimeSeries, Normalize, SparseBuilder, SparseMatrix, Tridiagonal, Mat, LinAlg, LuResult, QrResult, EighResult, SvdResult, EigResult, FFT, Convolve, Filter, Spectrum, SignalGen, Random };

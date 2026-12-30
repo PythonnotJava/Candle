@@ -1,54 +1,54 @@
+<p align="center"><img src="assets/logo/logo.png" width="112" alt="Candle"></p>
+
 # Candle
 
----
+**English** · [简体中文](README.zh-CN.md) · [Website](https://www.robot-shadow.cn/extend/candle/?lang=en) · [Try Candle](https://www.robot-shadow.cn/extend/candle/docs/?lang=en#hello) · [Windows x64 SDK](https://github.com/Spiritst/Candle/releases/latest/download/Candle-windows-x86_64.zip)
 
-<div align="center">
-  <img src="assets/logo/logo.png" alt="Logo" width="128" />
-</div>
+Candle is a statically typed language for native applications and the web. Its compiler targets LLVM and WebAssembly. Use `parallel` for multicore work, expose documented functions as MCP tools, and share libraries as agent skills.
 
----
+## Run a program
 
-## 🔥 关于 Candle
-
-**Candle**（汉译：**烛**，由"火"和"虫"组成）是一款现代化的多范式编程语言，专注于高性能、低占用、简洁语法和强大的并行计算能力，Candle的函数本身可以作为MCP服务传输。
-
-### 设计理念
-
-> **"Candle语法设计完后，剩下完全由Agent基于Rust实现编译器，基于GPT5.5、GPT5.6SOL、Opus4.8、Opus5、DeepseekV4pro、Grok4.5、Sonnet5、DeepseekV4.1Flash、GPT Astra 6.3这些LLM协作实现"**
-
-> Candle由[RemindAI](https://github.com/PythonnotJava/RemindAI)设计
-
----
-
-### 技术特点
-
-- **LLVM 后端** - 利用 LLVM 生成优化的机器码
-- **垃圾回收** - 自动内存管理，避免内存泄漏
-- **原生编译** - 编译到独立的可执行文件
-- **原生运行时** - 随生成的可执行文件链接。
-- **性能实测** - [Candle、C++ 和 Rust 的单线程与并行基准](benchmarks/native/README.md)
-
----
-
-### Hello, World!
-
-创建 `hello.candle` 文件：
+Extract the [Windows SDK](https://github.com/Spiritst/Candle/releases/latest/download/Candle-windows-x86_64.zip), add its `bin` directory to your PATH and save this program as `hello.candle`. The interpreter runs directly from the SDK. Native builds also require LLVM Clang, the MSVC C++ build tools and the Windows SDK.
 
 ```candle
 int main() {
-    print("Hello, Candle!\n");
+    print("Hello, Candle!");
     return 0;
 }
 ```
 
-⚡ 并行计算特性
+```powershell
+candle run hello.candle --backend interpreter
+candle build hello.candle --release -o hello.exe
+```
 
-Candle 的 `parallel` 关键字让并行编程变得简单：
+For a browser project, see [Web builds](spec/WEB.md). To build the compiler itself, follow the [source build guide](scripts/README.md).
 
-### parallel
+## Packages and skills
+
+A Candle library can double as an agent skill. The YAML header of `SKILL.md` declares its package name, SDK requirements and dependencies. The Markdown body explains when to use it and how to call its API.
+
+Install the libraries your program imports under `<SDK>/pkgs`, or set `CANDLE_LIB` to their parent directory. In a project with `main.candle`, run the following commands to generate a manifest, check installed dependencies and start the program.
+
+```powershell
+candle init
+candle deps
+candle run
+```
+
+The launcher checks installed packages without downloading them. Projects that use only local files and the standard library can omit the manifest.
+
+[Package guide](https://www.robot-shadow.cn/extend/candle/docs/?lang=en#packages) · [Package repository](https://github.com/Spiritst/pkgs) · [Grandeur](https://github.com/Spiritst/grandeur) · [Vitality](https://github.com/Spiritst/vitality) · [cmedia](https://github.com/Spiritst/cmedia)
+
+## Parallel work
+
+A `parallel` block waits for all its sections. When `signal(ready)` finishes, both waiting sections can read the published value while the producer continues. The fourth section can start immediately.
+
+<details>
+<summary>Run the four-section example</summary>
 
 ```candle
-/// 四条数值迭代任务。两个消费者都使用生产者发布的数值，独立任务使用自己的初值。
+/// Each section writes to a separate result.
 final class Result {
     double value = 0.0;
 }
@@ -96,6 +96,32 @@ int main() {
 }
 ```
 
-## 📄 许可证
+</details>
 
-本项目采用 Apache-2.0 许可证 - 详见 [LICENSE](LICENSE) 文件。
+[Interactive examples](https://www.robot-shadow.cn/extend/candle/docs/?lang=en#signals) · [Candle, C++ and Rust benchmarks](benchmarks/native/README.md) · [DevTools](spec/DEVTOOLS.md)
+
+## Functions as MCP tools
+
+Candle uses the function signature and adjacent `///` comments to describe the tool and its parameters. [Run the example](https://www.robot-shadow.cn/extend/candle/docs/?lang=en#mcp) or see the [MCP guide](spec/MCP.md) for serving and wrapping existing functions.
+
+```candle
+/// Add two integers.
+/// @param a First integer
+/// @param b Second integer
+/// @return Sum of the two integers
+@register(timeout: 1000)
+int add(int a, int b) => a + b;
+```
+
+## Project
+
+[RemindAI](https://github.com/PythonnotJava/RemindAI) designed Candle (烛). After the language syntax was designed, AI agents collaborated on the Rust compiler.
+
+<details>
+<summary>Models credited by the project</summary>
+
+GPT5.5, GPT5.6SOL, Opus4.8, Opus5, DeepseekV4pro, Grok4.5, Sonnet5, DeepseekV4.1Flash, GPT Astra 6.3
+
+</details>
+
+[Apache License 2.0](LICENSE)

@@ -26,11 +26,13 @@ candlec run add.candle --mcp --transport stdio
 {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}},"name":"add","arguments":{"a":20,"b":22}}}
 ```
 
-编译上面的加法工具并以 HTTP 方式启动服务。
+以下命令均使用仓库中的[完整示例](../examples/mcp_tools.candle)。它还演示了结构化输入输出、默认参数和进度。
 
 ```powershell
-candlec build add.candle --release --mcp -o add-server.exe
-.\add-server.exe --transport http --host 127.0.0.1 --port 8080
+candlec run examples/mcp_tools.candle
+candlec run examples/mcp_tools.candle --backend interpreter --mcp
+candlec build examples/mcp_tools.candle --release --mcp -o readings.exe
+.\readings.exe --transport http --host 127.0.0.1 --port 8080
 ```
 
 普通运行执行原有 `main()`。服务模式跳过本地入口，只有入口文件显式注册的工具可用。未指定输出名时，构建服务会为产物添加 `-mcp` 后缀。发布版可执行文件直接运行，无需再启动编译器。使用 Sciple 等外部组件时仍要提供其运行依赖。

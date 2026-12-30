@@ -1346,6 +1346,8 @@ pub extern "C" fn candle_rt_async_suspend(
         }
         _ => return false,
     };
+    #[cfg(feature = "devtools")]
+    devtools::suspend(owner, awaited, state);
     candle_rt_future_then(awaited, resume, owner)
 }
 
@@ -1425,6 +1427,8 @@ pub extern "C" fn candle_rt_future_complete(
         }
         _ => return false,
     };
+    #[cfg(feature = "devtools")]
+    devtools::future(future, "Complete", 0);
     scheduler()
         .lock()
         .expect("scheduler lock poisoned")
@@ -1462,6 +1466,8 @@ pub extern "C" fn candle_rt_future_fail(
         }
         _ => return false,
     };
+    #[cfg(feature = "devtools")]
+    devtools::future(future, "Fail", 0);
     scheduler()
         .lock()
         .expect("scheduler lock poisoned")

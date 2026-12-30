@@ -1,6 +1,6 @@
 # Grandeur — Candle GUI 设计规范
 
-当前可运行的 Grandeur Gallery 包含全部控件和 Markdown 预览。查看各页实现及原生窗口回归步骤，请从该示例进入。
+当前可运行的 [Grandeur Gallery](../examples/grandeur/gallery/README.md) 包含全部控件和 Markdown 预览。查看各页实现及原生窗口回归步骤，请从该示例进入。
 
 ## 0. 定位
 
@@ -132,7 +132,7 @@ Flex 子集，不用约束求解器：
 | M7 | WebView2 控件 | ✅ `lib/widget/webview.candle` + `src/platform/webview.rs` |
 | M8 | 毛玻璃、a11y、多后端 | ✅ 后端可选（Windows 默认 DX12，§33）；✅ a11y（语义树 + UIA，§32）；✅ Mica/Acrylic/深色标题栏/圆角（`platform/mica.rs`，**Win11 才生效**，本机 Win10 已验证 `backdrop_supported()==false`） |
 | M9 | 媒体 + 系统级服务 | ✅ 位图（PNG / JPEG / WebP / SVG）`engine/image.rs` + `lib/widget/image.candle`；✅ 系统托盘 `platform/tray.rs` + `lib/framework/tray.candle` |
-| M10 | 动图 / 视频 / 音频 | ✅ 动图（GIF / 动画 WebP）`engine/anim.rs` + `lib/widget/animated.candle`；✅ 视频帧 + 音频波形 `engine/media.rs`（走 ffmpeg）+ `lib/widget/video.candle` / `lib/widget/audiowave.candle`；✅ 关窗隐藏到托盘 |
+| M10 | 动图 / 视频 / 音频 | ✅ 动图（GIF / 动画 WebP）`engine/anim.rs` + `lib/widget/animated.candle`；✅ 视频帧 + 音频波形 `engine/media.rs`（系统视频解码与 Candle Media）+ `lib/widget/video.candle` / `lib/widget/audiowave.candle`；✅ 关窗隐藏到托盘 |
 
 ## 8. 当前实现（M1 完成）
 
@@ -482,20 +482,15 @@ Grandeur 的 bug，但会让人误判成「Shift 扩选坏了」。
 
 ### 20.2 视频帧
 
-* `engine/media.rs` 调系统里的 `ffmpeg` / `ffprobe`（`env_probe` 确认 PATH 上有）。
-  `probe()` 拿尺寸/时长，`frame_at(path, ms, w, h)` 用 `-ss` 精确定位 + 缩放到
-  目标尺寸，输出 rawvideo RGBA 直接灌进 `ImageSystem`。
-* **按需取帧**，不是一次解完（那样内存会炸）。`lib/widget/video.candle` 的 `Video`
-  控件：`seekTo(ms)` 换时刻，换的时候才去抽一帧（几十毫秒）。
-  适合做封面 / 拖进度条预览 / 慢速帧，**不适合当播放器**（那要自己写解码循环）。
-* 没有 ffmpeg 时返回明确错误（控件画占位底，不崩）。
+* Windows 使用 Media Foundation 读取本地文件，按时间戳定位到关键帧并向前解码，按旋转方向和像素行跨度转换为 RGBA，再双线性缩放至目标尺寸。浏览器使用 HTML Video 和 Canvas。
+* `Video.seekTo(ms)` 可用于封面、时间线和拖动预览。控件按路径、时间、尺寸复用帧，最多保留 8 帧和约 800 万逻辑像素。单帧超过预算时只留这一帧。销毁单个控件不会使共享帧失效，`Video.clearCache()` 会主动释放缓存。
+* 文件缺失或系统不支持对应编码时显示占位并设置 `error`。预览不启动播放循环或音频输出。
 
 ### 20.3 音频波形
 
-* `waveform(path, buckets)`：`ffmpeg -ac 1 -ar 4000 -f f32le` 解成单声道低频
-  采样，按桶取**峰值**（max abs）。波形图要的是包络，不是每个采样点。
-* `lib/widget/audiowave.candle` 的 `AudioWave`：`buckets` 根竖条 + 可选进度竖线。
-  解一次存起来，之后每帧照着峰值画。
+* `AudioWave(path)` 通过 SDK 的 Candle Media 解码音轨，复用 `Audio.waveform` 的逐块峰值算法。浏览器使用 Web Audio。默认 64 桶，控件支持 8 至 4096 桶。
+* 也可以使用 `wave.setPeaks(result.peaks)` 显示提前计算好的包络。绘制时将高密度数据合并到可见列，以保留窄脉冲并避免超出控件边缘。
+* `wave.setSource(path)` 更改音源，`wave.setProgress(fraction)` 绘制进度标记。音源文件被原地替换时调用 `AudioWave.clearCache()` 后重新设置音源。
 
 ### 20.4 关窗最小化到托盘
 
@@ -511,7 +506,7 @@ Grandeur 的 bug，但会让人误判成「Shift 扩选坏了」。
 1. **控件树每帧重建 ⇒ 实例字段活不过一帧**。`Image` / `Avatar` /
    `AnimatedImage` / `Video` / `AudioWave` 的加载结果必须放**静态**字段
    （`static List<...> cacheKeys`）。放实例上就是每帧解一次 ——
-   轻则卡死（每帧起一次 ffmpeg），重则纹理一路累积到 wgpu Out of Memory。
+   轻则卡死（每帧重复解码），重则纹理一路累积到 wgpu Out of Memory。
    加个 `GRANDEUR_TRACE_MEM=1` 的上传计数器能一眼看出是哪一类在涨。
 2. **Candle 里 `when` 是 while，`if` 才是条件**。把条件分支写成 `when` 会
    死循环（`frameAt` 的帧查找、`Tray.poll()` 的分发、缓存查表都踩过）。
@@ -2508,7 +2503,7 @@ import markdown.widget.md_view;
 
 - 移动 77 个 grandeur `.candle`（`abstraction` 10 / `framework` 5 / `widget` 62）与 11 个 markdown `.candle`
 - 批量改写 125 个文件的 `import` 路径（113 + 12）
-- 同步 `pkgs/README.md`、`pkgs/markdown/README.md`、`spec/GUI_SPEC.md`
+- 同步 `pkgs/SKILL.md`、`pkgs/markdown/SKILL.md`、`spec/GUI_SPEC.md`
 - 验证：`examples/grandeur/*.candle` 28/28 `candlec check` 通过；`examples/grandeur/grandeur_markdown.candle` 实跑截图正常（720×480，标题/下标 H₂O·CO₂·CH₄/滚动条）；
   `cargo test -p grandeur --features standalone` 14 passed；`cargo test --workspace --exclude grandeur` rc 0 / 0 failed；`test-e2e.ps1` → All Candle native differential tests passed
 
@@ -3339,7 +3334,7 @@ count: (299,)  id150: (150, '改过的标题', 'new body', 42.5)  id7: (0,)
 integrity: ('ok',)        ← SQLite 官方 PRAGMA integrity_check 通过
 ```
 
-### 49.6 已知限制（写进 `pkgs/sqlite/README.md`）
+### 49.6 已知限制（写进 `pkgs/sqlite/SKILL.md`）
 
 - 写路径**不建溢出链**（> maxLocal 的新行本地部分截断；读路径完整）
 - 不支持 WITHOUT ROWID 表
@@ -3349,9 +3344,9 @@ integrity: ('ok',)        ← SQLite 官方 PRAGMA integrity_check 通过
 
 ### 49.7 文件
 
-- 库：`pkgs/sqlite/lib/**`（12 个 `.candle`）+ `pkgs/sqlite/README.md`
+- 库：`pkgs/sqlite/lib/**`（12 个 `.candle`）+ `pkgs/sqlite/SKILL.md`
 - 示例：`examples/sqlite_demo.candle`
-- `pkgs/README.md` 现有库表补上 `sqlite`
+- `pkgs/SKILL.md` 现有库表补上 `sqlite`
 
 ## 50. `pkgs/sqlite` 的第二层：SQL 引擎（2026-12-27）
 

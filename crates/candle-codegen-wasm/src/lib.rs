@@ -162,6 +162,7 @@ fn needs_pool(module: &Module, live: &HashSet<String>) -> bool {
                         | I::ParallelForRun { .. }
                         | I::ArrayParallelMap { .. }
                         | I::ArrayParallelReduce { .. }
+                        | I::ArrayFastMatmul { .. }
                         | I::ArrayMatmul { .. } => true,
                         I::StdCall { symbol, .. } => symbol.starts_with("candle_rt_parallel_"),
                         _ => false,

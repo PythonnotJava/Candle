@@ -1,0 +1,50 @@
+---
+# 复制为 SKILL.md，替换双花括号中的占位符。按需取消注释并改写示例值。
+name: "{{skill_name}}"          # 与 Skill 分发目录同名，例如 candle-my-tool
+description: "{{description}}"  # 说明能做什么、何时使用
+# license: "MIT"
+# compatibility: "Windows x64，需要 Windows Media Foundation。"
+metadata:
+  # 包名保留 Candle 的导入写法，例如 my_tool。
+  format: "1"             # 清单格式
+  package: "{{package}}"
+  sdk: "{{sdk}}"          # 例如 >=0.1.2 <0.2.0
+
+  # version: "0.1.0"     # 仅发行库按需声明，普通项目省略
+
+  # 项目信息与支持平台，按实际情况填写或删除。
+  author: "Your Name"
+  repository: "https://github.com/OWNER/REPO"
+  homepage: "https://example.org/project"
+  target:
+    - windows
+    - web
+
+  # 以下包名仅作示例。每个直接依赖写一次，标准库和本包子模块无需声明。
+  # 没有第三方依赖时可省略 dependencies 或写成 dependencies: {}。
+  dependencies:
+    pkg_name1: ">=0.1.1 <0.2.0"
+    pkg_name2: ">=0.1.1"
+    pkg_name3: "<0.2.0"
+    pkg_name4: ^1.2.0          # 也可写成 "^1.2.0"
+    pkg_name5: ^any            # 任意稳定版本
+    pkg_name6: "../pkg_name6"  # 指向本地包根目录
+    pkg_name7: "git:https://github.com/OWNER/REPO.git#v1.0.0"
+
+  # 可选。按平台和架构指定链接用的静态库，路径相对包根目录。
+  # native:
+  #   windows-x64: "bin/{{package}}.lib"
+
+  # 可选。入口文件中直接声明 @register 或 @registerWrapper 函数。
+  # mcp:
+  #   entry: "tools/mcp.candle"
+  #   transport: stdio         # 默认 stdio，也可选 http
+---
+
+# 目录索引
+
+<!-- candle:tree:start -->
+```text
+{{directory_tree}}
+```
+<!-- candle:tree:end -->

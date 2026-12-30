@@ -420,17 +420,17 @@ function createWasm() {
   return {};
 }
 var ASM_CONSTS = {
-  17896: () => {
+  18024: () => {
     Module["candlePending"] = true;
   },
-  17930: $0 => {
+  18058: $0 => {
     Module["candleComplete"]($0);
   },
-  17964: $0 => {
+  18092: $0 => {
     const api = Module["cwWeb"];
     api.guard(() => api.get($0).cancel());
   },
-  18036: ($0, $1) => {
+  18164: ($0, $1) => {
     const jobs = Module["cwComputeJobs"];
     const cancel = jobs && jobs.get($1);
     if (cancel) {
@@ -438,40 +438,40 @@ var ASM_CONSTS = {
       jobs.set($0, cancel);
     }
   },
-  18172: $0 => {
+  18300: $0 => {
     if (Module["cwPool"]) Module["cwPool"].resize($0);
   },
-  18227: () => {
+  18355: () => {
     const data = Module["cwInput"];
     Module["cwInput"] = null;
     return Module["cwWeb"].store(data);
   },
-  18325: ($0, $1) => {
+  18453: ($0, $1) => {
     Module["cwResult"] = GROWABLE_HEAP_U8().slice($0, $0 + $1);
   },
-  18377: $0 => {
+  18505: $0 => {
     if (!Module["cwProgress"]) return 0;
     Module["cwProgress"]($0);
     return 1;
   },
-  18454: () => (Module["candleArgs"] || []).length,
-  18502: $0 => Module["cwWeb"].string($0 ? Module["candleArgs"][$0 - 1] : "candle"),
-  18581: $0 => Module["cwWeb"].get($0).byteLength,
-  18628: $0 => {
+  18582: () => (Module["candleArgs"] || []).length,
+  18630: $0 => Module["cwWeb"].string($0 ? Module["candleArgs"][$0 - 1] : "candle"),
+  18709: $0 => Module["cwWeb"].get($0).byteLength,
+  18756: $0 => {
     Module["cwWeb"].drop($0);
   },
-  18658: ($0, $1) => {
+  18786: ($0, $1) => {
     const api = Module["cwWeb"];
     GROWABLE_HEAP_U8().set(api.get($0), $1);
     api.drop($0);
   },
-  18734: $0 => {
+  18862: $0 => {
     Module["cwWeb"].drop($0);
   },
-  18764: $0 => {
+  18892: $0 => {
     Module["cwWeb"].drop($0);
   },
-  18794: $0 => {
+  18922: $0 => {
     const api = Module["cwWeb"];
     const result = api.get($0);
     const body = result.body;
@@ -2114,7 +2114,7 @@ var _emscripten_stack_set_limits = (a0, a1) => (_emscripten_stack_set_limits = w
 var __emscripten_stack_restore = a0 => (__emscripten_stack_restore = wasmExports["_emscripten_stack_restore"])(a0);
 var __emscripten_stack_alloc = a0 => (__emscripten_stack_alloc = wasmExports["_emscripten_stack_alloc"])(a0);
 var _emscripten_stack_get_current = () => (_emscripten_stack_get_current = wasmExports["emscripten_stack_get_current"])();
-var ___stack_pointer = Module["___stack_pointer"] = 4243536;
+var ___stack_pointer = Module["___stack_pointer"] = 4243664;
 var calledRun;
 dependenciesFulfilled = function runCaller() {
   if (!calledRun) run();

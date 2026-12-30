@@ -298,6 +298,56 @@ Array *candle_array_matmul(Array *a, Array *b) {
     return transform((Transform){.a = a, .b = b, .out = out, .op = MATMUL},
                      (uint64_t)out->length * a->shape[1], PARALLEL_THRESHOLD);
 }
+// Work on private copies. A and B may alias each other or be shared across workers.
+Array *candle_array_solve(Array *a, Array *b) {
+    if (!a || a->rank != 2 || a->shape[0] != a->shape[1])
+        return array_error("expected a square matrix");
+    if (!b || (b->rank != 1 && b->rank != 2) || b->shape[0] != a->shape[0])
+        return array_error("incompatible right-hand side");
+    size_t n = a->shape[0], width = b->rank == 1 ? 1 : b->shape[1];
+    Array *u = candle_array_copy(a), *x = candle_array_copy(b);
+    if (!u || !x) return NULL;
+    for (size_t i = 0; i < u->length; i++)
+        if (!isfinite(sample(u, i))) return array_error("non-finite linear system");
+    for (size_t i = 0; i < x->length; i++)
+        if (!isfinite(sample(x, i))) return array_error("non-finite linear system");
+    for (size_t k = 0; k < n; k++) {
+        size_t p = k;
+        for (size_t i = k+1; i < n; i++)
+            if (fabs(sample(u,i*n+k)) > fabs(sample(u,p*n+k))) p = i;
+        double diag = sample(u,p*n+k);
+        if (diag == 0.0 || !isfinite(diag)) return array_error("singular or non-finite matrix");
+        if (p != k) {
+            for (size_t j = k; j < n; j++) {
+                double t = sample(u,p*n+j);
+                put(u,p*n+j,sample(u,k*n+j)); put(u,k*n+j,t);
+            }
+            for (size_t j = 0; j < width; j++) {
+                double t = sample(x,p*width+j);
+                put(x,p*width+j,sample(x,k*width+j)); put(x,k*width+j,t);
+            }
+        }
+        for (size_t i = k+1; i < n; i++) {
+            double f = sample(u,i*n+k) / diag;
+            if (!f) continue;
+            for (size_t j = k+1; j < n; j++)
+                put(u,i*n+j,sample(u,i*n+j)-f*sample(u,k*n+j));
+            for (size_t j = 0; j < width; j++)
+                put(x,i*width+j,sample(x,i*width+j)-f*sample(x,k*width+j));
+        }
+    }
+    for (size_t i = n; i-- > 0;) {
+        for (size_t j = 0; j < width; j++) {
+            double v = sample(x,i*width+j);
+            for (size_t k = i+1; k < n; k++) v -= sample(u,i*n+k)*sample(x,k*width+j);
+            v /= sample(u,i*n+i);
+            if (!isfinite(v)) return array_error("non-finite solution");
+            put(x,i*width+j,v);
+        }
+    }
+    return x;
+}
+
 Array *candle_array_convolve(Array *a, Array *b, int64_t mode) {
     if (!a || !b || !b->length || a->rank != b->rank || (a->rank != 1 && a->rank != 2))
         return array_error("invalid convolution inputs");

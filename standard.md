@@ -42,4 +42,4 @@ Map       = 字典
 
 标签从去掉注释前缀后的行首开始，内容可跨行，直到下一个标签。同名标签的内容用换行连接。三个反引号包围的代码块中的标签按普通文本保留。
 
-从[在线手册](https://www.robot-shadow.cn/extend/candle/docs/#docs)下载文档注释示例并查看输出。
+运行 `candlec run examples/documentation.candle` 可查看[完整示例](examples/documentation.candle)。

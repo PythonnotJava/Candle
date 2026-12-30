@@ -2,6 +2,7 @@
 
 use candle_source::Span;
 
+#[cfg_attr(feature = "native-cache", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, PartialEq)]
 pub struct CompilationUnit {
     pub imports: Vec<ImportDeclaration>,
@@ -13,6 +14,7 @@ pub struct CompilationUnit {
 
 /// Bound by source identity, so same-spelled locals, imports and renamed
 /// specializations never share documentation by accident.
+#[cfg_attr(feature = "native-cache", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DocComment {
     /// Name span, or the whole declaration for an unnamed constructor.
@@ -21,6 +23,7 @@ pub struct DocComment {
     pub text: std::sync::Arc<str>,
 }
 
+#[cfg_attr(feature = "native-cache", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, PartialEq)]
 pub struct ImportDeclaration {
     pub path: Vec<Name>,
@@ -29,6 +32,7 @@ pub struct ImportDeclaration {
     pub span: Span,
 }
 
+#[cfg_attr(feature = "native-cache", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, PartialEq)]
 pub enum ImportSelection {
     All,
@@ -36,12 +40,14 @@ pub enum ImportSelection {
     Except(Vec<Name>),
 }
 
+#[cfg_attr(feature = "native-cache", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, PartialEq)]
 pub struct ExportDeclaration {
     pub selection: ExportSelection,
     pub span: Span,
 }
 
+#[cfg_attr(feature = "native-cache", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, PartialEq)]
 pub enum ExportSelection {
     All,
@@ -49,6 +55,7 @@ pub enum ExportSelection {
     Except(Vec<Name>),
 }
 
+#[cfg_attr(feature = "native-cache", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, PartialEq)]
 pub enum Declaration {
     Function(FunctionDeclaration),
@@ -57,6 +64,7 @@ pub enum Declaration {
     Extension(ExtensionDeclaration),
 }
 
+#[cfg_attr(feature = "native-cache", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, PartialEq)]
 pub struct ExtensionDeclaration {
     pub target: TypeRef,
@@ -65,6 +73,7 @@ pub struct ExtensionDeclaration {
     pub span: Span,
 }
 
+#[cfg_attr(feature = "native-cache", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, PartialEq)]
 pub struct TypeAliasDeclaration {
     pub name: Name,
@@ -72,6 +81,7 @@ pub struct TypeAliasDeclaration {
     pub span: Span,
 }
 
+#[cfg_attr(feature = "native-cache", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, PartialEq)]
 pub struct ClassDeclaration {
     pub name: Name,
@@ -85,12 +95,14 @@ pub struct ClassDeclaration {
     pub span: Span,
 }
 
+#[cfg_attr(feature = "native-cache", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Visibility {
     Public,
     Private,
 }
 
+#[cfg_attr(feature = "native-cache", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, PartialEq)]
 pub struct Annotation {
     pub name: Name,
@@ -98,6 +110,7 @@ pub struct Annotation {
     pub span: Span,
 }
 
+#[cfg_attr(feature = "native-cache", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, PartialEq)]
 pub struct FieldDeclaration {
     pub annotations: Vec<Annotation>,
@@ -111,6 +124,7 @@ pub struct FieldDeclaration {
     pub span: Span,
 }
 
+#[cfg_attr(feature = "native-cache", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, PartialEq)]
 pub struct ConstructorDeclaration {
     pub visibility: Visibility,
@@ -122,12 +136,14 @@ pub struct ConstructorDeclaration {
     pub span: Span,
 }
 
+#[cfg_attr(feature = "native-cache", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, PartialEq)]
 pub enum ConstructorParameter {
     Value(Parameter),
     Field { name: Name, span: Span },
 }
 
+#[cfg_attr(feature = "native-cache", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, PartialEq)]
 pub struct MethodDeclaration {
     pub annotations: Vec<Annotation>,
@@ -136,6 +152,7 @@ pub struct MethodDeclaration {
     pub function: FunctionDeclaration,
 }
 
+#[cfg_attr(feature = "native-cache", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FunctionMode {
     Sync,
@@ -144,6 +161,7 @@ pub enum FunctionMode {
     AsyncGenerator,
 }
 
+#[cfg_attr(feature = "native-cache", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, PartialEq)]
 pub struct FunctionDeclaration {
     /// Top-level function attributes. Member attributes live on MethodDeclaration.
@@ -169,6 +187,7 @@ pub struct FunctionDeclaration {
     pub span: Span,
 }
 
+#[cfg_attr(feature = "native-cache", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, PartialEq)]
 pub struct Parameter {
     pub ty: TypeRef,
@@ -179,6 +198,7 @@ pub struct Parameter {
     pub span: Span,
 }
 
+#[cfg_attr(feature = "native-cache", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, PartialEq)]
 pub struct TypeRef {
     pub name: Name,
@@ -192,18 +212,21 @@ pub struct TypeRef {
 /// underscore in a user identifier. Dollar signs are legal in LLVM symbols.
 pub const NULLABLE_TYPE_PREFIX: &str = "$nullable$";
 
+#[cfg_attr(feature = "native-cache", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, PartialEq)]
 pub struct Name {
     pub text: String,
     pub span: Span,
 }
 
+#[cfg_attr(feature = "native-cache", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, PartialEq)]
 pub struct Block {
     pub statements: Vec<Statement>,
     pub span: Span,
 }
 
+#[cfg_attr(feature = "native-cache", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, PartialEq)]
 pub enum Statement {
     Block(Block),
@@ -224,6 +247,7 @@ pub enum Statement {
     Signal(SignalStatement),
 }
 
+#[cfg_attr(feature = "native-cache", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BindingKind {
     Mutable,
@@ -232,6 +256,7 @@ pub enum BindingKind {
     Const,
 }
 
+#[cfg_attr(feature = "native-cache", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, PartialEq)]
 pub struct VariableDeclaration {
     pub binding: BindingKind,
@@ -241,12 +266,14 @@ pub struct VariableDeclaration {
     pub span: Span,
 }
 
+#[cfg_attr(feature = "native-cache", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, PartialEq)]
 pub struct ExpressionStatement {
     pub expression: Expression,
     pub span: Span,
 }
 
+#[cfg_attr(feature = "native-cache", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, PartialEq)]
 pub struct IfStatement {
     pub condition: Expression,
@@ -255,6 +282,7 @@ pub struct IfStatement {
     pub span: Span,
 }
 
+#[cfg_attr(feature = "native-cache", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, PartialEq)]
 pub struct WhenStatement {
     pub condition: Expression,
@@ -262,6 +290,7 @@ pub struct WhenStatement {
     pub span: Span,
 }
 
+#[cfg_attr(feature = "native-cache", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, PartialEq)]
 pub struct ForStatement {
     pub initializer: Option<Box<Statement>>,
@@ -271,6 +300,7 @@ pub struct ForStatement {
     pub span: Span,
 }
 
+#[cfg_attr(feature = "native-cache", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, PartialEq)]
 pub struct ForEachStatement {
     pub is_async: bool,
@@ -281,24 +311,28 @@ pub struct ForEachStatement {
     pub span: Span,
 }
 
+#[cfg_attr(feature = "native-cache", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, PartialEq)]
 pub struct YieldStatement {
     pub value: Expression,
     pub span: Span,
 }
 
+#[cfg_attr(feature = "native-cache", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, PartialEq)]
 pub struct ReturnStatement {
     pub value: Option<Expression>,
     pub span: Span,
 }
 
+#[cfg_attr(feature = "native-cache", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, PartialEq)]
 pub struct ParallelStatement {
     pub sections: Vec<ParallelSection>,
     pub span: Span,
 }
 
+#[cfg_attr(feature = "native-cache", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, PartialEq)]
 pub struct ParallelSection {
     pub delays: Vec<Name>,
@@ -307,6 +341,7 @@ pub struct ParallelSection {
     pub span: Span,
 }
 
+#[cfg_attr(feature = "native-cache", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, PartialEq)]
 pub struct SignalStatement {
     pub name: Name,
@@ -314,12 +349,14 @@ pub struct SignalStatement {
     pub span: Span,
 }
 
+#[cfg_attr(feature = "native-cache", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, PartialEq)]
 pub struct ThrowStatement {
     pub value: Expression,
     pub span: Span,
 }
 
+#[cfg_attr(feature = "native-cache", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, PartialEq)]
 pub struct TryStatement {
     pub body: Block,
@@ -328,6 +365,7 @@ pub struct TryStatement {
     pub span: Span,
 }
 
+#[cfg_attr(feature = "native-cache", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, PartialEq)]
 pub struct CatchClause {
     pub exception_type: Option<TypeRef>,
@@ -336,12 +374,14 @@ pub struct CatchClause {
     pub span: Span,
 }
 
+#[cfg_attr(feature = "native-cache", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, PartialEq)]
 pub enum FormattedStringPart {
     Text(String),
     Expression(Expression),
 }
 
+#[cfg_attr(feature = "native-cache", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, PartialEq)]
 pub enum Expression {
     Integer {
@@ -560,6 +600,7 @@ impl Expression {
     }
 }
 
+#[cfg_attr(feature = "native-cache", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UnaryOperator {
     Not,
@@ -570,6 +611,7 @@ pub enum UnaryOperator {
     PreDecrement,
 }
 
+#[cfg_attr(feature = "native-cache", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PostfixOperator {
     Increment,
@@ -577,6 +619,7 @@ pub enum PostfixOperator {
     NullAssert,
 }
 
+#[cfg_attr(feature = "native-cache", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BinaryOperator {
     Add,
@@ -602,6 +645,7 @@ pub enum BinaryOperator {
     FloorDivide,
 }
 
+#[cfg_attr(feature = "native-cache", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AssignmentOperator {
     Power,

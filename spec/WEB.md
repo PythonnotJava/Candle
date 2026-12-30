@@ -6,14 +6,14 @@
 
 安装 Candle SDK 即可编译 Web 和独立 Wasm。编译过程不需要在 PATH 中安装 Emscripten、LLVM、Python 或 Node.js。SDK 在编译器内携带预编译的运行时、浏览器适配代码与优化器。只有维护者需要修改和重建运行时镜像时才需要额外工具，详见 [后端维护说明](../runtime/web/README.md)。
 
-将下方使用浏览器 API 的按钮程序保存为 `main.candle`，在 SDK 根目录运行以下命令。预览脚本使用 Python 3.9 或以上版本。
+在 SDK 根目录运行以下命令。预览脚本使用 Python 3.9 或以上版本。
 
 ```powershell
-bin\candlec.exe build main.candle --release --target web --threads 4 -o release/web
+bin\candlec.exe build examples/web/showcase.candle --release --target web --threads 4 -o release/web
 python scripts/serve-web.py release/web --port 8765
 ```
 
-浏览器打开 [本地预览](http://127.0.0.1:8765/)，单击按钮可改变文字。也可以直接在线运行 [计数器](https://www.robot-shadow.cn/extend/candle/docs/#web-counter) 和 [交互图表](https://www.robot-shadow.cn/extend/candle/docs/#dashboard)。
+浏览器打开 [本地预览](http://127.0.0.1:8765/)。选择任意曲线，Candle 用共享数组计算 48 条曲线的 24,576 个采样点，随后主线程调用 Canvas 2D 绘制。刷新页面会恢复上次选择。源文件见 [showcase.candle](../examples/web/showcase.candle)。
 
 | 编译选项 | 行为 |
 | --- | --- |
@@ -42,6 +42,16 @@ Future<int> main() async {
 
 入口可以是 `int main()` 或 `Future<int> main() async`。`print` 同时写入开发者控制台和页面的 `#candle-output`。`main` 完成后，DOM 监听器和定时器仍然可用。持久监听器会保留其闭包，移除组件时调用 `remove()` 或取消订阅。更多示例见 [Web 标准库](../lib/web/README.md)。
 
+| 示例 | 重点 |
+| --- | --- |
+| [dom](../examples/web/dom.candle) | 点击事件、Canvas 2D、定时器、localStorage |
+| [dom_fetch](../examples/web/dom_fetch.candle) | 通过 `await Fetch.get()` 读取当前页面 |
+| [dom_json](../examples/web/dom_json.candle) | JSON 路径、精确保留超过 2⁵³ 的整数 |
+| [runtime](../examples/web/runtime.candle) | 闭包、GC、Unicode 字符串、集合、异常消息 |
+| [parallel](../examples/web/parallel.candle) | 信号、原子操作、并行归约、Panum 数组 |
+| [parallel_recovery](../examples/web/parallel_recovery.candle) | 并行错误传递、线程池复用 |
+| [async_await](../examples/async_await.candle) | 定时、嵌套等待和异步异常 |
+
 ## 使用多个 CPU 核心
 
 `--threads 4` 会生成单线程和共享内存两个版本，启动时只加载其中一个。把输出目录原样部署，通过 localhost 或 HTTPS 提供服务。静态服务器要把 `.wasm` 映射到 `application/wasm`。共享内存需要浏览器允许跨源隔离，可使用下列响应头。
@@ -60,23 +70,18 @@ Future<double> job = Web.compute(weighted, [2.5, [1, 2, 3]], timeoutMs:15000);
 double total = await job;
 ```
 
-直接传入函数 只需 `--target web`。编译器根据同步顶层函数签名生成编解码器和 Worker 专用入口。参数按值复制，支持标量、字符串、可空值、列表、映射、数据类、`typed_data` 视图和 `Array<double>`。Worker 可调用 `Web.reportProgress`，页面可设置 `priority`、`onProgress` 或调用 `Web.cancelCompute(job)`。使用 旧式字符串调用 时仍需 `--export sumRange,keepInt`，参数和返回值均为 `int`。未启用跨源隔离时 Worker 内部使用单线程版本。
+[直接传函数的完整示例](../examples/web/compute_typed.candle) 只需 `--target web`。编译器根据同步顶层函数签名生成编解码器和 Worker 专用入口。参数按值复制，支持标量、字符串、可空值、列表、映射、数据类、`typed_data` 视图和 `Array<double>`。Worker 可调用 `Web.reportProgress`，页面可设置 `priority`、`onProgress` 或调用 `Web.cancelCompute(job)`。使用 [旧式字符串调用](../examples/web/compute.candle) 时仍需 `--export sumRange,keepInt`，参数和返回值均为 `int`。未启用跨源隔离时 Worker 内部使用单线程版本。
 
 ### 浏览器标准库
 
-`import web;` 统一提供 DOM、存储、文件、网络、后台任务和设备访问功能。用 `Web.supports("gpu")` 检查 API 可用性，用 `await Web.permission("camera")` 查询当前权限。能力检测不会发起授权。详见 [Web 标准库](../lib/web/README.md) 和 [并行运行时](../runtime/web/parallel.md)。
+`import web;` 统一提供 DOM、存储、文件、网络、后台任务和设备访问功能。用 `Web.supports("gpu")` 检查 API 可用性，用 `await Web.permission("camera")` 查询当前权限。能力检测不会发起授权。详见 [Web 标准库](../lib/web/README.md)、[权限示例](../examples/web/capabilities.candle)、[WebGPU 计算](../examples/web/gpu.candle) 和 [并行运行时](../runtime/web/parallel.md)。
 
 ## 与 JavaScript 互调
 
-将以下两个函数保存为 `math.candle`。导出函数无需定义 `main`。
-
-```candle
-int add(int a, int b) => a + b;
-double mix(double a, double b, double t) => a + (b - a) * t;
-```
+用 [math.candle](../examples/web/math.candle) 创建一个无需入口函数的页面。
 
 ```powershell
-bin\candlec.exe build math.candle --target web --export add,mix --release -o build/web-math
+bin\candlec.exe build examples/web/math.candle --target web --export add,mix --release -o build/web-math
 python scripts/serve-web.py build/web-math --port 8766
 ```
 
@@ -91,14 +96,7 @@ await Candle.done;                   // main 的退出码，无 main 时为 0
 
 直接导出支持 `int`（i64，JavaScript 使用 BigInt）、`double`（f64）、`char` 和 `bool`（i32）、`String`，也允许 `void` 返回值。未捕获的导出异常会触发 Wasm trap。用 `Candle.threads` 查看当前选择的线程数。
 
-保存以下程序为 `strings.candle`。
-
-```candle
-String joinText(String a, String b) => a + b;
-String echoText(String text) => text;
-```
-
-用 `--export joinText,echoText` 编译该文件，在浏览器控制台调用 `Candle.exports.joinText("你好", "，Candle")`。网页适配层自动完成 UTF-8 编解码和临时根的释放。独立模块的字符串参数与返回值是 i32 句柄。宿主先调用 `candle_string_alloc(n)`，将 UTF-8 字节写入返回地址，再调用 `candle_string_adopt(address, n)` 接管缓冲区。通过 `candle_string_bytes(handle)` 和 `candle_string_length(handle)` 读取数据。每次接管参数和取得返回值都分别产生一个引用，即使两次得到相同句柄，也须分别调用 `candle_string_drop(handle)`。
+用 `--export joinText,echoText` 编译 [strings.candle](../examples/web/strings.candle)，在浏览器控制台调用 `Candle.exports.joinText("你好", "，Candle")`。网页适配层自动完成 UTF-8 编解码和临时根的释放。独立模块的字符串参数与返回值是 i32 句柄。宿主先调用 `candle_string_alloc(n)`，将 UTF-8 字节写入返回地址，再调用 `candle_string_adopt(address, n)` 接管缓冲区。通过 `candle_string_bytes(handle)` 和 `candle_string_length(handle)` 读取数据。每次接管参数和取得返回值都分别产生一个引用，即使两次得到相同句柄，也须分别调用 `candle_string_drop(handle)`。
 
 反向调用使用页面明确注册的函数。在生成的 HTML 加载脚本前插入下列脚本，或在自己的宿主页中监听同一事件。重新编译会覆盖自动生成的 `index.html`，自定义脚本请保存在输出目录之外。
 
@@ -131,10 +129,13 @@ Future<int> main() async {
 ## 独立的 .wasm
 
 ```powershell
-bin\candlec.exe build math.candle --target wasm --export add,mix --release -o build/math.wasm
+bin\candlec.exe build examples/web/math.candle --target wasm --export add,mix --release -o build/math.wasm
+bin\candlec.exe run examples/web/host.candle --release -- build/math.wasm
+bin\candlec.exe build examples/async_await.candle --target wasm --release -o build/hello.wasm
+bin\candlec.exe run examples/web/host.candle --release -- build/hello.wasm run
 ```
 
-桌面端可用 [wasm 标准库](../lib/wasm/README.md) 加载产物。模块使用 reactor 约定。实例化后调用一次 `_initialize`，接着可调用导出函数。有入口时调用 `candle_start` 得到 i32 退出码。纯算术示例没有宿主导入，JavaScript 也可以直接加载。
+[host.candle](../examples/web/host.candle) 在桌面端用 [wasm 标准库](../lib/wasm/README.md) 加载产物。模块使用 reactor 约定。实例化后调用一次 `_initialize`，接着可调用导出函数。有入口时调用 `candle_start` 得到 i32 退出码。纯算术示例没有宿主导入，JavaScript 也可以直接加载。
 
 ```js
 const { instance } = await WebAssembly.instantiateStreaming(fetch("math.wasm"), {});
@@ -148,6 +149,14 @@ console.log(instance.exports.add(20n, 22n));
 
 Web 运行时提供对象、字符串、集合、异常、闭包、GC、数值运算、Panum 数组、JSON 和内存中的 `typed_data` 视图与向量。浏览器标准库覆盖文本与二进制 Fetch、分块读取、取消、WebSocket 客户端、文件下载和站点私有文件系统（OPFS）。上传仍按整块字节视图发送。缓冲响应和单个文件限制为 512 MiB。
 
-受浏览器沙箱限制，桌面窗口、任意系统路径、原生动态库、原生 TCP/UDP 和进程接口不能直接在网页中使用。缺失的绑定会在编译时明确报错。[Grandeur](https://github.com/PythonnotJava/grandeur/blob/main/WEB.md) 为浏览器提供独立的绘制与事件绑定。带运行时的模块为全局字段与字面量预留 2 MiB，超出时编译器会报错。
+受浏览器沙箱限制，桌面窗口、任意系统路径、原生动态库、原生 TCP/UDP 和进程接口不能直接在网页中使用。缺失的绑定会在编译时明确报错。Grandeur 仍使用桌面后端。带运行时的模块为全局字段与字面量预留 2 MiB，超出时编译器会报错。
 
-构建和验证步骤见 [SDK 脚本](../scripts/README.md)。
+在安装有 Python Playwright 和 Chrome 的开发机上运行下列测试。也可使用 `--channel chromium` 或 `--channel msedge`。
+
+```powershell
+python -X utf8 scripts/test-web.py --threads 16
+python -X utf8 scripts/test-web-compute.py --threads 8
+python -X utf8 scripts/test-web-io.py --threads 3
+python -X utf8 scripts/test-async.py
+python -X utf8 scripts/test-wasm.py --clang
+```

@@ -1,0 +1,74 @@
+/// Exercise the same viewer and native event loop as the installed executable.
+/// The capture is the deterministic pipeline fixture. All checks run on the UI thread.
+import grandeur.abstraction.ffi;
+import viewer;
+import recording;
+import drawing;
+
+void verify(bool ok,String detail) {
+    if (!ok) {throw StateError(detail);}
+}
+
+void interact(Viewer v) {
+    Capture c=v.data;
+    verify(c.jobs.teams==3 && c.jobs.signals==6 && c.waits.tasks>0,"events");
+    verify(c.costTotal>0 && c.costTotal==c.rootTotal,"inclusive / exclusive time");
+    verify(c.gc.spans.length>0 && c.edges.length>0,"memory samples");
+    for (int mode=0;mode<4;mode++) {
+        v.table.rank(c,mode);
+        verify(v.table.ranks.length==c.costs.length,"sorted list");
+        int previous=9223372036854775807;
+        for (int index in v.table.ranks) {
+            int value=v.table.metric(c.costs[index],mode);
+            verify(value<=previous,"sort order");
+            previous=value;
+        }
+    }
+    Pointer p=v.pointer;
+    p.update(true);
+    p.click=true;p.x=260.0;p.y=85.0;v.header();
+    verify(v.page==2,"tab hit test");
+    p.x=1104.0;p.y=281.0;v.content();
+    verify(v.view.scale==2.0 && v.view.start==0.25,"zoom button");
+    p.down=true;p.x=550.0;p.y=395.0;v.content();
+    p.click=false;p.x=630.0;v.content();
+    verify(v.view.start<0.25 && v.view.start>0.0,"pan");
+    p.down=false;p.wheel=1.0;v.content();
+    verify(v.view.scale>2.0,"cursor zoom");
+    p.wheel=0.0;p.twice=true;v.content();
+    verify(v.view.scale==1.0 && v.view.start==0.0,"double-click reset");
+    p.twice=false;p.click=true;
+    v.go(1);
+    p.x=520.0;p.y=481.0;v.content();
+    verify(v.flame.focus>0 && p.tip!="","flame drill-down");
+    p.x=1150.0;p.y=280.0;v.content();
+    verify(v.flame.focus==0,"flame reset");
+    v.go(3);p.x=170.0;p.y=535.0;v.content();
+    verify(v.table.sub==1,"references tab");
+    v.go(0);
+}
+
+int main() {
+    List<String> args=argv();
+    Viewer v=Viewer();
+    verify(v.read(args[1]),"load trace");
+    verify(!v.read(args[2]) && v.data.jobs.teams==3,"preserve last good trace");
+    verify(v.read(args[1]) && v.errorText=="","reload");
+    grandeur_open_window("Candle DevTools test",1240.0,820.0);
+    int step=0;
+    grandeur_run(lambda() {
+        if (step==0) {
+            v.w=1240.0;v.h=820.0;
+            interact(v);
+        }
+        v.go(step%7);
+        v.draw(true);
+        grandeur_gc_collect();
+        step++;
+        if (step==21) {grandeur_quit();}
+        else {grandeur_request_redraw();}
+    });
+    verify(step==21,"all frames");
+    print("viewer-ok");
+    return 0;
+}

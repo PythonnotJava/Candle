@@ -1,6 +1,6 @@
 # html
 
-The Candle standard library fragment reader for desktop and Web. It builds an inert tree for applications such as Markdown rendering. It does not start a browser, execute scripts, apply CSS or request network resources.
+The Candle standard library fragment reader for desktop and Web. It builds an inert tree for applications such as [Markdown](../../pkgs/markdown/SKILL.md). It does not start a browser, execute scripts, apply CSS or request network resources.
 
 ```candle
 import html;

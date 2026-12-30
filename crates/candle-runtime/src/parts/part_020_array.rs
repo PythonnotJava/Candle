@@ -309,7 +309,9 @@ fn panum_blocks(
     let apply = |(i, chunk): (usize, &[f64])| block(i * PANUM_BLOCK, chunk);
     panum_install(
         data.len(),
-        PANUM_PARALLEL,
+        // Small reductions cost less than scheduling another pool dispatch.
+        // Keep chunk boundaries and merge order identical on both paths.
+        256 * 1024,
         || {
             data.par_chunks(PANUM_BLOCK)
                 .enumerate()
@@ -432,6 +434,23 @@ pub unsafe extern "C" fn candle_array_matmul(
     left: *mut CandleObject,
     right: *mut CandleObject,
 ) -> *mut CandleObject {
+    panum_product(left, right, false)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn candle_array_solve(left: *mut CandleObject, right: *mut CandleObject) -> *mut CandleObject {
+    let a = panum_try!(panum_array(left));
+    let b = panum_try!(panum_array(right));
+    let out = panum_try!(candle_stdlib::panum::solve(&a.shape, &a.snapshot(), &b.shape, &b.snapshot()));
+    panum_new(out, b.shape.to_vec())
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn candle_array_fast_matmul(left: *mut CandleObject, right: *mut CandleObject) -> *mut CandleObject {
+    panum_product(left, right, true)
+}
+
+unsafe fn panum_product(left: *mut CandleObject, right: *mut CandleObject, fast: bool) -> *mut CandleObject {
     let a = panum_try!(panum_array(left));
     let b = panum_try!(panum_array(right));
     let ([m, k], [other, n]) = (a.shape.as_slice(), b.shape.as_slice()) else {
@@ -442,7 +461,8 @@ pub unsafe extern "C" fn candle_array_matmul(
     }
     let shape = vec![*m, *n];
     panum_try!(panum_size(&shape));
-    let data = panum_try!(panum_matrix::matmul(
+    let product = if fast { panum_matrix::fast_matmul } else { panum_matrix::matmul };
+    let data = panum_try!(product(
         &a.snapshot(),
         &b.snapshot(),
         *m as usize,

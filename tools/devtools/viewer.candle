@@ -1,0 +1,323 @@
+import grandeur.abstraction.ffi;
+import recording;
+import binary;
+import drawing;
+import charts;
+import tables;
+
+String tabTitle(int page) {
+    if (page==0) {return "概览";}
+    if (page==1) {return "函数";}
+    if (page==2) {return "并行";}
+    if (page==3) {return "内存";}
+    if (page==4) {return "异步";}
+    if (page==5) {return "帧分析";}
+    return "体积";
+}
+
+void summaryLine(double x,double y,double w,String title,String value) {
+    txt(title,x,y,Theme.soft);
+    right(value,x+w,y,Theme.text);
+}
+
+final class Viewer {
+    Capture data=Capture();
+    Pointer pointer=Pointer();
+    Inspector table=Inspector();
+    Viewport view=Viewport();
+    Flame flame=Flame();
+    int page=0;
+    double w=1240.0;
+    double h=820.0;
+    String errorText="";
+    bool exportNow=false;
+    bool openNow=false;
+    bool loaded=false;
+
+    bool read(String path) {
+        Capture next=Capture();
+        try {
+            String suffix=path.toLowerCase();
+            if (suffix.endsWith(".exe") || suffix.endsWith(".dll")) {readImage(next,path);}
+            else {next.load(path);}
+        } catch (error) {
+            this.errorText="无法读取文件，请选择完整的 .ctrace 记录或 Windows 程序。";
+            return false;
+        }
+        this.errorText="";
+        this.data=next;
+        this.loaded=true;
+        this.go(next.image?6:0);
+        return true;
+    }
+
+    void go(int page) {
+        this.page=this.data.image?6:page.clamp(0,6);
+        this.table.reset();
+        this.view.reset();
+        this.flame.focus=0;
+    }
+
+    void keys() {
+        for (int i=0;i<grandeur_key_count();i++) {
+            String key=grandeur_key_at(i);
+            if (key=="o" || key=="O") {this.openNow=true;}
+            if (key=="s" || key=="S") {this.exportNow=this.loaded;}
+            if (key=="Home") {this.go(this.page);}
+            if (key=="PageUp") {this.table.scroll-=6;}
+            if (key=="PageDown") {this.table.scroll+=6;}
+            if (key=="ArrowLeft") {this.go((this.page+6)%7);}
+            if (key=="ArrowRight") {this.go((this.page+1)%7);}
+            if (key=="Escape") {this.errorText="";this.go(0);}
+            int num=key.toIntOr(0);
+            if (num>=1 && num<=7) {this.go(num-1);}
+        }
+    }
+
+    void header() {
+        Pointer p=this.pointer;
+        Capture c=this.data;
+        box(0.0,0.0,this.w,111.0,0.0,Theme.panel);
+        mark(29.0,16.0);
+        textAt("Candle",62.0,31.0,20.0,Theme.text,1);
+        textAt("DevTools",138.0,31.0,20.0,Theme.soft,0);
+        box(250.0,20.0,1.0,22.0,0.0,Theme.edge);
+        if (this.loaded) {
+            dot(274.0,31.0,4.0,Theme.mint);
+            clipped(c.image?c.name:c.name+".candle",288.0,31.0,this.w-610.0,Theme.text);
+            if (p.button("保存视图",this.w-233.0,31.0,94.0,false)) {this.exportNow=true;}
+        }
+        if (p.button("打开文件",this.w-129.0,31.0,102.0,true)) {this.openNow=true;}
+        rule(0.0,62.0,this.w);
+        rule(0.0,110.0,this.w);
+        for (int i=0;i<7;i++) {
+            double left=23.0+i*97.0;
+            bool over=(!c.image || i==6) && p.hit(left,64.0,90.0,46.0);
+            if (over && this.loaded) {
+                grandeur_cursor("pointer");
+                if (p.click) {this.go(i);}
+            }
+            bool current=i==this.page;
+            if (over && !current) {box(left,69.0,90.0,33.0,6.0,Theme.raised);}
+            center(tabTitle(i),left+45.0,86.0,14.0,current?Theme.mint:(c.image?Theme.muted:Theme.soft),current?1:0);
+            if (current) {box(left+10.0,108.0,70.0,3.0,1.5,Theme.mint);}
+        }
+        if (this.loaded) {
+            String info=c.focused?"指定函数":(c.timed?"完整计时":"仅时间线");
+            right(c.image?"静态分析    /    Windows PE":info+"    /    "+c.events.toString()+" 个事件",this.w-29.0,86.0,Theme.muted);
+        }
+    }
+
+    void cards() {
+        Capture c=this.data;
+        double size=(this.w-92.0)/4.0;
+        double step=size+12.0;
+        double x=28.0;
+        double y=131.0;
+        if (this.page==2) {
+            card(x,y,size,"并行任务组",c.jobs.teams.toString(),"含嵌套任务组",Theme.sky);
+            card(x+step,y,size,"执行区段",c.jobs.tasks.toString(),"Section 与分块范围",Theme.mint);
+            card(x+2.0*step,y,size,"信号发布",c.jobs.signals.toString(),"Signal",Theme.lilac);
+            card(x+3.0*step,y,size,"最长记录",duration(c.jobs.peak),"含任务组汇合",Theme.amber);
+        } else if (this.page==3) {
+            card(x,y,size,"对象分配",c.allocated.toString(),"驻留峰值  "+c.peak.toString(),Theme.sky);
+            card(x+step,y,size,"累计回收",c.freed.toString(),c.collections.toString()+" 次垃圾回收",Theme.mint);
+            card(x+2.0*step,y,size,"GC 累计暂停",duration(c.pause),percent(c.pause,c.wall)+"  总耗时占比",Theme.amber);
+            card(x+3.0*step,y,size,"退出前可计量堆",bytesLabel(c.tracked),c.resident.toString()+" 个驻留对象",Theme.lilac);
+        } else if (this.page==4) {
+            card(x,y,size,"创建 Future",c.futures.toString(),"已记录的 Future",Theme.sky);
+            card(x+step,y,size,"等待区间",c.waits.tasks.toString(),"从挂起到恢复",Theme.mint);
+            card(x+2.0*step,y,size,"失败 Future",c.failures.toString(),"含已捕获的失败",Theme.rose);
+            card(x+3.0*step,y,size,"最长记录",duration(c.waits.peak),"包含等待时间",Theme.amber);
+        } else if (this.page==5) {
+            int n=c.frames.spans.length;
+            int avg=n>0 ? c.frameTime~/n : 0;
+            card(x,y,size,"界面回调",n.toString(),"Grandeur",Theme.sky);
+            card(x+step,y,size,"平均回调",duration(avg),"最长  "+duration(c.frames.peak),Theme.mint);
+            card(x+2.0*step,y,size,"超出 16.67 ms",c.slow.toString(),percent(c.slow,n)+"  回调占比",Theme.rose);
+            card(x+3.0*step,y,size,"绘制调用",c.draws.toString(),"常用绘制接口",Theme.lilac);
+        } else if (this.page==6) {
+            int code=0;int resources=0;
+            for (Item part in c.parts) {
+                if (part.name==".text") {code=part.a;}
+                if (part.name==".rsrc") {resources=part.a;}
+            }
+            card(x,y,size,c.image?"文件大小":"采集版程序",bytesLabel(c.binary),c.image?"磁盘上的实际大小":"含性能采集代码",Theme.mint);
+            card(x+step,y,size,"机器码",bytesLabel(code),".text",Theme.sky);
+            card(x+2.0*step,y,size,"资源",bytesLabel(resources),".rsrc",Theme.amber);
+            if (c.image) {card(x+3.0*step,y,size,"PE 分区",(c.parts.length-1).toString(),"不含文件头和附加数据",Theme.lilac);}
+            else {card(x+3.0*step,y,size,"已调用函数",c.costs.length.toString(),"统计范围为当前记录",Theme.lilac);}
+        } else {
+            card(x,y,size,"运行耗时",duration(c.wall),"入口至运行时关闭前",Theme.mint);
+            card(x+step,y,size,"进程 CPU 时间",c.cpu>0?duration(c.cpu):"—","所有线程合计",Theme.sky);
+            card(x+2.0*step,y,size,"峰值工作集",c.rss>0?bytesLabel(c.rss):"—",c.allocated.toString()+" 次对象分配",Theme.lilac);
+            card(x+3.0*step,y,size,"GC 累计暂停",duration(c.pause),c.collections.toString()+" 次垃圾回收",Theme.amber);
+        }
+    }
+
+    void overview(double y,double area) {
+        Capture c=this.data;
+        double w=this.w-56.0;
+        double hh=area*0.54;
+        if (c.jobs.spans.length>0) {this.view.paint(this.pointer,c.jobs,28.0,y,w,hh,false,true);}
+        else if (c.waits.spans.length>0) {this.view.paint(this.pointer,c.waits,28.0,y,w,hh,true,true);}
+        else if (c.frames.spans.length>0) {samples(this.pointer,c,28.0,y,w,hh,true);}
+        else if (c.nodes.length>0) {this.flame.paint(this.pointer,c,28.0,y,w,hh);}
+        else {samples(this.pointer,c,28.0,y,w,hh,false);}
+        double top=y+hh+14.0;
+        double height=area-hh-14.0;
+        double left=w*0.625;
+        panel(28.0,top,left,height);
+        strong("函数热点",48.0,top+26.0);
+        right(c.focused?"自身耗时    /    所选函数占比":"自身耗时    /    全部线程占比",left+8.0,top+26.0,Theme.muted);
+        int rows=integral((height-54.0)/30.0).clamp(0,c.costs.length);
+        if (!c.timed) {small("仅时间线模式不记录函数耗时",48.0,top+80.0);}
+        for (int i=0;i<rows;i++) {
+            Cost f=c.costs[i];
+            double cy=top+64.0+30.0*i;
+            double share=c.costTotal>0?f.own.toDouble()/c.costTotal:0.0;
+            bool over=this.pointer.hit(36.0,cy-14.0,left-16.0,28.0);
+            if (over) {
+                box(36.0,cy-14.0,left-16.0,28.0,5.0,Theme.raised);
+                this.pointer.hint(f.name,f.calls.toString()+" 次    累计 "+duration(f.total));
+                grandeur_cursor("pointer");
+                if (this.pointer.click) {this.go(1);}
+            }
+            textAt((i+1).toString(),49.0,cy,12.0,Theme.muted,0);
+            clipped(c.symbol(f.id),76.0,cy,left*0.39-40.0,Theme.text);
+            trackBar(left*0.40+37.0,cy,left*0.26,6.0,share,colorAt(i));
+            right(duration(f.own),left-79.0,cy,Theme.text);
+            right(percent(f.own,c.costTotal),left+8.0,cy,Theme.soft);
+        }
+        double x=42.0+left;
+        double rw=w-left-14.0;
+        panel(x,top,rw,height);
+        strong("运行摘要",x+20.0,top+26.0);
+        double step=(height-56.0)/5.0;
+        double cy=top+47.0+step*0.5;
+        summaryLine(x+20.0,cy,rw-40.0,"并行任务组",c.jobs.teams.toString());
+        summaryLine(x+20.0,cy+step,rw-40.0,"信号发布",c.jobs.signals.toString());
+        summaryLine(x+20.0,cy+step*2.0,rw-40.0,"异步 Future",c.futures.toString());
+        summaryLine(x+20.0,cy+step*3.0,rw-40.0,"退出前驻留对象",c.resident.toString());
+        summaryLine(x+20.0,cy+step*4.0,rw-40.0,"采集版程序大小",bytesLabel(c.binary));
+    }
+
+    void content() {
+        Capture c=this.data;
+        Pointer p=this.pointer;
+        double x=28.0;
+        double y=254.0;
+        double w=this.w-56.0;
+        double h=this.h-308.0;
+        double top=h*0.5;
+        if (this.page==0) {this.overview(y,h);return;}
+        if (this.page==1) {this.flame.paint(p,c,x,y,w,top);}
+        if (this.page==2) {this.view.paint(p,c.jobs,x,y,w,top,false,false);}
+        if (this.page==4) {this.view.paint(p,c.waits,x,y,w,top,true,false);}
+        if (this.page==3 || this.page==5) {
+            samples(p,c,x,y,w,top,this.page==5);
+            if (this.page==3) {
+                double cy=y+top+25.0;
+                if (p.button("对象类型",x,cy,95.0,this.table.sub==0)) {this.table.reset();}
+                if (p.button("引用关系",x+104.0,cy,95.0,this.table.sub==1)) {this.table.reset();this.table.sub=1;}
+                right("退出前快照   ·   字节数不包含所有原生资源",x+w,cy,Theme.muted);
+                top+=36.0;
+            }
+        }
+        if (this.page==6) {
+            top=132.0;
+            panel(x,y,w,top);
+            strong("文件组成",x+20.0,y+26.0);
+            right((c.image?"磁盘占用":"采集版可执行文件")+"    /    "+c.binary.toString()+" 字节",x+w-20.0,y+26.0,Theme.soft);
+            double cursor=x+20.0;
+            for (int i=0;i<c.parts.length;i++) {
+                Item part=c.parts[i];
+                double length=c.binary>0 ? (w-40.0)*part.a/c.binary : 0.0;
+                box(cursor,y+51.0,length,27.0,1.5,colorAt(i));
+                if (p.hit(cursor,y+51.0,length,27.0)) {
+                    p.hint(part.name,bytesLabel(part.a)+"    "+percent(part.a,c.binary));
+                }
+                cursor+=length;
+                if (i<6) {
+                    double cx=x+24.0+(w-42.0)*i/6.0;
+                    dot(cx,y+104.0,4.0,colorAt(i));
+                    small(part.name,cx+11.0,y+104.0);
+                }
+            }
+        }
+        this.table.paint(p,c,this.page,x,y+top+14.0,w,h-top-14.0);
+    }
+
+    void draw(bool still) {
+        this.w=grandeur_width();
+        this.h=grandeur_height();
+        grandeur_clear_commands();
+        grandeur_background(Theme.base);
+        if (still) {box(0.0,0.0,this.w,this.h,0.0,Theme.base);}
+        if (this.w<750.0 || this.h<630.0) {return;}
+        this.pointer.update(still);
+        if (!still) {this.keys();}
+        this.header();
+        if (!this.loaded) {
+            double x=this.w*0.5;
+            double y=this.h*0.47;
+            for (int i=0;i<29;i++) {
+                double size=9.0+58.0*mathAbs(mathSin(i*0.41)*mathSin(i*0.115));
+                box(x+(i-14)*9.0-2.5,y-62.0-size*0.5,5.0,size,2.5,colorAt(i~/5));
+            }
+            center("打开运行记录或程序",x,y+15.0,25.0,Theme.text,1);
+            center("用下面的命令采集运行数据，也可以直接打开 EXE 或 DLL 查看文件体积。",x,y+58.0,14.0,Theme.soft,0);
+            panel(x-223.0,y+89.0,446.0,56.0);
+            center("candlec profile app.candle --open",x,y+117.0,17.0,Theme.mint,0);
+            if (this.pointer.button("打开文件",x-85.0,y+190.0,170.0,true)) {this.openNow=true;}
+        } else {
+            this.cards();
+            this.content();
+        }
+        rule(0.0,this.h-37.0,this.w);
+        String footer="1 – 7   切换页面       O   打开记录       S   保存视图       Home   复位";
+        if (this.page==1) {footer="点击表头排序   ·   点击火焰图聚焦   ·   自身耗时包含阻塞等待，不代表 CPU 占用";}
+        if (this.data.focused && this.page<=1) {footer="仅对选中的函数计时。自身耗时包括未选中的子调用和等待时间。";}
+        if (this.page==5) {footer="帧耗时只统计 Candle 界面回调，未计入 GPU 完成时间。";}
+        if (this.page==3) {footer="驻留对象包含尚未回收的对象。引用按类型聚合，未计入外部原生内存。";}
+        if (this.data.image) {footer="只读取文件头和分区表，不运行程序。打开 .ctrace 文件即可查看运行数据。";}
+        if (this.errorText!="") {txt(this.errorText,28.0,this.h-18.0,Theme.rose);}
+        else {small(footer,28.0,this.h-18.0);}
+        if (this.loaded) {
+            if (this.data.dropped>0 || this.data.cut) {
+                right("记录不完整   ·   丢弃事件 "+this.data.dropped.toString(),this.w-28.0,this.h-18.0,Theme.amber);
+            } else {
+                right(this.data.image?"PE   /   Static":"Native   /   Release",this.w-28.0,this.h-18.0,Theme.soft);
+            }
+        }
+        this.pointer.tooltip(this.w,this.h);
+    }
+
+    bool save(String path,int width,int height) {
+        if (grandeur_png_begin(width,height,96)==0) {return false;}
+        this.draw(true);
+        return grandeur_png_end(path)!=0;
+    }
+
+    void frame() {
+        this.draw(false);
+        if (this.openNow) {
+            this.openNow=false;
+            String path=grandeur_file_open("打开 Candle 运行记录","Candle Trace / Windows PE\0*.ctrace;*.exe;*.dll");
+            if (path!="") {this.read(path);}
+            grandeur_request_redraw();
+        }
+        if (this.exportNow) {
+            this.exportNow=false;
+            String path=grandeur_file_save("保存视图","PNG\0*.png");
+            if (path!="") {
+                if (!path.toLowerCase().endsWith(".png")) {path=path+".png";}
+                if (!this.save(path,integral(this.w),integral(this.h))) {
+                    this.errorText="保存失败，请检查文件路径或窗口尺寸。";
+                }
+            }
+            grandeur_request_redraw();
+        }
+        grandeur_gc_tick();
+    }
+}

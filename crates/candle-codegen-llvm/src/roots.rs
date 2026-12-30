@@ -7,6 +7,7 @@ use std::collections::HashSet;
 pub(super) struct RootPlan {
     pub(super) values: Vec<bool>,
     pub(super) locals: bool,
+    pub(super) profiled: bool,
 }
 
 impl RootPlan {
@@ -23,6 +24,7 @@ impl RootPlan {
             return Self {
                 values,
                 locals: true,
+                profiled: false,
             };
         }
         let instructions = || function.blocks.iter().flat_map(|block| &block.instructions);
@@ -32,6 +34,7 @@ impl RootPlan {
             return Self {
                 values,
                 locals: false,
+                profiled: false,
             };
         }
         for instruction in instructions() {
@@ -60,6 +63,7 @@ impl RootPlan {
         Self {
             values,
             locals: true,
+            profiled: false,
         }
     }
 }

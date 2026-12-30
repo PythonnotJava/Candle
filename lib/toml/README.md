@@ -17,7 +17,7 @@ int main() {
 }
 ```
 
-接口与错误路径回归见[回归测试](tests/regression.candle)。
+完整可运行示例见[演示](../../examples/toml_demo.candle)，接口与错误路径回归见[回归测试](../../examples/toml_regression.candle)。
 
 ## 门面 API
 
@@ -146,8 +146,9 @@ lib/toml/
 在仓库根目录运行（若 `candlec` 已由当前源码构建，可直接使用 `bin/candlec.exe`）：
 
 ```powershell
-bin/candlec.exe run lib/toml/tests/regression.candle
-bin/candlec.exe run lib/toml/tests/regression.candle --backend native
+bin/candlec.exe run examples/toml_demo.candle
+bin/candlec.exe run examples/toml_regression.candle
+bin/candlec.exe run examples/toml_regression.candle --backend native
 ```
 
 回归测试覆盖值类型、Unicode 与转义、多行字符串、日期时间、点号键、隐式/显式表、嵌套表数组、内联表不可扩展、往返写出、从零构造、修改、文件读写、非法 UTF-8、BOM、深度/字节限制以及大量应拒绝的语法和语义错误。

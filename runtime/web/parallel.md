@@ -76,7 +76,7 @@ int main() {
 candlec build examples/web/compute.candle --target web --release --threads 4 --export sumRange,keepInt -o release/compute
 ```
 
-部署时保留生成的 `compute.js`。直接传递函数名的写法见 compute_typed.candle。此时无需 `--export`，编译器根据签名生成 Worker 入口。成功的任务会复用独立 Wasm 实例，静态状态可能保留。`Web.setComputeWorkers` 控制同时运行的任务数。超时、取消或异常会丢弃受影响的实例。
+部署时保留生成的 `compute.js`。直接传递函数名的写法见 [compute_typed.candle](../../examples/web/compute_typed.candle)。此时无需 `--export`，编译器根据签名生成 Worker 入口。成功的任务会复用独立 Wasm 实例，静态状态可能保留。`Web.setComputeWorkers` 控制同时运行的任务数。超时、取消或异常会丢弃受影响的实例。
 
 字符串调用仅接受 `--export` 明确导出的整数函数，每次调用创建新实例，跨 JavaScript 边界使用 BigInt。两种调用都不会再次运行页面的 `main`。
 
@@ -104,7 +104,7 @@ click.cancel();
 
 安装 Python Playwright 和 Chrome 后，可运行 `python scripts/test-web-compute.py --compiler bin/candlec.exe` 进行端到端回归。可选 `--threads 8` 调整并行度，或用 `--channel chromium` 选择 Playwright 自带的浏览器。
 
-完整示例 包含信号、分块填充数组、整数和浮点归约以及 Panum 的 `parallelMap` 与 `parallelReduce`。成功时依次打印 `parallel-ok`、可用线程数和 `2147450880`。异常恢复示例 检查信号前后抛错、线程异常传递与线程池复用。垃圾回收示例 在同一个并行区域累计分配约 160 MiB 临时数组并校验保留对象。后台计算示例 检查独立 Worker 中的并行归约及大整数往返。
+[完整示例](../../examples/web/parallel.candle) 包含信号、分块填充数组、整数和浮点归约以及 Panum 的 `parallelMap` 与 `parallelReduce`。成功时依次打印 `parallel-ok`、可用线程数和 `2147450880`。[异常恢复示例](../../examples/web/parallel_recovery.candle) 检查信号前后抛错、线程异常传递与线程池复用。[垃圾回收示例](../../examples/web/parallel_gc.candle) 在同一个并行区域累计分配约 160 MiB 临时数组并校验保留对象。[后台计算示例](../../examples/web/compute.candle) 检查独立 Worker 中的并行归约及大整数往返。
 
 在上述示例的浏览器控制台可以检查实际参与计算的 Worker。计数按页面生命周期累计，不含主线程。单线程版本没有计数导出，以下代码会显示 0。
 

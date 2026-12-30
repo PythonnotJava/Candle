@@ -4,16 +4,27 @@
 
 ## 运行第一个页面
 
-带独立 Web 后端的 Candle SDK 已包含浏览器运行时。编译应用只需 `candlec`，无需另装 Emscripten。`import web;` 适用于 `--target web`。独立的 `--target wasm` 模块没有浏览器 DOM。将下文「DOM 与事件」中的完整程序保存为 `dom.candle`，在 Windows 的项目根目录运行。Python 仅用于本地预览。
+带独立 Web 后端的 Candle SDK 已包含浏览器运行时。编译应用只需 `candlec`，无需另装 Emscripten。`import web;` 适用于 `--target web`。独立的 `--target wasm` 模块没有浏览器 DOM。以下命令在 Windows 的项目根目录运行，Python 仅用于本地预览。
 
 ```powershell
-bin\candlec.exe build dom.candle --target web --release -o build/web-dom
+bin\candlec.exe build examples/web/dom.candle --target web --release -o build/web-dom
 python scripts/serve-web.py build/web-dom --port 8080
 ```
 
-打开 [本地预览](http://127.0.0.1:8080/)，在输入框中键入名字，观察问候语如何随输入更新。部署时复制整个输出目录，通过 HTTP 或 HTTPS 加载。
+打开 [http://127.0.0.1:8080/](http://127.0.0.1:8080/)。页面上的按钮会更新点击次数，浏览器本地存储中同步写入 `candle.clicks`。部署时复制整个输出目录，通过 HTTP 或 HTTPS 加载。
 
-[Web 构建与导出](../../spec/WEB.md) · [在线计数器](https://www.robot-shadow.cn/extend/candle/docs/#web-counter) · [交互图表](https://www.robot-shadow.cn/extend/candle/docs/#dashboard)
+- [DOM、Canvas、点击计数和定时器](../../examples/web/dom.candle)
+- [用 async 和 await 读取当前页面](../../examples/web/dom_fetch.candle)
+- [通过 Fetch 解析带 64 位整数的 JSON](../../examples/web/dom_json.candle)
+- [二进制响应、分块迭代和取消](../../examples/web/dom_bytes.candle)
+- [读写浏览器私有文件和下载](../../examples/web/dom_files.candle)
+- [选择并上传本地文件](../../examples/web/dom_upload.candle) 需要同源的 `POST /binary`。
+- [WebSocket 文本和二进制消息](../../examples/web/dom_socket.candle) 需要同源的 `/echo` 回显服务。
+- [直接传函数、接收进度和处理图片切片](../../examples/web/compute_typed.candle)
+- [无弹窗检测浏览器能力](../../examples/web/capabilities.candle)
+- [WebGPU 计算示例](../../examples/web/gpu.candle)
+- [独立 Worker 中的并行求和](../../examples/web/compute.candle) 需要 `--export sumRange,keepInt`。
+- [浏览器自检程序](../../examples/web/dom_checks.candle) 成功时打印 `dom-checks-ok` 并返回 0。
 
 ## 与宿主页交换数据
 
@@ -144,6 +155,15 @@ Future<int> main() async {
 
 `WebSocketClient(url, protocol:"chat")` 发起连接，子协议可省略。请在 `onOpen` 回调中调用 `send(text)` 或 `sendBytes(bytes)`。使用 `onText` 和 `onBytes` 接收完整消息。`bufferedAmount` 可用于判断浏览器仍有多少字节待发送。`onError` 处理连接错误，`onClose` 中可读取 `closeCode` 与 `closeReason`。监听器返回可取消的 `WebSubscription`。调用 `close()` 发起关闭，连接关闭后自动清理监听器。此 API 只提供浏览器客户端。需要服务端配合，浏览器无法开放监听端口。
 
+## 浏览器回归测试
+
+在已安装 Python Playwright 和 Chrome 的环境中运行以下命令。脚本使用标准库在随机回环端口启动 HTTP 与 WebSocket 测试服务，浏览器使用独立临时配置。静态文件服务器无法响应上传和 WebSocket 回显。
+
+```powershell
+python scripts/test-web-io.py --compiler bin/candlec.exe --threads 1
+python scripts/test-web-io.py --compiler bin/candlec.exe --threads 3
+```
+
 ## 主线程与 Web Workers
 
 `Web.compute(函数, [参数])` 在独立 Worker 上执行同步顶层函数，页面可以继续响应输入。编译器根据函数签名检查每个参数并生成对应的 `Future<R>`，无需手写 `--export`。`parallel` 和 `Parallel` 仍保留跨平台的同步汇合语义，Worker 函数内部可以使用 `parallel for`。
@@ -169,7 +189,7 @@ Future<int> main() async {
 ```
 
 ```powershell
-bin\candlec.exe build compute.candle --target web --threads 4 --release -o build/web-compute
+bin\candlec.exe build examples/web/compute_typed.candle --target web --threads 4 --release -o build/web-compute
 python scripts/serve-web.py build/web-compute --port 8080
 ```
 
@@ -239,6 +259,6 @@ Future<int> inspectFile() async {
 }
 ```
 
-WebGPU 计算接口 接受一维分派的 WGSL 计算着色器，入口名为 `main`，第 0 组第 0 个绑定为可读写存储缓冲区。输入字节数须为 4 的正整数倍，返回同样长度的新 `Uint8List`。`Web.supports("gpu")` 为真时，适配器仍可能不可用。实际运行时会请求设备，结束后释放。
+[WebGPU 示例](../../examples/web/gpu.candle) 接受一维分派的 WGSL 计算着色器，入口名为 `main`，第 0 组第 0 个绑定为可读写存储缓冲区。输入字节数须为 4 的正整数倍，返回同样长度的新 `Uint8List`。`Web.supports("gpu")` 为真时，适配器仍可能不可用。实际运行时会请求设备，结束后释放。
 
 这些接口遵守浏览器的来源隔离、权限及设备限制。网页不能通过它们任意读写本机路径、执行系统命令或打开原生 TCP 连接。

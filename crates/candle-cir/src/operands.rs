@@ -116,6 +116,8 @@ impl Instruction {
             | Self::ArrayMax { result, .. }
             | Self::ArrayMin { result, .. }
             | Self::ArrayMatmul { result, .. }
+            | Self::ArraySolve { result, .. }
+            | Self::ArrayFastMatmul { result, .. }
             | Self::ArrayParallelMap { result, .. }
             | Self::ArrayDot { result, .. }
             | Self::ArrayConvolve { result, .. }
@@ -222,6 +224,8 @@ impl Instruction {
             | ArrayMul { left, right, .. }
             | ArrayDiv { left, right, .. }
             | ArrayMatmul { left, right, .. }
+            | ArrayFastMatmul { left, right, .. }
+            | ArraySolve { left, right, .. }
             | ArrayDot { left, right, .. } => {
                 visit(left);
                 visit(right);

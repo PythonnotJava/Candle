@@ -1,6 +1,6 @@
 # Candle MCP 语法示例 · 机台调度
 
-在 [server.candle](server.candle) 中，五个顶层函数通过 `@register` 和 `@registerWrapper` 注册为工具。安装本机 SCIP 9.x 后即可运行求解。只想试用协议时，先用无需 SCIP 的示例。
+在 [server.candle](server.candle) 中，五个顶层函数通过 `@register` 和 `@registerWrapper` 注册为工具。安装本机 SCIP 9.x 后即可运行求解。只想试用协议时，先用[无需 SCIP 的示例](../../../examples/mcp_tools.candle)。
 
 [plant.candle](plant.candle) 是独立的业务库。[local.candle](local.candle) 使用已有的 Candle、`docOf()` 和 Sciple 验证同一个调度过程。有 SCIP 9.x 时，可在仓库根目录直接运行。
 

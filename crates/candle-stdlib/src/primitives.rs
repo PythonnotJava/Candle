@@ -82,6 +82,35 @@ pub const PRIMITIVES: &[Primitive] = &[
     Primitive { name: "stdMcpProgress", symbol: "candle_rt_mcp_progress", params: &[D,D,S], ret: Ret::Void },
     Primitive { name: "stdConsoleTerminal", symbol: "candle_rt_std_console_terminal", params: &[I], ret: Ret::Bool },
     Primitive { name: "stdConsoleColor", symbol: "candle_rt_std_console_color", params: &[B], ret: Ret::Bool },
+    // pkgs/cpu: feature detection, SIMD reductions and 64-bit operations.
+    Primitive { name: "stdCpuArch", symbol: "candle_rt_cpu_arch", params: &[], ret: Ret::String },
+    Primitive { name: "stdCpuLogicalCores", symbol: "candle_rt_cpu_logical_cores", params: &[], ret: Ret::Int },
+    Primitive { name: "stdCpuFeatures", symbol: "candle_rt_cpu_features", params: &[], ret: Ret::StringList },
+    Primitive { name: "stdCpuHas", symbol: "candle_rt_cpu_has", params: &[S], ret: Ret::Bool },
+    Primitive { name: "stdCpuBackend", symbol: "candle_rt_cpu_backend", params: &[], ret: Ret::String },
+    Primitive { name: "stdCpuLanes", symbol: "candle_rt_cpu_lanes", params: &[], ret: Ret::Int },
+    Primitive { name: "stdCpuSum", symbol: "candle_rt_cpu_sum", params: &[Param::DoubleList], ret: Ret::Double },
+    Primitive { name: "stdCpuNonzeroIndices", symbol: "candle_rt_cpu_nonzero_indices", params: &[Param::DoubleList], ret: Ret::IntList },
+    Primitive { name: "stdCpuDot", symbol: "candle_rt_cpu_dot", params: &[Param::DoubleList, Param::DoubleList], ret: Ret::Double },
+    Primitive { name: "stdCpuSquaredDistance", symbol: "candle_rt_cpu_squared_distance", params: &[Param::DoubleList, Param::DoubleList], ret: Ret::Double },
+    Primitive { name: "stdCpuAdd", symbol: "candle_rt_cpu_add", params: &[Param::DoubleList, Param::DoubleList], ret: Ret::DoubleList },
+    Primitive { name: "stdCpuSub", symbol: "candle_rt_cpu_sub", params: &[Param::DoubleList, Param::DoubleList], ret: Ret::DoubleList },
+    Primitive { name: "stdCpuMul", symbol: "candle_rt_cpu_mul", params: &[Param::DoubleList, Param::DoubleList], ret: Ret::DoubleList },
+    Primitive { name: "stdCpuDiv", symbol: "candle_rt_cpu_div", params: &[Param::DoubleList, Param::DoubleList], ret: Ret::DoubleList },
+    Primitive { name: "stdCpuScale", symbol: "candle_rt_cpu_scale", params: &[Param::DoubleList, D], ret: Ret::DoubleList },
+    Primitive { name: "stdCpuAxpy", symbol: "candle_rt_cpu_axpy", params: &[Param::DoubleList, D, Param::DoubleList], ret: Ret::DoubleList },
+    Primitive { name: "stdCpuFill", symbol: "candle_rt_cpu_fill", params: &[I, D], ret: Ret::DoubleList },
+    Primitive { name: "stdCpuAbs", symbol: "candle_rt_cpu_abs", params: &[Param::DoubleList], ret: Ret::DoubleList },
+    Primitive { name: "stdCpuSqrt", symbol: "candle_rt_cpu_sqrt", params: &[Param::DoubleList], ret: Ret::DoubleList },
+    Primitive { name: "stdCpuClamp", symbol: "candle_rt_cpu_clamp", params: &[Param::DoubleList, D, D], ret: Ret::DoubleList },
+    Primitive { name: "stdCpuPopCount", symbol: "candle_rt_cpu_pop_count", params: &[I], ret: Ret::Int },
+    Primitive { name: "stdCpuLeadingZeros", symbol: "candle_rt_cpu_leading_zeros", params: &[I], ret: Ret::Int },
+    Primitive { name: "stdCpuTrailingZeros", symbol: "candle_rt_cpu_trailing_zeros", params: &[I], ret: Ret::Int },
+    Primitive { name: "stdCpuRotateLeft", symbol: "candle_rt_cpu_rotate_left", params: &[I, I], ret: Ret::Int },
+    Primitive { name: "stdCpuRotateRight", symbol: "candle_rt_cpu_rotate_right", params: &[I, I], ret: Ret::Int },
+    Primitive { name: "stdCpuReverseBits", symbol: "candle_rt_cpu_reverse_bits", params: &[I], ret: Ret::Int },
+    Primitive { name: "stdCpuByteSwap", symbol: "candle_rt_cpu_byte_swap", params: &[I], ret: Ret::Int },
+
     // Synchronous parallel regions. The worker team joins before returning.
     Primitive { name: "stdParallelMaxWorkers", symbol: "candle_rt_parallel_max_workers", params: &[], ret: Ret::Int },
     Primitive { name: "stdParallelForRange", symbol: "candle_rt_parallel_for_range", params: &[I, I, I, Param::IntTask], ret: Ret::Void },
@@ -279,6 +308,9 @@ pub const PRIMITIVES: &[Primitive] = &[
     Primitive { name: "httpStreamStartToken", symbol: "candle_rt_std_http_stream_start_token", params: &[S, S, S, I], ret: Ret::Int },
     Primitive { name: "httpStreamStartGetToken", symbol: "candle_rt_std_http_stream_start_get_token", params: &[S, S, I], ret: Ret::Int },
     Primitive { name: "httpStreamStatus", symbol: "candle_rt_std_http_stream_status", params: &[I], ret: Ret::String },
+
+    // ---------------- sciple package ----------------
+    Primitive { name: "scipleSolveJson", symbol: "candle_rt_sciple_solve", params: &[S], ret: Ret::String },
 
     // ---------------- XML package ----------------
     Primitive { name: "stdXmlOpen", symbol: "candle_rt_xml_open", params: &[S, I, I, I, I], ret: Ret::Int },

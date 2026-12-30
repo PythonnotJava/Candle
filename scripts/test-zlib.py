@@ -15,7 +15,7 @@ LIB = SDK / "lib" / "zlib"
 
 def execute(directory, *args, stress=False):
     """Use an independent project with no installed third-party packages."""
-    env = dict(os.environ, CANDLE_ROOT=str(SDK), CANDLE_LIB=str(directory / "empty"))
+    env = dict(os.environ, CANDLE_LIB=str(directory / "empty"))
     if stress:
         env["CANDLE_GC_STRESS"] = "1"
     result = subprocess.run(args, cwd=directory, env=env, capture_output=True, timeout=120)

@@ -3,7 +3,7 @@
 use std::{
     env, fs,
     path::{Path, PathBuf},
-    process::{Command, Output},
+    process::Command,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,6 +24,7 @@ impl BuildProfile {
 #[derive(Debug, Clone)]
 pub struct NativeToolchain {
     pub clang: PathBuf,
+    clang_identity: String,
     /// Only development builds need Cargo. An installed SDK uses its own archives.
     pub cargo: Option<PathBuf>,
     pub host: String,
@@ -33,11 +34,12 @@ pub struct NativeToolchain {
 impl NativeToolchain {
     pub fn discover(workspace_root: impl Into<PathBuf>) -> Result<Self, String> {
         let workspace_root = workspace_root.into();
-        let clang = discover_executable("CANDLE_CLANG", &["clang", "clang.exe"])?;
-        let cargo = discover_executable("CANDLE_CARGO", &["cargo", "cargo.exe"])?;
+        let (clang, clang_identity) = discover_executable("CANDLE_CLANG", &["clang", "clang.exe"])?;
+        let (cargo, _) = discover_executable("CANDLE_CARGO", &["cargo", "cargo.exe"])?;
         let host = rustc_host(&cargo, &workspace_root)?;
         Ok(Self {
             clang,
+            clang_identity,
             cargo: Some(cargo),
             host,
             workspace_root,
@@ -45,8 +47,10 @@ impl NativeToolchain {
     }
 
     pub fn from_sdk(workspace_root: PathBuf, host: &str) -> Result<Self, String> {
+        let (clang, clang_identity) = discover_executable("CANDLE_CLANG", &["clang", "clang.exe"])?;
         Ok(Self {
-            clang: discover_executable("CANDLE_CLANG", &["clang", "clang.exe"])?,
+            clang,
+            clang_identity,
             cargo: None,
             host: host.to_owned(),
             workspace_root,
@@ -63,12 +67,9 @@ impl NativeToolchain {
             };
         };
         let mut command = Command::new(cargo);
-        command.current_dir(&self.workspace_root).args(["build", "-q", "--release"]);
-        if package == "grandeur" {
-            command.args(["--manifest-path", "pkgs/grandeur/Cargo.toml", "--target-dir", "target"]);
-        } else {
-            command.args(["-p", package]);
-        }
+        command
+            .current_dir(&self.workspace_root)
+            .args(["build", "-q", "--release", "-p", package]);
         run(&mut command, &format!("{package} build"))?;
         Ok(self.workspace_root.join("target/release").join(filename))
     }
@@ -116,8 +117,42 @@ impl NativeToolchain {
     ///
     /// A debug build of a *program* should be debuggable, not 2.5x slower for
     /// reasons that live in a library the author never sees.
-    pub fn build_runtime(&self, _profile: BuildProfile) -> Result<PathBuf, String> {
-        self.library("candle-runtime", runtime_library_name())
+    pub fn build_runtime(&self, profile: BuildProfile) -> Result<PathBuf, String> {
+        self.build_program_runtime(profile, true)
+    }
+
+    /// Use the small archive when no reachable declaration needs audio. Some
+    /// codec lookup tables survive the Windows linker even with dead stripping.
+    /// An older SDK with only the default archive must still work.
+    pub fn build_program_runtime(&self, _profile: BuildProfile, audio: bool) -> Result<PathBuf, String> {
+        let requested = std::env::var("CANDLE_AUDIO_BACKEND").unwrap_or_default();
+        let backend = if !audio && matches!(requested.as_str(), "" | "auto")
+            && self.host.contains("windows")
+            && (self.cargo.is_some() || self.workspace_root.join("bin/audio-system")
+                .join(runtime_library_name()).is_file())
+        {
+            "system"
+        } else {
+            requested.as_str()
+        };
+        let flags: &[&str] = match backend {
+            "" | "auto" => return self.library("candle-runtime", runtime_library_name()),
+            "system" if self.host.contains("windows") => &["--no-default-features"],
+            "portable" => &["--features", "audio-portable"],
+            _ => return Err("CANDLE_AUDIO_BACKEND must be auto, portable or system (Windows only)".into()),
+        };
+        // Keep variants isolated so simultaneous links cannot exchange archives.
+        let Some(cargo) = &self.cargo else {
+            let path = self.workspace_root.join("bin").join(format!("audio-{backend}")).join(runtime_library_name());
+            return path.is_file().then_some(path).ok_or_else(|| format!("missing {backend} audio runtime in this SDK"));
+        };
+        let target = self.workspace_root.join("target").join(format!("audio-{backend}"));
+        let mut command = Command::new(cargo);
+        command.current_dir(&self.workspace_root)
+            .args(["build", "-q", "--release", "-p", "candle-runtime"])
+            .args(flags).arg("--target-dir").arg(&target);
+        run(&mut command, "audio runtime build")?;
+        Ok(target.join("release").join(runtime_library_name()))
     }
 
     /// The WebAssembly archive includes the normal runtime and the JIT adapters.
@@ -126,11 +161,56 @@ impl NativeToolchain {
         self.library("candle-runtime-wasm", archive)
     }
 
+    /// Keep probes out of ordinary executables, even when recording and building concurrently.
+    pub fn build_profile_runtime(&self, wasm: bool) -> Result<PathBuf, String> {
+        let suffix = if wasm { "_wasm" } else { "" };
+        let Some(cargo) = &self.cargo else {
+            let name = if cfg!(windows) { format!("candle_profile{suffix}.lib") }
+                       else { format!("libcandle_profile{suffix}.a") };
+            let path = self.workspace_root.join("bin").join(name);
+            return path.is_file().then_some(path).ok_or_else(|| "missing DevTools runtime in this SDK".into());
+        };
+        let target = self.workspace_root.join("target/devtools");
+        let mut command = Command::new(cargo);
+        command.current_dir(&self.workspace_root)
+            .args(["build", "-q", "--release", "-p", "candle-runtime", "--features",
+                   "candle-runtime/devtools", "--target-dir"]).arg(&target);
+        if wasm { command.args(["-p", "candle-runtime-wasm"]); }
+        run(&mut command, "DevTools runtime build")?;
+        let name = if cfg!(windows) { format!("candle_runtime{suffix}.lib") }
+                   else { format!("libcandle_runtime{suffix}.a") };
+        Ok(target.join("release").join(name))
+    }
+
     /// Builds the GUI toolkit static library. Only called when the program
     /// actually references a `grandeur_*` symbol, so a plain Candle program
     /// never pays for (or links) winit/wgpu.
     pub fn build_grandeur(&self, _profile: BuildProfile) -> Result<PathBuf, String> {
         self.library("grandeur", grandeur_library_name())
+    }
+
+    /// Opt-in Windows software renderer. Keep a distinct Cargo target tree so
+    /// simultaneous full and CPU builds never exchange static archives.
+    pub fn build_grandeur_cpu(&self) -> Result<PathBuf, String> {
+        if !self.host.contains("windows-msvc") {
+            return Err("--grandeur cpu currently requires Windows MSVC".into());
+        }
+        let Some(cargo) = &self.cargo else {
+            let archive = self.workspace_root.join("bin/grandeur_cpu.lib");
+            return if archive.is_file() {
+                Ok(archive)
+            } else {
+                Err("missing bin/grandeur_cpu.lib in this SDK; install the CPU renderer or use --grandeur auto".into())
+            };
+        };
+        let target = self.workspace_root.join("target/grandeur-cpu");
+        let mut command = Command::new(cargo);
+        command.current_dir(&self.workspace_root)
+            .args(["build", "-q", "--release", "-p", "grandeur",
+                   "--no-default-features", "--features", "cpu-only", "--target-dir"])
+            .arg(&target);
+        run(&mut command, "Grandeur CPU build")?;
+        Ok(target.join("release").join(grandeur_library_name()))
     }
 
     pub fn link_executable(
@@ -151,6 +231,20 @@ impl NativeToolchain {
         output: &Path,
         profile: BuildProfile,
     ) -> Result<(), String> {
+        self.link_with_packages(object, runtime, extra, &[], output, profile)
+    }
+
+    /// Package companions remain separate archives so the linker can discard
+    /// unreferenced members. Only the GUI flag requests the GUI subsystem.
+    pub fn link_with_packages(
+        &self,
+        object: &Path,
+        runtime: &Path,
+        extra: Option<&Path>,
+        packages: &[PathBuf],
+        output: &Path,
+        profile: BuildProfile,
+    ) -> Result<(), String> {
         if let Some(parent) = output.parent() {
             if !parent.as_os_str().is_empty() {
                 fs::create_dir_all(parent)
@@ -158,17 +252,14 @@ impl NativeToolchain {
             }
         }
         let mut command = Command::new(&self.clang);
-        command.arg(object).arg(runtime);
+        command.arg(object).args(packages).arg(runtime);
         if let Some(extra) = extra {
             command.arg(extra);
         }
-        // A GUI program carries the Grandeur logo as its executable icon.
-        // `cargo:rustc-link-arg` from the `grandeur` build script only applies
-        // to `grandeur`'s own binaries, so the resource has to be handed to
-        // clang here — this is where a Candle program is actually linked.
-        // Only a GUI program carries the logo; a plain Candle console program
-        // has no use for an icon.
-        if extra.is_some() {
+        // The package icon and Grandeur fallback both own Windows group 1.
+        // A console renderer may carry a package icon without selecting the GUI subsystem.
+        let has_icon = packages.iter().any(|p| p.extension().is_some_and(|x| x == "res"));
+        if extra.is_some() && !has_icon {
             if let Some(icon) = self.grandeur_icon_resource(profile) {
                 command.arg(icon);
             }
@@ -251,15 +342,13 @@ impl NativeToolchain {
         matches!(command.status(), Ok(status) if status.success())
     }
 
+    /// Reuse the probe from discovery, including target and installation path.
+    pub fn clang_identity(&self) -> &str {
+        &self.clang_identity
+    }
+
     pub fn clang_version(&self) -> Result<String, String> {
-        let output = Command::new(&self.clang)
-            .arg("--version")
-            .output()
-            .map_err(|error| format!("failed to run `{}`: {error}", self.clang.display()))?;
-        if !output.status.success() {
-            return Err(format!("clang version query failed with {}", output.status));
-        }
-        Ok(first_line(&output))
+        Ok(self.clang_identity.lines().next().unwrap_or("unknown").to_owned())
     }
 }
 
@@ -441,11 +530,11 @@ fn which_any(candidates: &[String]) -> Option<PathBuf> {
     None
 }
 
-fn discover_executable(variable: &str, candidates: &[&str]) -> Result<PathBuf, String> {
+fn discover_executable(variable: &str, candidates: &[&str]) -> Result<(PathBuf, String), String> {
     if let Some(value) = env::var_os(variable) {
         let path = PathBuf::from(value);
-        if command_works(&path) {
-            return Ok(path);
+        if let Some(identity) = command_identity(&path) {
+            return Ok((path, identity));
         }
         return Err(format!(
             "{variable} points to an unusable executable: {}",
@@ -454,8 +543,8 @@ fn discover_executable(variable: &str, candidates: &[&str]) -> Result<PathBuf, S
     }
     for candidate in candidates {
         let path = PathBuf::from(candidate);
-        if command_works(&path) {
-            return Ok(path);
+        if let Some(identity) = command_identity(&path) {
+            return Ok((path, identity));
         }
     }
     Err(format!(
@@ -464,11 +553,14 @@ fn discover_executable(variable: &str, candidates: &[&str]) -> Result<PathBuf, S
     ))
 }
 
-fn command_works(path: &Path) -> bool {
-    Command::new(path)
-        .arg("--version")
-        .output()
-        .is_ok_and(|output| output.status.success())
+fn command_identity(path: &Path) -> Option<String> {
+    let output = Command::new(path).arg("--version").output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let mut text = output.stdout;
+    text.extend_from_slice(&output.stderr);
+    Some(String::from_utf8_lossy(&text).into_owned())
 }
 
 fn run(command: &mut Command, stage: &str) -> Result<(), String> {
@@ -480,17 +572,6 @@ fn run(command: &mut Command, stage: &str) -> Result<(), String> {
     } else {
         Err(format!("{stage} failed with {status}"))
     }
-}
-
-fn first_line(output: &Output) -> String {
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    stdout
-        .lines()
-        .chain(stderr.lines())
-        .next()
-        .unwrap_or("unknown")
-        .to_owned()
 }
 
 #[cfg(test)]

@@ -23,6 +23,9 @@ candle-bind.workspace = true
 candle-lambda.workspace = true
 
 [target.'cfg(not(all(target_arch = "wasm32", target_os = "unknown")))'.dependencies]
+candle-modules = { workspace = true, features = ["native-cache"] }
+serde = { version = "1", features = ["derive"] }
+sha2 = "0.10"
 candle-interpreter.workspace = true
 candle-codegen-llvm.workspace = true
 candle-toolchain.workspace = true

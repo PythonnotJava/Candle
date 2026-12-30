@@ -464,7 +464,7 @@ fn emit_instruction(
             for (argument, ty) in arguments.iter().zip(parameter_types.iter().skip(1)) { write!(output, ", {} %v{}", llvm_type(*ty), argument).unwrap(); }
             writeln!(output, ")").unwrap();
         }
-        Instruction::ParallelSignal { signal } => {
+        Instruction::ParallelSignal { signal, .. } => {
             writeln!(output, "  call void @candle_rt_parallel_signal(i32 {signal})").unwrap();
         }
         Instruction::ParallelRun { id, tasks, dependencies } => {
@@ -624,6 +624,12 @@ fn emit_instruction(
         }
         Instruction::ArrayMatmul { result, left, right } => {
             writeln!(output, "  %v{result} = call ptr @candle_array_matmul(ptr %v{left}, ptr %v{right})").unwrap();
+        }
+        Instruction::ArraySolve { result, left, right } => {
+            writeln!(output, "  %v{result} = call ptr @candle_array_solve(ptr %v{left}, ptr %v{right})").unwrap();
+        }
+        Instruction::ArrayFastMatmul { result, left, right } => {
+            writeln!(output, "  %v{result} = call ptr @candle_array_fast_matmul(ptr %v{left}, ptr %v{right})").unwrap();
         }
         Instruction::ArrayParallelMap { result, array, closure } => {
             writeln!(
@@ -1094,5 +1100,8 @@ fn emit_root_cleanup(output: &mut String, function: &Function, roots: &RootPlan)
         if rooted {
             writeln!(output, "  call void @candle_rt_gc_remove_root(ptr %rootv{value})").unwrap();
         }
+    }
+    if roots.profiled {
+        output.push_str("  call void @candle_dev_leave()\n");
     }
 }

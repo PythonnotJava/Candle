@@ -1,0 +1,64 @@
+/// Float64 workloads shared with compare.py. Do not time input construction.
+import high_math;
+
+class Decay inherit VectorField {
+    @override
+    Array<double> eval(double t, Array<double> y) {
+        return Array<double>.from_list([-y._get_flat(0)]);
+    }
+}
+
+int main() {
+    List<String> args = argv();
+    String task = args[1];
+    int repeats = args[2].toIntOr(1);
+    if (task == "accuracy") {
+        for (int i=0; i<=100; i++) {
+            double x=i*1.0;
+            print(x.toString()+" "+Special.besselJ(0,x).toString()+" "+Special.erf(x*0.05).toString());
+        }
+        return 0;
+    }
+    Func root = Func.native(lambda(double x) => x.cos()-x);
+    Func curve = Func.native(lambda(double x) => x*x*x.sin());
+    Decay field = Decay();
+    Array<double> initial = Array<double>.ones([1]);
+    int n = task=="matmul" ? 256 : (task=="matmul1024" ? 1024 : 128);
+    Array<double> A = Mat.zeros(n,n);
+    Array<double> b = Array<double>.zeros([n]);
+    for (int i=0; i<n; i++) {
+        double total=0.0;
+        for (int j=0; j<n; j++) {
+            double v=((i*17+j*23+7)%101-50)/128.0;
+            if (i==j) { v=v+n; }
+            A._set_flat(i*n+j,v);
+            total=total+v;
+        }
+        b._set_flat(i,total);
+    }
+    // One warm-up pass, then a batch. Consume each answer.
+    for (int pass=0; pass<2; pass++) {
+        int count=pass==0 ? 1 : repeats;
+        double sum=0.0;
+        int start=now();
+        for(int k=0; k<count; k++) {
+            if (task=="brent") {
+                sum=sum+Roots.brent(root,0.0,1.0,0.000000000001,100);
+            } else if (task=="quad") {
+                sum=sum+Quad.integrateFuncTol(curve,0.0,3.141592653589793,0.0000000001);
+            } else if (task=="solve") {
+                sum=sum+Mat.solve(A,b).sum();
+            } else if (task=="matmul" || task=="matmul1024") {
+                sum=sum+Mat.mul(A,A).sum();
+            } else if (task=="ode") {
+                sum=sum+Ode.dopri5(field,initial,0.0,5.0,0.000000001,0.1).finalValue(0);
+            } else {return 2;}
+        }
+        int elapsed=now()-start;
+        if (pass==1) {
+            print(elapsed);
+            print(sum/count);
+        }
+    }
+    return 0;
+}

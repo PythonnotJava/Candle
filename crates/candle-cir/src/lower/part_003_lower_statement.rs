@@ -209,7 +209,7 @@ impl<'a> FunctionBuilder<'a> {fn lower_statement(&mut self, statement: &Statemen
                     if let Some(&signal) = self.parallel_plans.signals.get(&parallel_plan_key(statement.span)) {
                         // A throw or a failed call must never release consumers.
                         self.propagate_pending_exception_now()?;
-                        self.emit(Instruction::ParallelSignal { signal });
+                        self.emit(Instruction::ParallelSignal { signal, label: statement.name.text.clone() });
                     }
                 }
                 Ok(())

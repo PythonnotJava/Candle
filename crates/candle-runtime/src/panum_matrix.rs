@@ -1,8 +1,11 @@
 //! Parallel row-major f64 kernels. Input dimensions are checked at the FFI boundary.
-//! Each task owns disjoint output rows. Every element visits the inner dimension
-//! in increasing order, independently of how many workers take part.
+//! Tasks own disjoint output rows. The ordered path preserves scalar accumulation
+//! order. The fast path may fuse multiply-adds and sum partial products in tiles.
 
 use rayon::prelude::*;
+#[cfg(target_arch = "x86_64")]
+#[path = "panum_packed.rs"]
+mod packed;
 
 const ROWS: usize = 4;
 const COLS: usize = 8;
@@ -14,6 +17,78 @@ const TRANSPOSE_TILE: usize = 32;
 const MATMUL_MIN_OPS: usize = 4 * 1024 * 1024;
 const DOT_MIN_OPS: usize = 256 * 1024;
 const TRANSPOSE_MIN_ELEMENTS: usize = 128 * 1024;
+
+/// Fast product for LinAlg and Mat. Keep the ordered Array.matmul path
+/// separate for callers that require the exact scalar accumulation order.
+pub(super) fn fast_matmul(
+    a: &[f64],
+    b: &[f64],
+    m: usize,
+    k: usize,
+    n: usize,
+) -> super::ArrayResult<Vec<f64>> {
+    let size = m.checked_mul(n).ok_or("Array size overflow")?;
+    if m.checked_mul(k) != Some(a.len()) || k.checked_mul(n) != Some(b.len()) {
+        return Err("matrix shape mismatch");
+    }
+    if m < 8 || n < 8 || k < 8 || size.saturating_mul(k) < 32768 {
+        return matmul(a, b, m, k, n);
+    }
+    let run = |parallel: bool| {
+        #[cfg(target_arch = "x86_64")]
+        if n % 8 == 0
+            && k >= 32
+            && std::is_x86_feature_detected!("avx2")
+            && std::is_x86_feature_detected!("fma")
+        {
+            return packed::product(a, b, m, k, n, parallel);
+        }
+        let mut result = super::panum_buffer(size)?;
+        result.resize(size, 0.);
+        let workers = if parallel {
+            rayon::current_num_threads()
+        } else {
+            1
+        };
+        let tile = m.div_ceil(workers).next_multiple_of(8).min(m);
+        let apply = |(index, dst): (usize, &mut [f64])| {
+            let start = index * tile * k;
+            let rows = dst.len() / n;
+            // SAFETY: validated dimensions, one non-overlapping output slice
+            // per task. The source buffers are immutable snapshots.
+            unsafe {
+                matrixmultiply::dgemm(
+                    rows,
+                    k,
+                    n,
+                    1.,
+                    a[start..].as_ptr(),
+                    k as isize,
+                    1,
+                    b.as_ptr(),
+                    n as isize,
+                    1,
+                    0.,
+                    dst.as_mut_ptr(),
+                    n as isize,
+                    1,
+                );
+            }
+        };
+        if parallel {
+            result.par_chunks_mut(tile * n).enumerate().for_each(apply);
+        } else {
+            apply((0, &mut result));
+        }
+        Ok(result)
+    };
+    super::panum_install(
+        size.saturating_mul(k),
+        MATMUL_MIN_OPS,
+        || run(true),
+        || run(false),
+    )
+}
 
 pub(super) fn matmul(
     a: &[f64],
@@ -218,6 +293,29 @@ mod tests {
                         "({i},{j}) in {m}x{k}x{n}"
                     );
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn packed_rectangles_match_ordered_product_within_roundoff() {
+        for (m, k, n) in [
+            (0, 3, 2),
+            (3, 0, 2),
+            (65, 33, 31),
+            (171, 191, 193),
+            (57, 263, 312),
+            (139, 84, 1032),
+            (57, 523, 136),
+            (83, 385, 1032),
+        ] {
+            let a = data(m * k);
+            let b = data(k * n);
+            let actual = fast_matmul(&a, &b, m, k, n).unwrap();
+            let expected = matmul(&a, &b, m, k, n).unwrap();
+            assert_eq!(actual.len(), expected.len());
+            for (x, y) in actual.iter().zip(expected) {
+                assert!((x - y).abs() < 1e-10);
             }
         }
     }

@@ -11,7 +11,7 @@ const SLOT: MemArg = MemArg {
 
 pub(super) fn emit(e: &mut Emitter<'_>, i: &I) -> Result<(), String> {
     match *i {
-        I::ParallelSignal { signal } => {
+        I::ParallelSignal { signal, .. } => {
             e.i32(signal as i32);
             e.call("candle_rt_parallel_signal")
         }

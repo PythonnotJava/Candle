@@ -5,7 +5,11 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
+[features]
+native-cache = ["dep:serde", "candle-source/native-cache"]
+
 [dependencies]
+serde = { version = "1", features = ["derive", "rc"], optional = true }
 candle-source.workspace = true
 
 [lib]

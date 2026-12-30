@@ -744,7 +744,10 @@ pub(super) fn emit(e: &mut Emitter<'_>, i: &I) -> Result<(), String> {
         ArraySum { result, array } => invoke(e, "candle_array_sum", &[Get(array)], Set(result)),
         ArrayMin { result, array } => invoke(e, "candle_array_min", &[Get(array)], Set(result)),
         ArrayMax { result, array } => invoke(e, "candle_array_max", &[Get(array)], Set(result)),
-        ArrayMatmul {
+        ArraySolve { result, left, right } => invoke(
+            e, "candle_array_solve", &[Get(left), Get(right)], Set(result),
+        ),
+        ArrayFastMatmul { result, left, right } | ArrayMatmul {
             result,
             left,
             right,

@@ -1,0 +1,85 @@
+/// Tridiagonal LU with adjacent partial pivoting. The factorization owns its
+/// buffers, so the same matrix can be solved against successive time steps.
+final class Tridiagonal {
+    private Array<double> lower;
+    private Array<double> diag;
+    private Array<double> upper;
+    private Array<double> second;
+    private List<int> swap;
+
+    private Tridiagonal(this.lower, this.diag, this.upper, this.second, this.swap) { }
+
+    /// Each off-diagonal has n-1 entries, or n entries with a leading zero
+    /// for the lower diagonal and a trailing zero for the upper diagonal.
+    static Tridiagonal factor(Array<double> lower, Array<double> diag, Array<double> upper) {
+        int n=diag.size;
+        if (diag.ndim!=1 || upper.ndim!=1 || lower.ndim!=1 || n==0 ||
+            (lower.size!=n && lower.size!=n-1) || (upper.size!=n && upper.size!=n-1)) {
+            throw MathRangeError("invalid tridiagonal dimensions");
+        }
+        Array<double> d=diag.copy();
+        Array<double> l=Array<double>.zeros([n]);
+        Array<double> u=Array<double>.zeros([n]);
+        Array<double> extra=Array<double>.zeros([n]);
+        List<int> swaps=[];
+        for (int i=0;i<n-1;i++) {
+            l._set_flat(i,lower._get_flat(lower.size==n ? i+1 : i));
+            u._set_flat(i,upper._get_flat(i));
+        }
+        for (int i=0;i<n-1;i++) {
+            double a=d._get_flat(i);
+            double b=l._get_flat(i);
+            double c=u._get_flat(i);
+            double e=d._get_flat(i+1);
+            if (!a.isFinite || !b.isFinite || !e.isFinite || !c.isFinite) {
+                throw MathRangeError("non-finite tridiagonal entry");
+            }
+            if (a.abs()>=b.abs()) {
+                if (a==0.0) {throw MathRangeError("singular tridiagonal matrix");}
+                double f=b/a;
+                swaps.add(0);
+                l._set_flat(i,f);
+                d._set_flat(i+1,e-f*c);
+            } else {
+                double f=a/b;
+                swaps.add(1);
+                d._set_flat(i,b);
+                l._set_flat(i,f);
+                u._set_flat(i,e);
+                d._set_flat(i+1,c-f*e);
+                if(i+2<n) {
+                    double next=u._get_flat(i+1);
+                    extra._set_flat(i,next);
+                    u._set_flat(i+1,-f*next);
+                }
+            }
+        }
+        double last=d._get_flat(n-1);
+        if (last==0.0 || !last.isFinite) {throw MathRangeError("singular tridiagonal matrix");}
+        return Tridiagonal(l,d,u,extra,swaps);
+    }
+
+    Array<double> solve(Array<double> rhs) {
+        int n=this.diag.size;
+        if (rhs.ndim!=1 || rhs.size!=n) {throw MathRangeError("invalid tridiagonal right-hand side");}
+        Array<double> y=rhs.copy();
+        for(int i=0;i<n-1;i++) {
+            double a=y._get_flat(i);
+            double b=y._get_flat(i+1);
+            double f=this.lower._get_flat(i);
+            if (this.swap[i]==0) {y._set_flat(i+1,b-f*a);}
+            else {y._set_flat(i,b); y._set_flat(i+1,a-f*b);}
+        }
+        for (int i=n-1;i>=0;i--) {
+            double v=y._get_flat(i);
+            if (i+1<n) {v-=this.upper._get_flat(i)*y._get_flat(i+1);}
+            if (i+2<n) {v-=this.second._get_flat(i)*y._get_flat(i+2);}
+            v/=this.diag._get_flat(i);
+            if (!v.isFinite) {throw MathRangeError("non-finite tridiagonal solution");}
+            y._set_flat(i,v);
+        }
+        return y;
+    }
+}
+
+export { Tridiagonal };

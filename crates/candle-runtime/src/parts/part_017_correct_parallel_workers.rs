@@ -160,7 +160,11 @@ fn run_parallel_team<T: Send>(
 ) -> Option<Vec<T>> {
     let region = ParallelRegionGuard::enter();
     let failure = ParallelFailure::new();
+    #[cfg(feature = "devtools")]
+    let team = devtools::team(workers);
     let job = |index| {
+        #[cfg(feature = "devtools")]
+        let _duration = devtools::worker(team.id(), index);
         let _worker = WorkerGuard::enter();
         run(index, &failure)
     };
@@ -199,6 +203,8 @@ fn parallel_run_with_workers(tasks: &[(usize, usize)], workers: usize) -> bool {
             };
             let function: unsafe extern "C" fn(*mut CandleObject) =
                 unsafe { std::mem::transmute(address) };
+            #[cfg(feature = "devtools")]
+            let _task = devtools::scope("Section", index as i64, 0);
             unsafe { function(environment as *mut CandleObject) };
             if candle_rt_exception_has() {
                 failure.record();
@@ -262,6 +268,9 @@ fn parallel_for_with_workers(task: usize, start: i64, end: i64, workers: usize) 
     let workers = workers.min(parallel_range_len(start, end)).max(1);
     let function: unsafe extern "C" fn(i64) = unsafe { std::mem::transmute(task) };
     run_parallel_team(workers, |worker, failure| {
+        // One span per worker, never one probe per loop iteration.
+        #[cfg(feature = "devtools")]
+        let _stride = devtools::scope("Stride", start + worker as i64, workers as i64);
         for index in (start + worker as i64..end).step_by(workers) {
             if failure.is_cancelled() {
                 break;
@@ -430,6 +439,8 @@ fn parallel_fold<T: Send + Copy + Sync>(
         let rank = worker as u64;
         let lo = start.saturating_add_unsigned(rank * span + rank.min(extra));
         let hi = lo.saturating_add_unsigned(span + u64::from(rank < extra));
+        #[cfg(feature = "devtools")]
+        let _range = devtools::scope("Range", lo, hi);
         let mut subtotal = identity;
         for index in lo..hi {
             if failure.is_cancelled() {

@@ -2,6 +2,25 @@
 
 通过 `import net.websocket;` 使用。解释器和原生程序都可以充当客户端或服务端。
 
+## 回环示例
+
+在两个 PowerShell 终端中使用同一端口。先在项目根目录编译并启动服务端，然后在 10 秒内从另一个终端启动客户端。
+
+```powershell
+target/debug/candlec.exe build examples/websocket_demo.candle -o build/websocket_demo.exe
+$env:CANDLE_WS_PORT = "18765"
+$env:CANDLE_WS_ROLE = "server"
+build/websocket_demo.exe
+```
+
+```powershell
+$env:CANDLE_WS_PORT = "18765"
+$env:CANDLE_WS_ROLE = "client"
+target/debug/candlec.exe run examples/websocket_demo.candle --backend interpreter
+```
+
+服务端输出 `websocket-server-ok`，客户端输出 `websocket-client-ok`。示例验证 UTF-8 文本、二进制字节、自动和主动 pong 以及关闭原因。自动化测试可将服务端的 `CANDLE_WS_PORT` 设为 `0`，并用 `CANDLE_WS_READY` 指定写入实际端口的文件。
+
 ## 收发与错误处理
 
 ```candle

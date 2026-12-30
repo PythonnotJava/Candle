@@ -3,10 +3,12 @@
 use std::sync::Arc;
 
 /// Stable identifier assigned to a source file during one compiler session.
+#[cfg_attr(feature = "native-cache", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct FileId(pub u32);
 
 /// Half-open UTF-8 byte range `[start, end)` inside a source file.
+#[cfg_attr(feature = "native-cache", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Span {
     pub file: FileId,

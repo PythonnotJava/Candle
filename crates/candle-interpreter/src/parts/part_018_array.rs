@@ -277,7 +277,16 @@ impl<'a> Interpreter<'a, '_> {
                 numeric_array(Rc::new(result), Rc::from([*cols, *rows]))
             }
             (
-                "_blas_matmul",
+                "_blas_solve",
+                [Value::Array { data: rhs, shape: dims }],
+            ) => {
+                let result = candle_stdlib::panum::solve(
+                    shape, &data.borrow(), dims, &rhs.borrow(),
+                ).map_err(array_range)?;
+                numeric_array(Rc::new(result), dims.clone())
+            }
+            (
+                "_blas_matmul" | "_blas_fast",
                 [
                     Value::Array {
                         data: other,

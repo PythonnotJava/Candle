@@ -1,0 +1,18 @@
+[package]
+name = "candle"
+version = "0.1.2"
+edition = "2021"
+publish = false
+
+# The front end is built independently of the SDK and compiler workspace.
+[workspace]
+
+[dependencies]
+candle-modules = { path = "../../crates/candle-modules" }
+semver = "1"
+serde = { version = "1", features = ["derive"] }
+serde_yaml_ng = "0.10"
+
+[profile.release]
+strip = true
+lto = "thin"

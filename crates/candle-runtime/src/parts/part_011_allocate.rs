@@ -38,6 +38,13 @@ impl Heap {
             payload,
         }));
         self.objects.push(object as usize);
+        #[cfg(feature = "devtools")]
+        {
+            self.profile_peak = self.profile_peak.max(self.objects.len());
+            if matches!(unsafe { &(*object).payload }, ObjectPayload::Future(_)) {
+                devtools::register_future(object);
+            }
+        }
         self.object_set.insert(object as usize);
         self.allocations += 1;
         object
@@ -70,154 +77,162 @@ impl Heap {
             }
             unsafe { (*obj).marked = true };
 
-            match &unsafe { &*obj }.payload {
-                ObjectPayload::String(_)
-                | ObjectPayload::Type { .. }
-                | ObjectPayload::Boxed { .. }
-                | ObjectPayload::HttpResponse { .. }
-                | ObjectPayload::FileHandle { .. }
-                | ObjectPayload::AtomicInt { .. }
-                | ObjectPayload::NativeResource(_) | ObjectPayload::NativeBytes(_) | ObjectPayload::Array(_) => {}  // Array 不包含 GC 引用
-                ObjectPayload::ListIterator { list, .. } => {
-                    worklist.push(*list);
-                }
-                ObjectPayload::StringIterator { string, .. } => {
-                    worklist.push(*string);
-                }
-                ObjectPayload::Generator(frame) => {
-                    let GeneratorData {
-                        current,
-                        current_is_reference,
-                        slots,
-                        reference_mask,
-                        ..
-                    } = frame.as_ref();
-                    Self::trace_frame_slots(slots, *reference_mask, &mut worklist);
-                    if *current_is_reference {
-                        worklist.push(*current as usize as *mut CandleObject);
-                    }
-                }
-                ObjectPayload::Stream(frame) => {
-                    let StreamData {
-                        state,
-                        current,
-                        current_is_reference,
-                        error,
-                        next_request,
-                        awaiting,
-                        slots,
-                        reference_mask,
-                        ..
-                    } = frame.as_ref();
-                    Self::trace_frame_slots(slots, *reference_mask, &mut worklist);
-                    if *current_is_reference {
-                        worklist.push(*current as usize as *mut CandleObject);
-                    }
-                    if *state == StreamState::Failed && !error.is_null() {
-                        worklist.push(*error);
-                    }
-                    if !next_request.is_null() {
-                        worklist.push(*next_request);
-                    }
-                    if !awaiting.is_null() {
-                        worklist.push(*awaiting);
-                    }
-                }
-                ObjectPayload::Future(frame) => {
-                    let FutureData {
-                        state,
-                        value,
-                        value_is_reference,
-                        error,
-                        continuations,
-                        slots,
-                        reference_mask,
-                        awaiting,
-                        ..
-                    } = frame.as_ref();
-                    for continuation in continuations {
-                        worklist.push(continuation.context);
-                    }
-                    Self::trace_frame_slots(slots, *reference_mask, &mut worklist);
-                    if !awaiting.is_null() {
-                        worklist.push(*awaiting);
-                    }
-                    if *state == FutureState::Completed && *value_is_reference {
-                        worklist.push(*value as usize as *mut CandleObject);
-                    }
-                    if *state == FutureState::Failed {
-                        worklist.push(*error);
-                    }
-                }
-                ObjectPayload::Map {
-                    entries,
-                    keys_are_references,
-                    values_are_references,
-                } => {
-                    for (key, value) in entries {
-                        if *keys_are_references {
-                            worklist.push(*key as usize as *mut CandleObject);
-                        }
-                        if *values_are_references {
-                            worklist.push(*value as usize as *mut CandleObject);
-                        }
-                    }
-                }
-                ObjectPayload::Set {
-                    elements,
-                    elements_are_references,
-                } => {
-                    if *elements_are_references {
-                        for value in elements {
-                            worklist.push(*value as usize as *mut CandleObject);
-                        }
-                    }
-                }
-                ObjectPayload::List {
-                    elements,
-                    elements_are_references,
-                } => {
-                    if *elements_are_references {
-                        for value in elements {
-                            worklist.push(*value as usize as *mut CandleObject);
-                        }
-                    }
-                }
-                ObjectPayload::Cell {
-                    value,
-                    value_is_reference,
-                } => {
-                    if *value_is_reference {
-                        worklist.push(*value as usize as *mut CandleObject);
-                    }
-                }
-                ObjectPayload::Closure {
-                    captures,
+            Self::trace_children(unsafe { &(*obj).payload }, &mut worklist);
+        }
+    }
+
+    // Profiling snapshots and the collector must use exactly the same reference masks.
+    #[inline(always)]
+    fn trace_children(payload: &ObjectPayload, worklist: &mut Vec<*mut CandleObject>) {
+        match payload {
+            ObjectPayload::String(_)
+            | ObjectPayload::Type { .. }
+            | ObjectPayload::Boxed { .. }
+            | ObjectPayload::HttpResponse { .. }
+            | ObjectPayload::FileHandle { .. }
+            | ObjectPayload::AtomicInt { .. }
+            | ObjectPayload::NativeResource(_) | ObjectPayload::NativeBytes(_) | ObjectPayload::Array(_) => {}  // Array 不包含 GC 引用
+            ObjectPayload::ListIterator { list, .. } => {
+                worklist.push(*list);
+            }
+            ObjectPayload::StringIterator { string, .. } => {
+                worklist.push(*string);
+            }
+            ObjectPayload::Generator(frame) => {
+                let GeneratorData {
+                    current,
+                    current_is_reference,
+                    slots,
                     reference_mask,
                     ..
-                } => {
-                    for (index, value) in captures.iter().enumerate() {
-                        if index < 64 && (reference_mask & (1u64 << index)) != 0 {
-                            worklist.push(*value as usize as *mut CandleObject);
-                        }
-                    }
+                } = frame.as_ref();
+                Self::trace_frame_slots(slots, *reference_mask, worklist);
+                if *current_is_reference {
+                    worklist.push(*current as usize as *mut CandleObject);
                 }
-                ObjectPayload::Instance {
-                    fields,
+            }
+            ObjectPayload::Stream(frame) => {
+                let StreamData {
+                    state,
+                    current,
+                    current_is_reference,
+                    error,
+                    next_request,
+                    awaiting,
+                    slots,
                     reference_mask,
-                } => {
-                    for (index, value) in fields.iter().enumerate() {
-                        if index < 64 && (reference_mask & (1u64 << index)) != 0 {
-                            worklist.push(*value as usize as *mut CandleObject);
-                        }
+                    ..
+                } = frame.as_ref();
+                Self::trace_frame_slots(slots, *reference_mask, worklist);
+                if *current_is_reference {
+                    worklist.push(*current as usize as *mut CandleObject);
+                }
+                if *state == StreamState::Failed && !error.is_null() {
+                    worklist.push(*error);
+                }
+                if !next_request.is_null() {
+                    worklist.push(*next_request);
+                }
+                if !awaiting.is_null() {
+                    worklist.push(*awaiting);
+                }
+            }
+            ObjectPayload::Future(frame) => {
+                let FutureData {
+                    state,
+                    value,
+                    value_is_reference,
+                    error,
+                    continuations,
+                    slots,
+                    reference_mask,
+                    awaiting,
+                    ..
+                } = frame.as_ref();
+                for continuation in continuations {
+                    worklist.push(continuation.context);
+                }
+                Self::trace_frame_slots(slots, *reference_mask, worklist);
+                if !awaiting.is_null() {
+                    worklist.push(*awaiting);
+                }
+                if *state == FutureState::Completed && *value_is_reference {
+                    worklist.push(*value as usize as *mut CandleObject);
+                }
+                if *state == FutureState::Failed {
+                    worklist.push(*error);
+                }
+            }
+            ObjectPayload::Map {
+                entries,
+                keys_are_references,
+                values_are_references,
+            } => {
+                for (key, value) in entries {
+                    if *keys_are_references {
+                        worklist.push(*key as usize as *mut CandleObject);
+                    }
+                    if *values_are_references {
+                        worklist.push(*value as usize as *mut CandleObject);
                     }
                 }
-            };
+            }
+            ObjectPayload::Set {
+                elements,
+                elements_are_references,
+            } => {
+                if *elements_are_references {
+                    for value in elements {
+                        worklist.push(*value as usize as *mut CandleObject);
+                    }
+                }
+            }
+            ObjectPayload::List {
+                elements,
+                elements_are_references,
+            } => {
+                if *elements_are_references {
+                    for value in elements {
+                        worklist.push(*value as usize as *mut CandleObject);
+                    }
+                }
+            }
+            ObjectPayload::Cell {
+                value,
+                value_is_reference,
+            } => {
+                if *value_is_reference {
+                    worklist.push(*value as usize as *mut CandleObject);
+                }
+            }
+            ObjectPayload::Closure {
+                captures,
+                reference_mask,
+                ..
+            } => {
+                for (index, value) in captures.iter().enumerate() {
+                    if index < 64 && (reference_mask & (1u64 << index)) != 0 {
+                        worklist.push(*value as usize as *mut CandleObject);
+                    }
+                }
+            }
+            ObjectPayload::Instance {
+                fields,
+                reference_mask,
+            } => {
+                for (index, value) in fields.iter().enumerate() {
+                    if index < 64 && (reference_mask & (1u64 << index)) != 0 {
+                        worklist.push(*value as usize as *mut CandleObject);
+                    }
+                }
+            }
         }
     }
 
 
     unsafe fn collect(&mut self) -> usize {
+        #[cfg(feature = "devtools")]
+        let started = devtools::now();
         self.array_bytes_since_gc = 0;
         for index in 0..self.parallel_errors.len() {
             let object = self.parallel_errors[index] as *mut CandleObject;
@@ -278,6 +293,8 @@ impl Heap {
         // Rebuild object_set to match retained objects
         self.object_set = self.objects.iter().copied().collect();
         self.next_collection = (self.objects.len().saturating_mul(2)).max(1024);
+        #[cfg(feature = "devtools")]
+        devtools::collected(started, before, self);
         before - self.objects.len()
     }
 }

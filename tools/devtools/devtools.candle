@@ -1,0 +1,23 @@
+/// Native offline viewer and reproducible headless renderer.
+import grandeur.abstraction.ffi;
+import viewer;
+
+int main() {
+    List<String> args=argv();
+    Viewer view=Viewer();
+    if (args.length>=2 && args[1]=="--png") {
+        if (args.length<4 || args.length>5 || !args[3].toLowerCase().endsWith(".png")) {return 2;}
+        if (!view.read(args[2])) {print("Invalid recording");return 1;}
+        int page=args.length>=5 ? args[4].toIntOr(-1) : 0;
+        if (page<0 || page>6) {return 2;}
+        view.go(page);
+        if (!view.save(args[3],1240,820)) {return 1;}
+        return 0;
+    }
+    if (args.length>1) {view.read(args[1]);}
+    int window=grandeur_open_window("Candle DevTools",1240.0,820.0);
+    grandeur_window_set_min_size(window,990.0,740.0);
+    grandeur_window_dark_titlebar(window,1);
+    grandeur_run(lambda(){ view.frame(); });
+    return 0;
+}

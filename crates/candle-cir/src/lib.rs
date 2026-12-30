@@ -9,6 +9,9 @@ pub type BlockId = u32;
 pub type ValueId = u32;
 pub type LocalId = u32;
 
+/// Lower IDs belong to the native runtime, including exceptions raised by primitives.
+const FIRST_CLASS_ID: u32 = 100;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CirType {
     Int,
@@ -728,7 +731,7 @@ pub enum Instruction {
         dependencies: Vec<(u32, u32)>,
     },
     /// Publish a section-local signal after the block has succeeded.
-    ParallelSignal { signal: u32 },
+    ParallelSignal { signal: u32, label: String },
     /// Run a canonical integer range loop concurrently and join all workers.
     ParallelForRun {
         id: u32,
@@ -869,6 +872,16 @@ pub enum Instruction {
         left: ValueId,
         right: ValueId,
     },
+    ArraySolve {
+        result: ValueId,
+        left: ValueId,
+        right: ValueId,
+    },
+    ArrayFastMatmul {
+        result: ValueId,
+        left: ValueId,
+        right: ValueId,
+    },
     ArrayDot {
         result: ValueId,
         left: ValueId,
@@ -997,9 +1010,11 @@ pub enum Terminator {
 mod operands;
 mod format;
 mod lower;
+mod prune;
 
 pub use format::format_module;
 pub use lower::{lower, LowerError};
+pub use prune::prune_native;
 
 #[cfg(test)]
 mod tests;

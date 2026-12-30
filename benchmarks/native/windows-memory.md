@@ -1,6 +1,6 @@
 # Windows 上的 Grandeur 窗口内存
 
-在同一台 Ryzen 7 5800H、RTX 3060 Laptop 的 Windows x64 机器上，使用同一份 grandeur_hello.candle 和默认 720 × 480 窗口，比较本轮优化前后的 Release 二进制文件。三个模式交替启动，每种各 5 次。以下均为 MiB 中位数。
+在同一台 Ryzen 7 5800H、RTX 3060 Laptop 的 Windows x64 机器上，使用同一份 [grandeur_hello.candle](../../examples/grandeur/grandeur_hello.candle) 和默认 720 × 480 窗口，比较本轮优化前后的 Release 二进制文件。三个模式交替启动，每种各 5 次。以下均为 MiB 中位数。
 
 | 程序 | 私有工作集 | 总工作集 | 私有提交量 | 总工作集峰值 |
 |---|---:|---:|---:|---:|

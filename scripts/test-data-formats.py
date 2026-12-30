@@ -1,4 +1,4 @@
-"""Check standard data formats and HTML against stale packages."""
+"""Check standard data formats against stale packages and test the YAML consumer."""
 import os
 from pathlib import Path
 import subprocess
@@ -19,8 +19,8 @@ def execute(env, *args):
 
 
 def main():
-    """Compare the interpreter and native backends in an isolated directory."""
-    names = ["csv", "toml", "yaml", "xml", "zip", "html"]
+    """Run real projects on both backends without producing files in examples."""
+    names = ["csv", "toml", "yaml", "xml", "zip"]
     with tempfile.TemporaryDirectory(prefix="candle formats ") as temp:
         scratch = Path(temp)
         for name in names + ["typed_data", "zlib"]:
@@ -30,10 +30,12 @@ def main():
                 target = stale / part.relative_to(SDK / "lib" / name)
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_text("invalid stale package", encoding="utf8")
-        for name in names:
-            env = dict(os.environ, CANDLE_ROOT=str(SDK), CANDLE_LIB=str(scratch))
-            filename = "fragment.candle" if name == "html" else "regression.candle"
-            source = SDK / "lib" / name / "tests" / filename
+        for name in names + ["skill_parser"]:
+            roots = str(scratch)
+            if name == "skill_parser":
+                roots += os.pathsep + str(SDK / "pkgs")
+            env = dict(os.environ, CANDLE_LIB=roots)
+            source = SDK / "examples" / f"{name}_regression.candle"
             binary = scratch / (name + "_test" + SUFFIX)
             interpreted = execute(env, CC, "run", source, "--backend", "interpreter")
             execute(env, CC, "build", source, "--release", "-o", binary)

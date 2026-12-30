@@ -56,6 +56,15 @@ impl Signatures {
         self.table.get(&format!("{}::{name}", self.owner.as_ref()?))
     }
 
+    // A package method such as player.seek(seconds) must be bound using
+    // its declaration, without the built-in File defaults.
+    fn file_member(&self, callee: &Expression, name: &str) -> bool {
+        let Expression::Member { object, member, .. } = callee else { return false };
+        member.text == name && self.receiver(object).is_none_or(|owner| {
+            owner == "File" || !self.table.contains_key(&format!("{owner}::{name}"))
+        })
+    }
+
     fn direct(&self, name: &str) -> Option<&Vec<Parameter>> {
         if self.locals.iter().rev().any(|(local, _)| local.text == name) {
             return None;
@@ -112,6 +121,9 @@ impl Signatures {
                 .get(&format!("{}::{}", self.receiver(object)?, member.text))
                 .cloned(),
             Expression::CellGet { value_type, .. } => Some(value_type.name.text.clone()),
+            Expression::ClosureCapture { ty, .. } | Expression::ClosureSelf { ty, .. } => {
+                Some(ty.name.text.clone())
+            }
             Expression::Call { callee, .. } => {
                 let callee = match callee.as_ref() {
                     Expression::TypeApply { callee, .. } => callee.as_ref(),
@@ -469,11 +481,11 @@ fn rewrite_expression(
             };
             if key.as_deref() == Some("File") {
                 *arguments = bind_file_arguments(arguments, callee.span())?;
-            } else if matches!(callee.as_ref(), Expression::Member { member, .. } if member.text == "seek")
+            } else if signatures.file_member(callee, "seek")
                 && arguments.len() == 1
             {
                 arguments.push(builtin_member("SeekOrigin", "start", callee.span()));
-            } else if matches!(callee.as_ref(), Expression::Member { member, .. } if member.text == "readBytes")
+            } else if signatures.file_member(callee, "readBytes")
                 && arguments.is_empty()
             {
                 arguments.push(Expression::Integer {
@@ -902,6 +914,41 @@ mod tests {
         assert!(signatures.direct("combine").is_none());
         signatures.locals.truncate(outer);
         assert!(signatures.direct("combine").is_some());
+    }
+
+    #[test]
+    fn captured_user_methods_keep_their_own_arity() {
+        for (method, arity) in [("seek", 1), ("readBytes", 0)] {
+            let key = format!("Player::{method}");
+            let mut signatures = Signatures {
+                table: HashMap::from([(key.clone(), vec![parameter("time", false, false, None); arity])]),
+                methods: HashMap::from([(method.to_owned(), vec![key])]),
+                returns: HashMap::new(),
+                field_types: HashMap::new(),
+                callables: HashMap::new(),
+                owner: None,
+                locals: Vec::new(),
+                docs: None,
+            };
+            for owner in ["Player", "File"] {
+                let mut call = Expression::Call {
+                    callee: Box::new(Expression::Member {
+                        object: Box::new(Expression::ClosureCapture {
+                            index: 0,
+                            ty: TypeRef { name: name(owner), arguments: vec![], nullable: false, span: span() },
+                            span: span(),
+                        }),
+                        member: name(method),
+                        span: span(),
+                    }),
+                    arguments: vec![int(0); arity],
+                    span: span(),
+                };
+                rewrite_expression(&mut call, &mut signatures).unwrap();
+                let expected = arity + usize::from(owner == "File");
+                assert!(matches!(call, Expression::Call { arguments, .. } if arguments.len() == expected));
+            }
+        }
     }
 
     #[test]

@@ -1,3 +1,6 @@
 /// Public Panum linalg API. Both import paths share the same declarations.
 import panum.linalg_bootstrap;
-export { LinAlg, LuResult, QrResult, EighResult, SvdResult, EigResult };
+import panum.mat;
+import panum.banded;
+import panum.sparse;
+export { SparseBuilder, SparseMatrix, Tridiagonal, Mat, LinAlg, LuResult, QrResult, EighResult, SvdResult, EigResult };

@@ -8,20 +8,9 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $oldCargoOffline = $env:CARGO_NET_OFFLINE
 $oldLoopback = $env:CANDLE_TEST_LOOPBACK
-# Public checkouts keep their self-contained tests next to the standard modules.
-if (-not (Test-Path -LiteralPath (Join-Path $root 'examples/factorial.candle'))) {
-    if ($WithScip) { throw 'SCIP integration requires the external development fixtures.' }
-    Write-Output 'Running the public SDK suites for native and interpreted programs.'
-    & (Join-Path $PSScriptRoot 'install-sdk.ps1') -Offline:$Offline
-    if ($LASTEXITCODE -ne 0) { throw 'SDK installation failed' }
-    foreach ($suite in @('test-data-formats.py', 'test-zlib.py', 'test-wasm.py')) {
-        & python -X utf8 (Join-Path $PSScriptRoot $suite)
-        if ($LASTEXITCODE -ne 0) { throw "$suite failed" }
-    }
-    return
-}
 Push-Location $root
 try {
+    & (Join-Path $PSScriptRoot 'prepare-packages.ps1') -Offline:$Offline
     if ($Offline) { $env:CARGO_NET_OFFLINE = 'true' }
     $env:CANDLE_TEST_LOOPBACK = '1'
     $profile = if ($Release) { '--release' } else { '--debug' }
@@ -118,11 +107,14 @@ try {
         @{ Source = 'examples/panum_regression.candle'; ExpectedExit = 0 },
         @{ Source = 'examples/panum_stats.candle'; ExpectedExit = 0 },
         @{ Source = 'examples/panum_linalg.candle'; ExpectedExit = 0 },
+        @{ Source = 'examples/panum_solve.candle'; ExpectedExit = 0 },
         @{ Source = 'examples/high_math_calculus.candle'; ExpectedExit = 0 },
         @{ Source = 'examples/high_math_ode.candle'; ExpectedExit = 0 },
         @{ Source = 'examples/high_math_fem.candle'; ExpectedExit = 0 },
         @{ Source = 'examples/high_math_pde.candle'; ExpectedExit = 0 },
         @{ Source = 'examples/high_math_matrix.candle'; ExpectedExit = 0 },
+        @{ Source = 'examples/high_math_regression.candle'; ExpectedExit = 0 },
+        @{ Source = 'examples/high_math_extended.candle'; ExpectedExit = 0 },
         @{ Source = 'examples/parallel_signals.candle'; ExpectedExit = 0 },
         @{ Source = 'examples/parallel_signal_graph.candle'; ExpectedExit = 0 },
         @{ Source = 'examples/parallel_handles.candle'; ExpectedExit = 0 },
@@ -248,11 +240,14 @@ try {
             'examples/panum_regression.candle',
             'examples/panum_stats.candle',
             'examples/panum_linalg.candle',
+            'examples/panum_solve.candle',
             'examples/high_math_calculus.candle',
             'examples/high_math_ode.candle',
             'examples/high_math_fem.candle',
             'examples/high_math_pde.candle',
             'examples/high_math_matrix.candle',
+            'examples/high_math_regression.candle',
+            'examples/high_math_extended.candle',
             'examples/parallel_section_exception.candle',
             'examples/parallel_double.candle',
             'examples/stdlib_conversion.candle',

@@ -72,6 +72,8 @@ fn dispatch(chunks: Chunks, task: impl Fn(i64, i64, &ParallelFailure) + Sync) {
                 break;
             };
             let (lo, hi) = chunks.bounds(index);
+            #[cfg(feature = "devtools")]
+            let _span = devtools::scope("Range", lo, hi);
             task(lo, hi, failure);
             if candle_rt_exception_has() {
                 failure.record();
@@ -159,6 +161,8 @@ fn reduce<T: Copy + Send + Sync>(
             }
             safepoint_barrier_poll();
             let (lo, hi) = plan.bounds(block);
+            #[cfg(feature = "devtools")]
+            let _span = devtools::scope("Range", lo, hi);
             let mut value = map(lo);
             if parallel_callback_stopped(0, Some(failure)) {
                 break;

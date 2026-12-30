@@ -8,6 +8,8 @@ use candle_parser::parse;
 use candle_semantic::check;
 use candle_source::FileId;
 
+mod prune;
+
 fn lower_source_result(source: &str) -> Result<Module, LowerError> {
     let lexed = lex(FileId(0), source);
     let parsed = parse(source, &lexed.tokens);
@@ -1224,7 +1226,7 @@ int main() {
     let producer = module.functions.iter().find(|f| f.name == tasks[0].function).unwrap();
     let events: Vec<_> = producer.blocks.iter().flat_map(|b| &b.instructions)
         .filter_map(|i| match i {
-            Instruction::ParallelSignal {signal} => Some(10 + i64::from(*signal)),
+            Instruction::ParallelSignal {signal, ..} => Some(10 + i64::from(*signal)),
             Instruction::ConstInt {value, ..} => Some(*value),
             _ => None,
         }).collect();

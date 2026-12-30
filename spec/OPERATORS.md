@@ -69,7 +69,7 @@ int main() {
 
 六种方法各接收一个参数。优先使用匹配的显式实现。若只实现返回 `bool` 的 `__eq__` 或 `__ne__`，另一种运算可取反得到。普通对象默认按身份比较。与 `null` 做相等或不等比较时仍检查空值。
 
-比较也可以返回自定义类型。例如 Solver 中的 `Expr` 返回 `Constraint`。创建约束和加入模型可以分开写。
+比较也可以返回自定义类型。例如 [Solver](../pkgs/sciple/MODEL.md) 中的 `Expr` 返回 `Constraint`。创建约束和加入模型可以分开写。
 
 ```candle
 Constraint capacity = 2 * x + y <= 8;
@@ -77,7 +77,7 @@ m.addConstraint(capacity);
 m.addConstraint(x ** 2.0 * y >= 18.0);
 ```
 
-`if`、`when` 和逻辑条件要求 `bool`，符号结果不能自动转为真假。连续变量的严格比较和不等约束需要在 `addConstraint` 中指定 `separation`，详见建模规则。
+`if`、`when` 和逻辑条件要求 `bool`，符号结果不能自动转为真假。连续变量的严格比较和不等约束需要在 `addConstraint` 中指定 `separation`，详见[建模规则](../pkgs/sciple/MODEL.md#约束与-panum)。
 
 ## 调用、转换、容器和文本
 
@@ -103,4 +103,4 @@ m.addConstraint(x ** 2.0 * y >= 18.0);
 - 返回 `bool` 的 `__next__()` 或公开的 `moveNext()` 表示是否还有元素。返回真时，循环读取公开实例字段 `current`。
 - 返回 `T?` 的 `__next__()` 直接给出元素。`null` 表示结束，`0`、`false` 等是有效元素。要遍历含空值的集合，使用第一种写法。
 
-可运行的完整例子见算术与写回、调用与迭代以及符号约束。
+可运行的完整例子见[算术与写回](../examples/operator_arithmetic.candle)、[调用与迭代](../examples/operator_protocols.candle)以及[符号约束](../examples/sciple_symbolic.candle)。

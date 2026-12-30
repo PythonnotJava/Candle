@@ -62,11 +62,11 @@ python scripts/test-async.py --debug
 
 以下示例在解释器和原生后端使用相同的期望结果。原生程序还会在强制垃圾回收模式下复测。
 
-- 共享 Future和 128 个等待者验证按登记顺序恢复、逆序取值。
-- 共享异常验证两个任务重复等待同一个失败结果时轮流恢复。
-- 跨等待表达式验证下标和参数只计算一次，也覆盖异步实例方法和静态方法。
-- 异步函数覆盖嵌套调用和异常传播。异步流覆盖取值顺序、提前退出和异常清理。
-- 计时器比较计时器、异步函数并发等待与依次等待的耗时，单位为毫秒。
+- [共享 Future](../examples/async_scheduler.candle)和 [128 个等待者](../examples/async_fanout.candle)验证按登记顺序恢复、逆序取值。
+- [共享异常](../examples/async_interleaving.candle)验证两个任务重复等待同一个失败结果时轮流恢复。
+- [跨等待表达式](../examples/async_expressions.candle)验证下标和参数只计算一次，也覆盖异步实例方法和静态方法。
+- [异步函数](../examples/async_await.candle)覆盖嵌套调用和异常传播。[异步流](../examples/async_stream_lifecycle.candle)覆盖取值顺序、提前退出和异常清理。
+- [计时器](../examples/async_timers.candle)比较计时器、异步函数并发等待与依次等待的耗时，单位为毫秒。
 
 ### 计时器验收条件
 

@@ -43,9 +43,9 @@ Native 后端把互不依赖的 section 和 canonical `parallel for` 迭代提�
 | `sumInt(start, end, map)`、`sumDouble` | `int Function(int)` 或 `double Function(int)` | 对映射结果求和 |
 | `reduceInt(start, end, map, combine, initial)`、`reduceDouble` | map 同上，combine 接收两个同类型数值并返回同类型结果 | 分组归约，按下标顺序合并，初始值只参与一次 |
 
-区间是 `start, end)`，当 `start >= end` 时不会调用回调。分块接口严格使用正数 `chunkSize`，最后一块按终点截断。其余区间接口接受命名参数 `grainSize`，负数无效，0 使用默认粒度。非法粒度抛出 `RangeError`。当前原生实现按 2048 个下标起步，普通区间动态领取块，归约最多维护 256 个部分结果。归约结果按块号顺序合并，使用相同粒度时线程数不影响分组。
+区间是 `[start, end)`，当 `start >= end` 时不会调用回调。分块接口严格使用正数 `chunkSize`，最后一块按终点截断。其余区间接口接受命名参数 `grainSize`，负数无效，0 使用默认粒度。非法粒度抛出 `RangeError`。当前原生实现按 2048 个下标起步，普通区间动态领取块，归约最多维护 256 个部分结果。归约结果按块号顺序合并，使用相同粒度时线程数不影响分组。
 
-合并操作应满足结合律。浮点运算的分组可能带来舍入差异。回调可以读取捕获值，共享写入应限定在不相交区间或使用原子操作。已在工作线程内调用 Parallel 或 Panum 时，内层运算沿用当前线程。参见[用法与示例及[性能对照](../benchmarks/panum/README.md)。
+合并操作应满足结合律。浮点运算的分组可能带来舍入差异。回调可以读取捕获值，共享写入应限定在不相交区间或使用原子操作。已在工作线程内调用 Parallel 或 Panum 时，内层运算沿用当前线程。参见[用法与示例](../examples/stdlib_parallel.candle)及[性能对照](../benchmarks/panum/README.md)。
 
 ## `parallel section`
 
@@ -60,9 +60,9 @@ Native 后端把互不依赖的 section 和 canonical `parallel for` 迭代提�
 - 发布后，生产者和消费者之间没有额外的先后保证。需要再次写入同一数据时，使用其他信号建立依赖或使用原子操作。等待线程在信号队列上休眠，不阻挡垃圾回收。
 - 解释器提供单线程参考顺序，信号发布后优先运行新满足依赖的 section，再从生产者的下一条语句继续执行。原生执行时各任务的相对顺序可以不同。
 
-参见一对多通知、嵌套依赖、[信号测试](../benchmarks/native/parallel_signals.py)和[无依赖并行测试](../benchmarks/native/parallel_sections.py)。
+参见[一对多通知](../examples/parallel_signal_demo.candle)、[嵌套依赖](../examples/parallel_signal_graph.candle)、[信号测试](../benchmarks/native/parallel_signals.py)和[无依赖并行测试](../benchmarks/native/parallel_sections.py)。
 
-section 可只读捕获局部变量。编译器禁止直接写入外层局部变量。参见捕获示例。
+section 可只读捕获局部变量。编译器禁止直接写入外层局部变量。参见[捕获示例](../examples/parallel_section_capture.candle)。
 
 ## `parallel for`
 
@@ -91,7 +91,7 @@ parallel for (int i = 0; i < 4; i++) {
 - 支持 `+=`、`-=`、`*=`，以及形如 `if (v < minimum) { minimum = v; }` 和 `if (v > maximum) { maximum = v; }` 的最小值和最大值归约。
 - 归约表达式可以只读捕获外层局部变量。不要在求值期间修改共享数据，也不能读取本轮或其他归约的目标变量。普通的非归约 `parallel for` 仍使用只接收下标的任务函数。
 - 每个 worker 处理连续区间并持有局部结果。合并时初值只参与一次，空区间保留初值。浮点加法和乘法的分组随线程数变化，末位可能与串行计算不同。
-- 同一个循环中的多个独立归约会分开执行，每条归约语句各遍历一次区间。参见[整数与浮点归约](https://www.robot-shadow.cn/extend/candle/docs/#reduction)。
+- 同一个循环中的多个独立归约会分开执行，每条归约语句各遍历一次区间。参见[整数归约](../examples/parallel_reduction_ops.candle)和[混合类型归约](../examples/parallel_double.candle)。
 - 只要求整个数组之和时，直接使用 `a.sum()` 可以省去逐元素调用。可用 `python benchmarks/native/parallel_array.py --workers 12` 在同一份数据上比较五种求和方式。
 
 ## Join、异常与 GC 边界
@@ -202,4 +202,4 @@ error: parallel section cannot write outer local `total` (sections run concurren
 - 嵌套并行区域使用独立的作用域线程，以避免等待自身所在线程池。此时各区域的线程数之和可能超过单个区域的配置上限。
 - 已就绪的 section 没有固定输出顺序。某个任务抛出未处理异常时，运行时停止领取新任务，等待已启动的任务汇合后向调用者传播首个记录的异常。已开始任务的副作用不会回滚。
 - 极值归约只接受能够证明比较项与赋值项相同的表达式。例如 `if (i > best) best = i;` 符合要求，而 `if (i > best) best = 2 * i;` 会被拒绝。复杂候选值可先存入循环内的局部变量。
-- [原生基准](../benchmarks/native/README.md) 包含相同计算量的单线程和多线程运行。
+- 验证用例见 [section 异常](../examples/parallel_section_exception.candle)。[原生基准](../benchmarks/native/README.md) 包含相同计算量的单线程和多线程运行。

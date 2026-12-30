@@ -9,7 +9,7 @@ pub struct CodegenError {
 }
 
 pub fn emit_llvm(module: &Module, module_name: &str) -> Result<String, CodegenError> {
-    emit_module(module, module_name, "", None)
+    emit_module(module, module_name, "", None, None)
 }
 
 /// A native executable has one complete, linked Candle module. Its entry point
@@ -17,10 +17,23 @@ pub fn emit_llvm(module: &Module, module_name: &str) -> Result<String, CodegenEr
 /// lets LLVM prune unused Prelude functions and specialize direct calls. The
 /// ordinary IR emitter retains external linkage for standalone consumers.
 pub fn emit_executable_llvm(module: &Module, module_name: &str) -> Result<String, CodegenError> {
-    emit_module(module, module_name, "internal ", None)
+    emit_module(module, module_name, "internal ", None, None)
 }
 
-fn emit_module(module: &Module, module_name: &str, linkage: &str, wasm_exports: Option<&[String]>) -> Result<String, CodegenError> {
+#[derive(Clone, Copy)]
+pub enum ProbeMode<'a> {
+    Calls,
+    Timeline,
+    Focus(&'a str),
+}
+
+/// Native profiling is a separate artifact. A timeline-only build keeps the
+/// scheduler and GC probes without putting timers in individual functions.
+pub fn emit_profile_llvm(module: &Module, name: &str, mode: ProbeMode<'_>) -> Result<String, CodegenError> {
+    emit_module(module, name, "internal ", None, Some(mode))
+}
+
+fn emit_module(module: &Module, module_name: &str, linkage: &str, wasm_exports: Option<&[String]>, profile: Option<ProbeMode<'_>>) -> Result<String, CodegenError> {
     let signatures: HashMap<_, _> = module
         .functions
         .iter()
@@ -430,6 +443,8 @@ fn emit_module(module: &Module, module_name: &str, linkage: &str, wasm_exports: 
     writeln!(output, "declare double @candle_array_min(ptr)").unwrap();
     writeln!(output, "declare ptr @candle_array_convolve(ptr, ptr, i64)").unwrap();
     writeln!(output, "declare ptr @candle_array_matmul(ptr, ptr)").unwrap();
+    writeln!(output, "declare ptr @candle_array_solve(ptr, ptr)").unwrap();
+    writeln!(output, "declare ptr @candle_array_fast_matmul(ptr, ptr)").unwrap();
     writeln!(output, "declare double @candle_array_dot(ptr, ptr)").unwrap();
     writeln!(output, "declare double @candle_array_squared_deviations(ptr, double)").unwrap();
     writeln!(output, "declare ptr @candle_array_transpose(ptr)").unwrap();
@@ -500,6 +515,47 @@ fn emit_module(module: &Module, module_name: &str, linkage: &str, wasm_exports: 
         writeln!(output).unwrap();
     }
 
+    let mut probes = HashMap::new();
+    let mut labels = HashMap::new();
+    let mut init = String::new();
+    if let Some(mode) = profile {
+        let mut names = String::new();
+        for instruction in module.functions.iter().flat_map(|f| &f.blocks).flat_map(|b| &b.instructions) {
+            if let Instruction::ParallelSignal { label, .. } = instruction {
+                let n = labels.len();
+                if let std::collections::hash_map::Entry::Vacant(slot) = labels.entry(label.as_str()) {
+                    slot.insert(n);
+                    writeln!(output, "@.candle.signal.{n} = private constant [{} x i8] c\"{}\\00\"",
+                        label.len()+1, escape_llvm_bytes(label.as_bytes())).unwrap();
+                }
+            }
+        }
+        if !labels.is_empty() {
+            output.push_str("declare void @candle_dev_label(i32, ptr, i64)\n");
+        }
+        if !matches!(mode, ProbeMode::Timeline) {
+            for function in &module.functions {
+                if let ProbeMode::Focus(pattern) = mode {
+                    // Filter at compile time. Unmatched functions have no hooks and
+                    // remain eligible for the same inlining as a normal Release build.
+                    if function.is_external || !pattern.split(',').any(|p| function.name.contains(p)) {
+                        continue;
+                    }
+                }
+                probes.insert(function.name.as_str(), probes.len());
+                names.push_str(&function.name);
+                names.push('\n');
+            }
+            if probes.is_empty() && matches!(mode, ProbeMode::Focus(_)) {
+                return Err(CodegenError { message: "no reachable Candle function matched --focus".into() });
+            }
+            output.push_str("declare void @candle_dev_enter(i32)\ndeclare void @candle_dev_leave()\n");
+        }
+        output.push_str("declare void @candle_dev_init(ptr, i64)\n");
+        writeln!(output, "@.candle.probes = private constant [{} x i8] c\"{}\\00\"",
+            names.len() + 1, escape_llvm_bytes(names.as_bytes())).unwrap();
+        writeln!(init, "  call void @candle_dev_init(ptr @.candle.probes, i64 {})", names.len()).unwrap();
+    }
     let math_wrappers = roots::verified_wrappers(&module.functions);
     for function in &module.functions {
         if function.is_external {
@@ -517,7 +573,7 @@ fn emit_module(module: &Module, module_name: &str, linkage: &str, wasm_exports: 
                 function_values.insert(target.as_str());
             }
         }
-        emit_function(&mut output, function, &signatures, &strings, &math_wrappers, linkage, if wasm_exports.is_some() { 4 } else { 8 })?;
+        emit_function(&mut output, function, &signatures, &strings, &math_wrappers, linkage, if wasm_exports.is_some() { 4 } else { 8 }, &probes, &labels)?;
     }
 
     // 函数值（ConstFunction）要求被调用者走 closure ABI：(ptr %env, args...)。
@@ -557,6 +613,7 @@ fn emit_module(module: &Module, module_name: &str, linkage: &str, wasm_exports: 
         if main.return_type == CirType::Int && main.parameters.is_empty() {
             writeln!(output, "define i32 @main() {{").unwrap();
             writeln!(output, "entry:").unwrap();
+            output.push_str(&init);
             for ty in &module.types {
                 writeln!(output, "  %type_name_{} = getelementptr inbounds [{} x i8], ptr @.candle.type.{}, i64 0, i64 0", ty.id, ty.name.len() + 1, ty.id).unwrap();
                 writeln!(output, "  call void @candle_rt_type_register(i32 {}, i32 {}, ptr %type_name_{}, i64 {})", ty.id, ty.parent_id, ty.id, ty.name.len()).unwrap();
@@ -602,6 +659,7 @@ fn emit_module(module: &Module, module_name: &str, linkage: &str, wasm_exports: 
         } else if async_main {
             writeln!(output, "define i32 @main() {{").unwrap();
             writeln!(output, "entry:").unwrap();
+            output.push_str(&init);
             for ty in &module.types {
                 writeln!(output, "  %type_name_{} = getelementptr inbounds [{} x i8], ptr @.candle.type.{}, i64 0, i64 0", ty.id, ty.name.len() + 1, ty.id).unwrap();
                 writeln!(output, "  call void @candle_rt_type_register(i32 {}, i32 {}, ptr %type_name_{}, i64 {})", ty.id, ty.parent_id, ty.id, ty.name.len()).unwrap();
@@ -776,6 +834,8 @@ fn emit_function(
     math_wrappers: &HashSet<&str>,
     linkage: &str,
     pointer_align: u8,
+    probes: &HashMap<&str, usize>,
+    labels: &HashMap<&str, usize>,
 ) -> Result<(), CodegenError> {
     for instruction in function.blocks.iter().flat_map(|block| &block.instructions) {
         if let Instruction::ParallelRun { id, dependencies, .. } = instruction {
@@ -807,6 +867,10 @@ fn emit_function(
     }
     writeln!(output, ") {{").unwrap();
     writeln!(output, "entry:").unwrap();
+    let probe = probes.get(function.name.as_str());
+    if let Some(id) = probe {
+        writeln!(output, "  call void @candle_dev_enter(i32 {id})").unwrap();
+    }
     // Each parallel call joins its workers before returning. Its temporary
     // arrays / reduction slot can be reused on the next loop iteration.
     // An alloca in the loop body instead grows the stack until function exit.
@@ -824,7 +888,8 @@ fn emit_function(
             _ => {}
         }
     }
-    let roots = RootPlan::new(function, math_wrappers);
+    let mut roots = RootPlan::new(function, math_wrappers);
+    roots.profiled = probe.is_some();
     for (value, &rooted) in roots.values.iter().enumerate() {
         if rooted {
             writeln!(output, "  %rootv{value} = alloca ptr, align 8").unwrap();
@@ -987,7 +1052,23 @@ fn emit_function(
     for block in &function.blocks {
         writeln!(output, "bb{}:", block.id).unwrap();
         for instruction in &block.instructions {
+            if let Instruction::ParallelSignal { signal, label } = instruction {
+                if let Some(n) = labels.get(label.as_str()) {
+                    writeln!(output, "  call void @candle_dev_label(i32 {signal}, ptr @.candle.signal.{n}, i64 {})", label.len()).unwrap();
+                }
+            }
+            let native = match instruction {
+                Instruction::Call { function: callee, .. } if roots.profiled &&
+                    signatures.get(callee.as_str()).is_some_and(|f| f.is_external) => probes.get(callee.as_str()),
+                _ => None,
+            };
+            if let Some(id) = native {
+                writeln!(output, "  call void @candle_dev_enter(i32 {id})").unwrap();
+            }
             emit_instruction(output, instruction, function, signatures, strings, site, pointer_align)?;
+            if native.is_some() {
+                output.push_str("  call void @candle_dev_leave()\n");
+            }
             site += 1;
             if let Some(result) = instruction.result() {
                 if is_gc_reference(value_type(function, result)?) && roots.values[result as usize] {

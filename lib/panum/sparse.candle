@@ -1,0 +1,185 @@
+/// A coordinate accumulator for finite element assembly. Repeated entries
+/// are added when the compressed row matrix is built.
+final class SparseBuilder {
+    int rows;
+    int cols;
+    private List<int> ri=[];
+    private List<int> ci=[];
+    private List<double> vals=[];
+    SparseBuilder(this.rows,this.cols) { }
+    void add(int row,int col,double value) {
+        if (row<0 || row>=this.rows || col<0 || col>=this.cols || !value.isFinite) {
+            throw MathRangeError("invalid sparse coefficient");
+        }
+        if (value!=0.0) {this.ri.add(row);this.ci.add(col);this.vals.add(value);}
+    }
+    SparseMatrix build() {
+        return SparseMatrix.fromCOO(this.rows,this.cols,this.ri,this.ci,this.vals);
+    }
+}
+
+/// Compressed row storage with one entry per coordinate. No dense expansion.
+final class SparseMatrix {
+    final int rows;
+    final int cols;
+    private List<int> offset;
+    private List<int> index;
+    private List<double> values;
+
+    private SparseMatrix(this.rows,this.cols,this.offset,this.index,this.values) { }
+    int nnz() {return this.values.length;}
+
+    /// Bucket coordinates by row, then combine duplicate columns in insertion order.
+    static SparseMatrix fromCOO(int rows,int cols,List<int> ri,List<int> ci,List<double> data) {
+        if(rows<0 || cols<0 || ri.length!=ci.length || ri.length!=data.length) {
+            throw MathRangeError("invalid COO shape");
+        }
+        List<int> counts=[];
+        List<int> seen=[];
+        List<int> order=[];
+        for(int i=0;i<=rows;i++){counts.add(0);}
+        for(int i=0;i<cols;i++){seen.add(-1);}
+        for(int i=0;i<data.length;i++) {
+            if(ri[i]<0 || ri[i]>=rows || ci[i]<0 || ci[i]>=cols || !data[i].isFinite){
+                throw MathRangeError("invalid COO entry");
+            }
+            counts[ri[i]+1]=counts[ri[i]+1]+1;
+            order.add(0);
+        }
+        for(int i=0;i<rows;i++){counts[i+1]=counts[i+1]+counts[i];}
+        for(int i=data.length-1;i>=0;i--){
+            int row=ri[i]+1;
+            counts[row]=counts[row]-1;
+            order[counts[row]]=i;
+        }
+        List<int> offset=[0];
+        List<int> index=[];
+        List<double> values=[];
+        List<int> touched=[];
+        List<double> sums=[];
+        for(int i=0;i<cols;i++){sums.add(0.0);touched.add(0);}
+        for(int i=0;i<rows;i++){
+            int count=0;
+            int end=i+1==rows ? data.length : counts[i+2];
+            for(int p=counts[i+1];p<end;p++){
+                int j=ci[order[p]];
+                if(seen[j]!=i){
+                    touched[count]=j;
+                    count++;
+                    seen[j]=i;
+                    sums[j]=0.0;
+                }
+                sums[j]=sums[j]+data[order[p]];
+            }
+            for(int p=0;p<count;p++){
+                int j=touched[p];
+                if(!sums[j].isFinite){throw MathRangeError("overflow in sparse accumulation");}
+                if(sums[j]!=0.0){index.add(j);values.add(sums[j]);}
+            }
+            offset.add(index.length);
+        }
+        return SparseMatrix(rows,cols,offset,index,values);
+    }
+
+    /// Validate the compressed pointers before indexing. Imports copy their data.
+    static SparseMatrix fromCSR(int rows,int cols,List<int> pointers,List<int> columns,List<double> data) {
+        if(rows<0 || cols<0 || pointers.length!=rows+1 || pointers[0]!=0 ||
+           pointers[rows]!=data.length || columns.length!=data.length){
+            throw MathRangeError("invalid CSR shape");
+        }
+        List<int> ri=[];
+        for(int i=0;i<rows;i++){
+            if(pointers[i]>pointers[i+1] || pointers[i+1]>data.length){throw MathRangeError("invalid CSR pointers");}
+            for(int j=pointers[i];j<pointers[i+1];j++){ri.add(i);}
+        }
+        return SparseMatrix.fromCOO(rows,cols,ri,columns,data);
+    }
+
+    static SparseMatrix fromCSC(int rows,int cols,List<int> pointers,List<int> indices,List<double> data) {
+        return SparseMatrix.fromCSR(cols,rows,pointers,indices,data).transpose();
+    }
+
+    SparseMatrix transpose() {
+        SparseBuilder out=SparseBuilder(this.cols,this.rows);
+        for(int i=0;i<this.rows;i++){
+            for(int p=this.offset[i];p<this.offset[i+1];p++){out.add(this.index[p],i,this.values[p]);}
+        }
+        return out.build();
+    }
+
+    Array<double> matVec(Array<double> x) {
+        if(x.ndim!=1 || x.size!=this.cols){throw MathRangeError("incompatible sparse vector");}
+        Array<double> y=Array<double>.zeros([this.rows]);
+        for(int i=0;i<this.rows;i++){
+            double v=0.0;
+            for(int p=this.offset[i];p<this.offset[i+1];p++){v+=this.values[p]*x._get_flat(this.index[p]);}
+            y._set_flat(i,v);
+        }
+        return y;
+    }
+
+    /// Jacobi-preconditioned conjugate gradients for symmetric positive definite
+    /// systems. Check the true relative residual before reporting convergence.
+    Array<double> cg(Array<double> rhs,{double tol=0.0000000001,int maxIter=0}) {
+        int n=this.rows;
+        if(n!=this.cols || rhs.ndim!=1 || rhs.size!=n || !(tol>0.0) || !tol.isFinite || maxIter<0){
+            throw MathRangeError("invalid CG dimensions or tolerance");
+        }
+        int limit=maxIter==0 ? 2*n+8 : maxIter;
+        Array<double> inv=Array<double>.zeros([n]);
+        Array<double> x=Array<double>.zeros([n]);
+        double scale=0.0;
+        for(int i=0;i<n;i++){
+            double d=0.0;
+            for(int p=this.offset[i];p<this.offset[i+1];p++){if(this.index[p]==i){d=this.values[p];}}
+            if(!(d>0.0)){throw MathRangeError("CG requires a positive diagonal");}
+            inv._set_flat(i,1.0/d);
+            double v=rhs._get_flat(i).abs();
+            if(!v.isFinite){throw MathRangeError("non-finite right-hand side");}
+            if(v>scale){scale=v;}
+        }
+        if(scale==0.0){return x;}
+        Array<double> b=Array<double>.zeros([n]);
+        for(int i=0;i<n;i++){b._set_flat(i,rhs._get_flat(i)/scale);}
+        Array<double> r=b.copy();
+        Array<double> z=r.mul(inv);
+        Array<double> dir=z.copy();
+        double rz=r.dot(z);
+        double threshold=tol*tol*b.dot(b);
+        for(int step=0;step<limit;step++){
+            Array<double> ad=this.matVec(dir);
+            double curvature=dir.dot(ad);
+            if(!(curvature>0.0) || !curvature.isFinite || !rz.isFinite){
+                throw MathRangeError("CG requires a positive definite system");
+            }
+            double alpha=rz/curvature;
+            for(int i=0;i<n;i++){
+                x._set_flat(i,x._get_flat(i)+alpha*dir._get_flat(i));
+                r._set_flat(i,r._get_flat(i)-alpha*ad._get_flat(i));
+            }
+            if(r.dot(r)<=threshold){
+                r=b.sub(this.matVec(x));
+                if(r.dot(r)<=threshold){
+                    for(int i=0;i<n;i++){
+                        double y=x._get_flat(i)*scale;
+                        if(!y.isFinite){throw MathRangeError("non-finite CG solution");}
+                        x._set_flat(i,y);
+                    }
+                    return x;
+                }
+                z=r.mul(inv);
+                dir=z.copy();
+                rz=r.dot(z);
+                continue;
+            }
+            z=r.mul(inv);
+            double next=r.dot(z);
+            double beta=next/rz;
+            for(int i=0;i<n;i++){dir._set_flat(i,z._get_flat(i)+beta*dir._get_flat(i));}
+            rz=next;
+        }
+        throw MathRangeError("CG iteration limit reached");
+    }
+}
+
+export { SparseMatrix, SparseBuilder };

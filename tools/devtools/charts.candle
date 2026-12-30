@@ -1,0 +1,194 @@
+import grandeur.abstraction.ffi;
+import recording;
+import drawing;
+
+int eventColor(Span s) {
+    if (s.kind=="Dependency" || s.kind=="Await") {return Theme.amber;}
+    if (s.kind=="Team") {return ink(91,150,213);}
+    if (s.kind=="Worker") {return ink(40,72,93);}
+    if (s.kind=="Section") {return s.a%2==0 ? Theme.mint : ink(80,203,224);}
+    if (s.kind=="Range") {return Theme.mint;}
+    if (s.kind=="Fail") {return Theme.rose;}
+    if (s.kind=="Complete") {return Theme.sky;}
+    if (s.kind=="Timer" || s.kind=="Suspend") {return Theme.lilac;}
+    return Theme.mint;
+}
+
+final class Viewport {
+    double scale=1.0;
+    double start=0.0;
+    double lastX=0.0;
+    bool pan=false;
+    int offset=0;
+    int focus=-1;
+
+    void reset() {
+        this.scale=1.0;this.start=0.0;this.pan=false;this.offset=0;this.focus=-1;
+    }
+
+    void zoom(double factor,double anchor) {
+        double before=1.0/this.scale;
+        this.scale=(this.scale*factor).clamp(1.0,100000.0);
+        this.start=(this.start+(before-1.0/this.scale)*anchor).clamp(0.0,1.0-1.0/this.scale);
+    }
+
+    void paint(Pointer p,TrackSet data,double x,double y,double w,double h,bool asyncView,bool compact) {
+        panel(x,y,w,h);
+        double left=x+127.0;
+        double plot=w-153.0;
+        double top=y+82.0;
+        double height=h-126.0;
+        strong(asyncView?"异步时间线":"并行时间线",x+20.0,y+28.0);
+        dot(x+148.0,y+28.0,3.0,Theme.mint);
+        small(asyncView?"恢复":"执行",x+158.0,y+28.0);
+        dot(x+210.0,y+28.0,3.0,Theme.amber);
+        small("等待",x+220.0,y+28.0);
+        dot(x+270.0,y+28.0,3.0,Theme.lilac);
+        small(asyncView?"挂起":"信号",x+280.0,y+28.0);
+        if (data.spans.length==0) {
+            center(asyncView?"此记录没有 Future 事件":"此记录没有并行任务",x+w*0.5,y+h*0.5,14.0,Theme.soft,0);
+            return;
+        }
+        if (p.button("−",x+w-165.0,y+27.0,34.0,false)) {this.zoom(0.5,0.5);}
+        if (p.button("+",x+w-125.0,y+27.0,34.0,false)) {this.zoom(2.0,0.5);}
+        if (p.button("复位",x+w-85.0,y+27.0,65.0,false)) {this.reset();}
+        int visible=integral(height/20.0).clamp(1,data.names.length);
+        if (p.hit(x,top,left-x,height) && p.wheel!=0.0) {
+            this.offset=(this.offset+(p.wheel>0.0?-1:1)).clamp(0,data.names.length-visible);
+        }
+        if (p.hit(left,top-18.0,plot,height+18.0)) {
+            if (p.wheel!=0.0) {this.zoom(mathExp(0.32*p.wheel),(p.x-left)/plot);}
+            if (p.click) {this.pan=true;this.lastX=p.x;}
+            if (p.twice) {this.reset();}
+        }
+        if (!p.down) {this.pan=false;}
+        if (this.pan) {
+            this.start=(this.start+(this.lastX-p.x)/plot/this.scale).clamp(0.0,1.0-1.0/this.scale);
+            this.lastX=p.x;
+        }
+        double row=(height/visible).clamp(20.0,54.0);
+        double first=data.first.toDouble();
+        double total=(data.last-data.first).toDouble();
+        if (total<1.0) {total=1.0;}
+        double a=first+total*this.start;
+        double length=total/this.scale;
+        double stop=a+length;
+        int ticks=plot>930.0 ? 8 : 6;
+        for (int k=0;k<=ticks;k++) {
+            double pos=left+plot*k/ticks;
+            box(pos,top,1.0,row*visible,0.0,Theme.edge);
+            String time=duration(integral(a+length*k/ticks));
+            if (k==ticks) {right(time,pos,top-17.0,Theme.muted);}
+            else {textAt(time,pos,top-17.0,11.5,Theme.muted,0);}
+        }
+        for (int i=0;i<visible;i++) {
+            double cy=top+(i+0.5)*row;
+            clipped(data.names[i+this.offset],x+20.0,cy,101.0,Theme.soft);
+            rule(left,cy+row*0.5,plot);
+        }
+        if (visible<data.names.length) {
+            box(left-14.0,top,3.0,height,1.5,Theme.edge);
+            box(left-14.0,top+height*this.offset/data.names.length,3.0,height*visible/data.names.length,1.5,Theme.sky);
+        }
+        int over=-1;
+        double bar=(row*0.72).clamp(16.0,30.0);
+        grandeur_clip_push(left,top,plot,row*visible+1.0);
+        for (Span signalEvent in data.spans) {
+            if (signalEvent.kind=="Signal" && signalEvent.start>=a && signalEvent.start<=stop) {
+                box(left+(signalEvent.start-a)*plot/length,top,1.0,row*visible,0.0,ink(110,89,157));
+            }
+        }
+        // Draw running intervals behind markers so tiny publications stay visible.
+        for (int pass=0;pass<2;pass++) {
+            for (int i=0;i<data.spans.length;i++) {
+                Span e=data.spans[i];
+                if (e.start>stop) {break;}
+                if (e.start+e.ns<a || e.track<this.offset || e.track>=this.offset+visible) {continue;}
+                if ((pass==1)!=(e.ns==0)) {continue;}
+                double cy=top+(e.track-this.offset+0.5)*row;
+                double u=left+((e.start-a)/length).clamp(0.0,1.0)*plot;
+                double v=left+((e.start+e.ns-a)/length).clamp(0.0,1.0)*plot;
+                double size=(v-u).clamp(1.5,plot);
+                int col=eventColor(e);
+                if (pass==1) {
+                    if (e.kind=="Signal") {
+                        dot(u,cy-bar*0.48,5.0,Theme.dark);
+                        dot(u,cy-bar*0.48,3.5,Theme.lilac);
+                    } else {box(u-1.5,cy-bar*0.55,3.0,bar*1.1,1.5,col);}
+                    if (p.hit(u-5.0,cy-row*0.5,10.0,row)) {over=i;}
+                } else {
+                    double bh=e.kind=="Worker" ? bar*0.38 : bar;
+                    if (e.kind=="Await") {bh=bar*0.86;}
+                    box(u,cy-bh*0.5,size,bh,size<8.0 ? 0.0 : 4.0,col);
+                    if (e.kind!="Worker" && e.kind!="Complete" && e.kind!="Fail" && size>64.0) {
+                        String name=e.title();
+                        if (e.kind=="Team") {name="Team "+e.group.toString();}
+                        if (e.kind=="Dependency") {name=e.signalLabel;}
+                        if (e.kind=="Await") {name="Await #"+e.a.toString();}
+                        if (bh>=15.0) {clipped(name,u+7.0,cy,size-11.0,Theme.dark);}
+                    }
+                    if (p.hit(u,cy-bar*0.5,size,bar)) {over=i;}
+                }
+            }
+        }
+        if (p.hit(left,top,plot,row*visible)) {
+            box(p.x,top,1.0,row*visible,0.0,Theme.soft);
+            if (p.click) {this.focus=over;}
+        }
+        grandeur_clip_pop();
+        int chosen=over>=0 ? over : this.focus;
+        String status="滚轮缩放   ·   拖动平移   ·   点击事件查看详情";
+        if (visible<data.names.length) {status="在左侧标签处滚动切换轨道   ·   "+status;}
+        if (chosen>=0 && chosen<data.spans.length) {
+            Span e=data.spans[chosen];
+            status=e.title()+"    /    "+duration(e.start)+"    /    "+duration(e.ns)+"    /    T"+e.lane.toString()+"    /    #"+e.group.toString();
+            if (over>=0) {p.hint(e.title(),"T"+e.lane.toString()+"   ·   "+duration(e.start)+"   +   "+duration(e.ns));}
+        }
+        clipped(status,x+20.0,y+h-21.0,w-205.0,Theme.soft);
+        right("×"+decimal(integral(this.scale*100.0),100),x+w-20.0,y+h-21.0,Theme.mint);
+    }
+}
+
+final class Flame {
+    int focus=0;
+
+    void paint(Pointer p,Capture c,double x,double y,double w,double h) {
+        panel(x,y,w,h);
+        strong("调用火焰图",x+19.0,y+27.0);
+        small("按各线程调用路径汇总，宽度表示累计耗时",x+125.0,y+27.0);
+        if (p.button("复位",x+w-86.0,y+26.0,65.0,false)) {this.focus=0;}
+        if (c.nodes.length==0 || c.rootTotal==0) {
+            center("当前记录未启用函数计时",x+w*0.5,y+h*0.5,14.0,Theme.soft,0);
+            return;
+        }
+        int start=0;
+        int ns=c.rootTotal;
+        int depth=0;
+        if (this.focus>0 && this.focus<=c.nodes.length) {
+            StackNode parent=c.nodes[this.focus-1];
+            start=parent.start;ns=parent.total;depth=parent.depth;
+        }
+        double content=w-40.0;
+        double bottom=y+h-17.0;
+        int next=this.focus;
+        for (StackNode n in c.nodes) {
+            int d=n.depth-depth;
+            if (d<0 || n.start<start || n.start+n.total>start+ns || n.total<=0 || ns<=0) {continue;}
+            double cy=bottom-12.0-d*25.0;
+            if (cy<y+65.0) {continue;}
+            double u=x+20.0+content*(n.start-start)/ns;
+            double size=content*n.total/ns;
+            if (size<0.7) {continue;}
+            bool hover=p.hit(u,cy-12.0,size,24.0);
+            int color=colorAt((n.lane+d)%6);
+            box(u,cy-11.5,size>2.0 ? size-1.5 : size,23.0,2.5,hover ? Theme.text : color);
+            if (size>31.0) {clipped(c.symbol(n.fn),u+6.0,cy,size-11.0,Theme.dark);}
+            if (hover) {
+                grandeur_cursor("pointer");
+                p.hint(c.symbol(n.fn),"T"+n.lane.toString()+"    "+n.calls.toString()+" 次    "+duration(n.total));
+                if (p.click) {next=this.focus==n.id ? n.parent : n.id;}
+            }
+        }
+        this.focus=next;
+    }
+}

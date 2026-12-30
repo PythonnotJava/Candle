@@ -12,6 +12,8 @@ impl Default for Heap {
             roots: Vec::new(),
             worker_roots: Vec::new(),
             parallel_errors: Vec::new(),
+            #[cfg(feature = "devtools")]
+            profile_peak: 0,
             allocations: 0,
             collections: 0,
             next_collection: next_collection.max(1),

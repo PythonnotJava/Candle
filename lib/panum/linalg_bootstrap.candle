@@ -1,5 +1,5 @@
 /// 行主序双精度线性代数。矩阵乘法、转置、点积和逐元素变换由
-/// Array<double> 按工作量调度，其余算法在 Candle 中实现。
+/// Array<double> 按工作量调度。稠密求解使用带部分主元选取的分解。
 final class LinAlg inherit Object {
     static int _square(Array<double> A) {
         List<int> dims = A.shape;
@@ -10,7 +10,7 @@ final class LinAlg inherit Object {
     }
 
     static Array<double> matmul(Array<double> A, Array<double> B) {
-        return A.matmul(B);
+        return A.matmulFast(B);
     }
 
     static Array<double> transpose(Array<double> A) {
@@ -25,7 +25,7 @@ final class LinAlg inherit Object {
         Array<double> right = B;
         if (trans_a) { left = A.transpose(); }
         if (trans_b) { right = B.transpose(); }
-        return left.matmul(right);
+        return left.matmulFast(right);
     }
 
     static double dot(Array<double> a, Array<double> b) {
@@ -185,41 +185,65 @@ final class LinAlg inherit Object {
 
     /// b 可以是向量或包含多个右端项的矩阵，解保持 b 的形状。
     static Array<double> solve(Array<double> A, Array<double> b) {
-        int n = LinAlg._square(A);
-        List<int> shape = b.shape;
-        if ((b.ndim != 1 && b.ndim != 2) || shape[0] != n) {
-            throw MathRangeError("incompatible right-hand side");
-        }
-        int width = b.ndim == 1 ? 1 : shape[1];
-        Array<double> U = A.copy();
-        Array<double> X = b.copy();
-        if (LinAlg._eliminate(U, X, n, width) == 0) {
-            throw MathRangeError("singular matrix");
-        }
-        for (int i = n - 1; i >= 0; i = i - 1) {
-            for (int j = 0; j < width; j++) {
-                double value = X._get_flat(i * width + j);
-                for (int k = i + 1; k < n; k++) {
-                    value = value - U._get_flat(i * n + k) * X._get_flat(k * width + j);
-                }
-                X._set_flat(i * width + j, value / U._get_flat(i * n + i));
-            }
-        }
-        return X;
+        return A.solve(b);
     }
 
     static Array<double> inv(Array<double> A) {
         return LinAlg.solve(A, Array<double>.eye(LinAlg._square(A)));
     }
 
-    /// 正规方程法，只适用于满列秩且条件良好的矩阵。
+    /// Householder least squares for a full-column-rank tall matrix.
+    /// Apply reflectors to the right-hand sides directly, without forming Q
+    /// or squaring the condition number by constructing normal equations.
     static Array<double> lstsq(Array<double> A, Array<double> b) {
-        Array<double> At = A.transpose();
-        Array<double> rhs = b;
-        if (b.ndim == 1) { rhs = b.reshape([b.size, 1]); }
-        Array<double> result = LinAlg.solve(At.matmul(A), At.matmul(rhs));
-        if (b.ndim == 1) { return result.flatten(); }
-        return result;
+        if (A.ndim!=2 || (b.ndim!=1 && b.ndim!=2) || A.shape[0]!=b.shape[0] ||
+            A.shape[0]<A.shape[1]) {throw MathRangeError("least squares needs m >= n and matching rows");}
+        int m=A.shape[0];
+        int n=A.shape[1];
+        int w=b.ndim==1 ? 1 : b.shape[1];
+        Array<double> r=A.copy();
+        Array<double> y=b.copy();
+        Array<double> v=Array<double>.zeros([m]);
+        for(int k=0;k<n;k++){
+            double norm=0.0;
+            double original=0.0;
+            for(int i=0;i<m;i++){
+                original=original.hypot(A._get_flat(i*n+k));
+                if(i>=k){norm=norm.hypot(r._get_flat(i*n+k));}
+            }
+            if(!norm.isFinite || !(norm>original*(m*0.0000000000000002220446049250313))){
+                throw MathRangeError("rank-deficient or non-finite least squares");
+            }
+            double sign=r._get_flat(k*n+k)<0.0 ? -1.0 : 1.0;
+            double beta=1.0/(1.0+sign*r._get_flat(k*n+k)/norm);
+            for(int i=k;i<m;i++){v._set_flat(i,r._get_flat(i*n+k)/norm);}
+            v._set_flat(k,v._get_flat(k)+sign);
+            r._set_flat(k*n+k,-sign*norm);
+            for(int j=k+1;j<n+w;j++){
+                bool rhs=j>=n;
+                int stride=rhs ? w : n;
+                int col=rhs ? j-n : j;
+                Array<double> dst=rhs ? y : r;
+                double dot=0.0;
+                for(int i=k;i<m;i++){dot+=v._get_flat(i)*dst._get_flat(i*stride+col);}
+                double h=beta*dot;
+                for(int i=k;i<m;i++){
+                    int pos=i*stride+col;
+                    dst._set_flat(pos,dst._get_flat(pos)-h*v._get_flat(i));
+                }
+            }
+        }
+        Array<double> out=Array<double>.zeros([n,w]);
+        for (int i=n-1;i>=0;i--){
+            for(int j=0;j<w;j++){
+                double total=y._get_flat(i*w+j);
+                for(int k=i+1;k<n;k++){total-=r._get_flat(i*n+k)*out._get_flat(k*w+j);}
+                double value=total/r._get_flat(i*n+i);
+                if(!value.isFinite){throw MathRangeError("non-finite least squares solution");}
+                out._set_flat(i*w+j,value);
+            }
+        }
+        return b.ndim==1 ? out.flatten() : out;
     }
 
     static Array<double> matrix_power(Array<double> A, int n) {
@@ -405,8 +429,8 @@ final class LinAlg inherit Object {
             double first = R._get_flat(step * cols + step);
             double alpha = first >= 0.0 ? -norm : norm;
             List<double> v = List<double>();
-            for (int i = step; i < rows; i++) { v.add(R._get_flat(i * cols + step)); }
-            v[0] = v[0] - alpha;
+            for (int i = step; i < rows; i++) { v.add(R._get_flat(i * cols + step)/norm); }
+            v[0] = v[0] - alpha/norm;
             double vv = 0.0;
             for (int i = 0; i < v.length; i++) { vv = vv + v[i] * v[i]; }
             if (vv == 0.0) { continue; }
@@ -536,12 +560,21 @@ final class LinAlg inherit Object {
             bool changed = false;
             for (int p = 0; p < n - 1; p++) {
                 for (int q = p + 1; q < n; q++) {
+                    double scale=0.0;
+                    for (int i=0;i<m;i++) {
+                        double u=B._get_flat(i*n+p).abs();
+                        double v=B._get_flat(i*n+q).abs();
+                        if(!u.isFinite || !v.isFinite){throw MathRangeError("non-finite SVD input");}
+                        if(u>scale){scale=u;}
+                        if(v>scale){scale=v;}
+                    }
+                    if(scale==0.0){continue;}
                     double alpha = 0.0;
                     double beta = 0.0;
                     double gamma = 0.0;
                     for (int i = 0; i < m; i++) {
-                        double bp = B._get_flat(i * n + p);
-                        double bq = B._get_flat(i * n + q);
+                        double bp = B._get_flat(i * n + p)/scale;
+                        double bq = B._get_flat(i * n + q)/scale;
                         alpha = alpha + bp * bp;
                         beta = beta + bq * bq;
                         gamma = gamma + bp * bq;
@@ -575,9 +608,10 @@ final class LinAlg inherit Object {
             double total = 0.0;
             for (int i = 0; i < m; i++) {
                 double value = B._get_flat(i * n + j);
-                total = total + value * value;
+                total = total.hypot(value);
             }
-            lengths._set_flat(j, total.sqrt());
+            if(!total.isFinite){throw MathRangeError("non-finite singular value");}
+            lengths._set_flat(j, total);
         }
         List<int> order = List<int>();
         for (int i = 0; i < n; i++) { order.add(i); }

@@ -1,0 +1,147 @@
+import panum.linalg_bootstrap;
+
+/// Panum matrix operations on row-major double tensors.
+///
+/// 分解本身在 `panum.linalg`（LU、QR、eigh、SVD、eig），
+/// 这里补充：正交化、最小二乘、条件数估计、线性方程组求解的稳健版本，
+/// 以及把分解结果组装回矩阵的辅助函数。
+final class Mat {
+    /// 构造：从嵌套列表。
+    static Array<double> of(List<List<double>> rows) {
+        return Array<double>.from_nested(rows);
+    }
+
+    /// 单位矩阵。
+    static Array<double> eye(int n) { return Array<double>.eye(n); }
+
+    /// 零矩阵。
+    static Array<double> zeros(int rows, int cols) { return Array<double>.zeros([rows, cols]); }
+
+    /// 从一维数组生成对角矩阵。
+    static Array<double> diagonal(Array<double> values) {
+        int n = values.size;
+        Array<double> out = Array<double>.zeros([n, n]);
+        for (int i = 0; i < n; i++) { out._set_flat(i * n + i, values._get_flat(i)); }
+        return out;
+    }
+
+    /// 矩阵乘积。
+    static Array<double> mul(Array<double> A, Array<double> B) { return A.matmulFast(B); }
+
+    /// 矩阵转置。
+    static Array<double> transpose(Array<double> A) { return A.transpose(); }
+
+    /// 矩阵向量乘积。
+    static Array<double> matVec(Array<double> A, Array<double> x) {
+        if (A.ndim!=2 || x.ndim!=1 || A.shape[1]!=x.size) { throw MathRangeError("matrix-vector dimensions differ"); }
+        return A.matmul(x.reshape([x.size, 1])).flatten();
+    }
+
+    /// 向量点积。
+    static double dot(Array<double> a, Array<double> b) { return a.dot(b); }
+
+    /// 欧几里得范数。
+    static double norm(Array<double> v) { return LinAlg.vector_norm(v); }
+
+    /// 无穷范数（最大绝对值）。
+    static double maxAbs(Array<double> v) {
+        double worst = 0.0;
+        for (int i = 0; i < v.size; i++) {
+            double value = v._get_flat(i).abs();
+            if (value > worst) { worst = value; }
+        }
+        return worst;
+    }
+
+    /// 解 A x = b（列主元高斯消元）。
+    static Array<double> solve(Array<double> A, Array<double> b) {
+        return LinAlg.solve(A, b);
+    }
+
+    /// 最小二乘：min ||A x - b||₂，用 QR 分解（比正规方程稳）。
+    static Array<double> lstsq(Array<double> A, Array<double> b) {
+        return LinAlg.lstsq(A,b);
+    }
+
+    /// 条件数（2 范数）：最大奇异值 / 最小奇异值。
+    static double condition(Array<double> A) {
+        SvdResult s = LinAlg.svd(A);
+        if (s.s.size==0) {throw MathRangeError("empty matrix has no condition number");}
+        double largest = s.s._get_flat(0);
+        double smallest = s.s._get_flat(s.s.size - 1);
+        if (smallest == 0.0) { return 1.0 / 0.0; }
+        return largest / smallest;
+    }
+
+    /// 伪逆（Moore–Penrose），用 SVD。
+    static Array<double> pinv(Array<double> A, double tolerance) {
+        if (tolerance<0.0 || !tolerance.isFinite) { throw MathRangeError("invalid pseudoinverse tolerance"); }
+        SvdResult s = LinAlg.svd(A);
+        int rows = A.shape[0];
+        int cols = A.shape[1];
+        int k = s.s.size;
+        // 逆对角：1/s_i（小于容差的置 0）
+        Array<double> inv = Array<double>.zeros([k, k]);
+        for (int i = 0; i < k; i++) {
+            double value = s.s._get_flat(i);
+            if (value > tolerance) { inv._set_flat(i * k + i, 1.0 / value); }
+        }
+        // A^+ = V * S^+ * U^T = s.vt^T * inv * s.u^T
+        return s.vt.transpose().matmul(inv).matmul(s.u.transpose());
+    }
+
+    /// Gram–Schmidt 正交化（修正版），返回正交基矩阵（列）。
+    static Array<double> orthonormalize(Array<double> A) {
+        int rows = A.shape[0];
+        int cols = A.shape[1];
+        Array<double> Q = Array<double>.zeros([rows, cols]);
+        for (int j = 0; j < cols; j++) {
+            List<double> v = List<double>();
+            for (int i = 0; i < rows; i++) { v.add(A._get_flat(i * cols + j)); }
+            for (int previous = 0; previous < j; previous++) {
+                double projection = 0.0;
+                for (int i = 0; i < rows; i++) { projection = projection + Q._get_flat(i * cols + previous) * v[i]; }
+                for (int i = 0; i < rows; i++) { v[i] = v[i] - projection * Q._get_flat(i * cols + previous); }
+            }
+            double length = 0.0;
+            for (int i = 0; i < rows; i++) { length = length + v[i] * v[i]; }
+            length = length.sqrt();
+            if (length < 0.0000000000000001) { throw MathRangeError("columns are linearly dependent"); }
+            for (int i = 0; i < rows; i++) { Q._set_flat(i * cols + j, v[i] / length); }
+        }
+        return Q;
+    }
+
+    /// 对称矩阵的幂：A^p（用 eigh）。
+    static Array<double> symmetricPower(Array<double> A, double exponent) {
+        EighResult e = LinAlg.eigh(A);
+        int n = e.values.size;
+        Array<double> D = Array<double>.zeros([n, n]);
+        for (int i = 0; i < n; i++) { D._set_flat(i * n + i, e.values._get_flat(i).pow(exponent)); }
+        return e.vectors.matmul(D).matmul(e.vectors.transpose());
+    }
+
+    /// 求解对称正定方程组（Cholesky）。
+    static Array<double> solveSPD(Array<double> A, Array<double> b) {
+        if (A.ndim!=2 || b.ndim!=1 || b.size!=A.shape[0]) {throw MathRangeError("incompatible SPD dimensions");}
+        Array<double> L = LinAlg.cholesky(A);
+        int n = A.shape[0];
+        // 前代 L y = b
+        Array<double> y = Array<double>.zeros([n]);
+        for (int i = 0; i < n; i++) {
+            double total = b._get_flat(i);
+            for (int j = 0; j < i; j++) { total = total - L._get_flat(i * n + j) * y._get_flat(j); }
+            y._set_flat(i, total / L._get_flat(i * n + i));
+        }
+        // 回代 L^T x = y
+        Array<double> x = Array<double>.zeros([n]);
+        for (int i = n - 1; i >= 0; i--) {
+            double total = y._get_flat(i);
+            for (int j = i + 1; j < n; j++) { total = total - L._get_flat(j * n + i) * x._get_flat(j); }
+            x._set_flat(i, total / L._get_flat(i * n + i));
+        }
+        return x;
+    }
+}
+
+export { Mat };

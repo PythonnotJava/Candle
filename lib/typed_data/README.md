@@ -1,6 +1,6 @@
 # typed_data
 
-Candle 标准库，用连续的字节存储定长数字列表、二进制字段和多通道数据。接口参考 [Dart typed_data](https://api.flutter.dev/flutter/dart-typed_data/)，另提供四个双精度分量的 `Float64x4` 和 `Float64x4List`。可直接给 image 传递像素，也可用 `Uint8List` 读写 [WebAssembly 线性内存](../wasm/README.md)。
+Candle 标准库，用连续的字节存储定长数字列表、二进制字段和多通道数据。接口参考 [Dart typed_data](https://api.flutter.dev/flutter/dart-typed_data/)，另提供四个双精度分量的 `Float64x4` 和 `Float64x4List`。可直接给 [image](../../pkgs/image/SKILL.md) 传递像素，也可用 `Uint8List` 读写 [WebAssembly 线性内存](../wasm/README.md)。
 
 ```candle
 import typed_data;
@@ -54,7 +54,7 @@ int main() {
 bin/candlec.exe run lib/typed_data/examples/packed.candle --backend interpreter
 bin/candlec.exe build lib/typed_data/examples/benchmark.candle --release -o build/typed_bench.exe
 build/typed_bench.exe
-bin/candlec.exe run lib/typed_data/tests/buffer_conformance.candle --backend interpreter
+python scripts/test-typed-image.py
 ```
 
 [共享视图示例](examples/packed.candle) · [4K 缓冲区基准](examples/benchmark.candle) · [边界和数值测试](tests/buffer_conformance.candle)

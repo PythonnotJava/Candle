@@ -56,6 +56,8 @@ struct Heap {
     worker_roots: Vec<WorkerRoots>,
     // Object addresses held while worker exceptions move between threads.
     parallel_errors: Vec<usize>,
+    #[cfg(feature = "devtools")]
+    profile_peak: usize,
     allocations: u64,
     collections: u64,
     next_collection: usize,

@@ -55,3 +55,17 @@ int main() {
 | `all(name)` | 按输入顺序返回所有值的副本 |
 
 `candlec run` 的第一个 `--` 将编译器选项和程序参数分开。程序参数中再遇到独立的 `--` 就停止识别选项。负数和单独的 `-` 可以直接使用。以短横线开头的字符串选项值用 `--name=-text`，显式空值可用 `--name=`。库接收操作系统已经分好的参数，不再次拆分空格或解释 shell 语法。
+
+## 仓库示例与测试
+
+以下命令使用 [cli_demo](../../examples/cli_demo.candle) 和 [sciple_cli](../../examples/sciple_cli.candle)。后两条求解示例需要[本机 SCIP 9.x](../../pkgs/sciple/SKILL.md)。
+
+```powershell
+candlec run examples/cli_demo.candle --backend interpreter -- greet -vvn2 --tag=demo "烛 光"
+candlec run examples/cli_demo.candle -- greet --help
+"来自管道" | candlec run examples/cli_demo.candle -- read
+candlec run examples/sciple_cli.candle -- solve examples/models/capacity.pip -vt10
+candlec run examples/sciple_cli.candle -- solve examples/models/capacity.pip -o build/capacity.cip
+```
+
+[解析规则回归](../../examples/cli_regression.candle) 覆盖嵌套命令、负数、空值、参数冲突和多次解析。构建 Release 编译器后运行 `python scripts/test-cli.py --offline`，可选 `--with-scip`。脚本在独立工作目录运行两个后端，核对退出码、标准输出、标准错误和模型回读结果。

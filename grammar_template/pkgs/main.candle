@@ -1,0 +1,66 @@
+import skill_parser.skill_parser;
+import yaml.yaml;
+
+/// Read one required, nonempty YAML string.
+String requireText(YValue fields, String key) {
+    YValue value = fields.get(key);
+    if (!value.isStr() || value.asStr().trim() == "") {
+        throw StateError("Expected a nonempty string for " + key);
+    }
+    return value.asStr();
+}
+
+/// Print dependency constraints and native paths without interpreting them.
+void showMap(YValue metadata, String key) {
+    if (!metadata.has(key)) { return; }
+    YValue fields = metadata.get(key);
+    if (!fields.isMap()) { throw StateError("Expected a mapping for " + key); }
+    List<String> names = fields.keys();
+    for (int i = 0; i < names.length; i++) {
+        String name = names[i];
+        print(key + "[" + name + "] = " + requireText(fields, name));
+    }
+}
+
+/// Read the proposed package metadata without installing any dependencies.
+int main() {
+    List<String> args = argv();
+    String path = args.length > 1 ? args[1] : "SKILL.md";
+    Skill skill = SkillParser.parseFile(path);
+    YValue metadata = skill.attr("metadata");
+    if (!metadata.isMap() || requireText(metadata, "format") != "1") {
+        throw StateError("Expected Candle package format 1");
+    }
+    print("package = " + requireText(metadata, "package"));
+    print("sdk = " + requireText(metadata, "sdk"));
+    List<String> info = ["version", "author", "repository", "homepage"];
+    for (int i = 0; i < info.length; i++) {
+        String key = info[i];
+        if (metadata.has(key)) { print(key + " = " + requireText(metadata, key)); }
+    }
+    if (metadata.has("target")) {
+        YValue targets = metadata.get("target");
+        if (!targets.isSeq()) { throw StateError("Expected a list for target"); }
+        List<YValue> items = targets.asSeq();
+        for (int i = 0; i < items.length; i++) {
+            if (!items[i].isStr() || items[i].asStr().trim() == "") {
+                throw StateError("Expected a platform name");
+            }
+            print("target = " + items[i].asStr());
+        }
+    }
+    showMap(metadata, "dependencies");
+    showMap(metadata, "native");
+    if (metadata.has("mcp")) {
+        YValue server = metadata.get("mcp");
+        if (!server.isMap()) { throw StateError("Expected a mapping for mcp"); }
+        String entry = requireText(server, "entry");
+        String transport = server.has("transport") ? requireText(server, "transport") : "stdio";
+        if (transport != "stdio" && transport != "http") {
+            throw StateError("Expected stdio or http for mcp.transport");
+        }
+        print("mcp.entry = " + entry);
+        print("mcp.transport = " + transport);
+    }
+    return 0;
+}

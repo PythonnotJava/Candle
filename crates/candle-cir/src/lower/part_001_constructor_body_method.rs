@@ -142,7 +142,7 @@ pub fn lower(unit: &CompilationUnit) -> Result<Module, LowerError> {
         ("Duration".to_owned(), 41u32),
         ("AtomicInt".to_owned(), 42u32),
     ]);
-    let mut next_class_id = 100u32;
+    let mut next_class_id = crate::FIRST_CLASS_ID;
     for declaration in &unit.declarations {
         if let Declaration::Class(class) = declaration {
             if !class_ids.contains_key(&class.name.text) {

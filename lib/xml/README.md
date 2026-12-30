@@ -58,7 +58,7 @@ int main() {
 import xml.reader;
 
 int main() {
-    XmlReader reader = XmlReader.fromFile("catalog.xml");
+    XmlReader reader = XmlReader.fromFile("examples/xml/catalog.xml");
     try {
         for (XmlEvent e in reader) {
             if (e.kind == "start" && e.localName == "book") {
@@ -104,7 +104,9 @@ int main() {
 
 ```powershell
 cargo build --release --locked -p candle-cli -p candle-runtime
-bin/candlec.exe run lib/xml/tests/regression.candle
+bin/candlec.exe run examples/xml_demo.candle
+bin/candlec.exe run examples/xml_stream.candle
+bin/candlec.exe run examples/xml_regression.candle
 cargo test --locked -p candle-xml
 ```
 

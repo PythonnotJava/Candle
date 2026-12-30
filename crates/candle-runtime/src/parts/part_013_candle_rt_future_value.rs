@@ -60,6 +60,8 @@ pub extern "C" fn candle_rt_future_delayed(
     microseconds: i64,
 ) -> *mut CandleObject {
     let future = candle_rt_future_new(future_type_id);
+    #[cfg(feature = "devtools")]
+    devtools::future(future, "Timer", microseconds.max(0));
     let delay = Duration::from_micros(microseconds.max(0) as u64);
     let mut scheduler = scheduler().lock().expect("scheduler lock poisoned");
     let sequence = scheduler.next_timer_sequence;
@@ -82,6 +84,8 @@ pub extern "C" fn candle_rt_scheduler_run_one() -> bool {
     let Some(continuation) = continuation else {
         return false;
     };
+    #[cfg(feature = "devtools")]
+    devtools::future(continuation.context, "Resume", 0);
     unsafe {
         (continuation.resume)(continuation.context);
     }

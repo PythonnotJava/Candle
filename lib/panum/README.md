@@ -27,7 +27,7 @@ int main() {
 | 形状与访问 | `shape`、`ndim`、`size`、`dtype`、`get`、`set`、`copy`、`reshape`、`flatten` | 下标从 0 开始，每个维度单独检查。重塑保留元素总数 |
 | 逐元素 | `add`、`sub`、`mul`、`div`、`pow`、`sqrt`、`exp`、`log`、`sin`、`cos` | 两个数组必须同形 |
 | 归约 | `sum`、`mean`、`var`、`std`、`min`、`max`、`argmin`、`argmax` | 全数组归约，返回的索引是行优先扁平下标。样本方差用 `var(ddof: 1)` |
-| 线性代数 | `dot`、`matmul`、`transpose` | dot 对同形数组逐项乘加，矩阵乘法要求二维且内维相等，转置要求二维 |
+| 线性代数 | `dot`、`matmul`、`matmulFast`、`solve`、`transpose` | dot 对同形数组逐项乘加，矩阵乘法要求二维且内维相等，转置要求二维 |
 | 自定义 | `parallelMap`、`parallelReduce` | 映射保持元素位置，归约按原顺序合并，初值仅用一次 |
 
 普通赋值共享同一个数组。`copy()`、`reshape()` 和 `flatten()` 产生独立结果，可共享底层数据直到发生写入。底层 `_view` 支持正负步长，非连续视图会复制。空形状 `[]` 表示一个标量，有长度为 0 的轴时元素总数为 0。
@@ -37,16 +37,38 @@ int main() {
 ## 并行策略
 
 - 原生后端与 [Parallel 标准库](../concurrent/parallel.candle) 共用工作线程和 `parallel.max_workers`。数组操作在已有工作线程内执行时沿用外层并行度。解释器顺序执行。
-- 大数组的逐项四则运算、填充和数值归约从 65,536 个元素起使用并行路径。自定义回调从 8,192 个元素起分块。矩阵乘法按计算量和可分配的行数决定。阈值属于当前实现，应用无需依赖它们。
+- 大数组的逐项四则运算和填充从 65,536 个元素起使用并行路径。分块数值归约从 262,144 个元素起使用并行路径。自定义回调从 8,192 个元素起分块。矩阵乘法按计算量和可分配的行数决定。阈值属于当前实现，应用无需依赖它们。
 - `sum`、`dot` 和方差按固定 8,192 元素分块、8 路累加，再按块号合并，线程数不会改变合并顺序。与逐项左折叠可能有浮点尾差。自定义归约要求满足结合律，分组会随并行度变化。
 - 把多个逐项变换写进一个 `parallelMap` 可以少分配中间数组。点积与方差已有专用实现。回调应为纯函数，避免写共享状态。工作线程抛出的异常可以在外层捕获。
 - x86-64 上的矩阵乘法检测 AVX 支持，其他环境走可移植内核。无需安装 BLAS。转置按块访问，两者都支持矩形和空矩阵。
+
+## 矩阵和线性方程组
+
+`import panum.linalg;` 或 `import panum;` 可直接使用 [Mat](mat.candle)、[Tridiagonal](banded.candle) 和 [SparseMatrix](sparse.candle)。矩阵均以二维 `Array<double>` 表示。原先导入 `high_math.mat` 的代码可继续使用。
+
+```candle
+import panum.linalg;
+
+int main() {
+    Array<double> a = Mat.of([[4.0, 1.0], [1.0, 3.0]]);
+    Array<double> b = Array<double>.from_list([6.0, 7.0]);
+    print(a.solve(b).get([0]));   // 1
+    SparseMatrix s = SparseMatrix.fromCOO(2, 2, [0,0,1,1], [0,1,0,1], [4.0,1.0,1.0,3.0]);
+    print(s.cg(b).get([1]));      // 2
+    return 0;
+}
+```
+
+- `a.solve(b)`、`Mat.solve(a,b)` 和 `LinAlg.solve(a,b)` 使用带部分选主元的 LU。支持形状为 [n] 或 [n,k] 的右端项，保留原始输入。求逆、伪逆和条件数等接口见 Mat。
+- `a.matmul(b)` 依次累加每一项。`Mat.mul`、`LinAlg.matmul` 和 `a.matmulFast(b)` 可以使用分块及融合乘加。原生 x86-64 上自动检测 AVX2 和 FMA，其他架构也有通用实现。末位可能有舍入差异，跨后端比较时请设置容差。
+- `Tridiagonal.factor(lower,diag,upper)` 支持相邻行交换，两个副对角线可按长度 n−1 传入，也可补齐为 n。可重复调用 `factor.solve(rhs)` 求解不同的向量。分解与每次求解均为 O(n)。
+- `SparseBuilder` 可逐项装配。`fromCOO`、`fromCSR` 和 `fromCSC` 支持零基索引，合并重复项并使用 CSR 存储。`matVec` 和 `transpose` 无需转成稠密矩阵。`cg(b, tol: ..., maxIter: ...)` 使用 Jacobi 预条件共轭梯度法，要求对称正定，收敛时复核真实残差。
 
 ## 可选模块和限制
 
 [Stats](stats_bootstrap.candle) 提供中位数、加权平均、相关与协方差、线性回归斜率、多项式拟合与求值、双样本 t 统计量、滑动平均和归一化。`Stats.pearson` 要求两组数据各自存在差异，常量输入会抛出 `MathRangeError`。t 检验返回统计量。滑动平均维护窗口和，时间复杂度为 O(n)。
 
-[LinAlg](linalg_bootstrap.candle) 提供矩阵与向量运算、范数、Cholesky、行列式、求解、逆矩阵、矩阵幂、截断级数矩阵指数、奇异值、秩和条件数。最小二乘采用正规方程，适用于条件良好的满列秩输入。奇异值通过单侧 Jacobi 旋转求得。`svd`、`qr`、`eig`、`lu`、`eigh` 均已实现：
+[LinAlg](linalg_bootstrap.candle) 提供矩阵与向量运算、范数、Cholesky、行列式、求解、逆矩阵、矩阵幂、截断级数矩阵指数、奇异值、秩和条件数。`lstsq` 用 Householder QR 同时变换一个或多个右端项，要求行数至少等于列数且满列秩。奇异值通过单侧 Jacobi 旋转求得。`svd`、`qr`、`eig`、`lu`、`eigh` 均已实现：
 
 | 分解 | 返回 | 说明 |
 |---|---|---|
@@ -62,4 +84,4 @@ int main() {
 
 [Random](random_bootstrap.candle) 通过 `import panum.random;` 加载。`Random(seed: 123)` 创建独立的 MINSTD 伪随机序列，适合可重复的数值示例。禁止用于安全凭据。支持均匀、正态、指数、Gamma、Beta、泊松、二项和几何采样，以及洗牌和无放回抽样。离散标量返回 int。由于当前只支持双精度存储，原先草案中的离散数组接口返回 `Array<double>`，其中保存整数值。整数采样区间最大宽度为 2147483646，超过双精度精确整数范围的数值转成数组元素时可能舍入。多线程任务应使用独立的生成器。
 
-[在线矩阵乘法](https://www.robot-shadow.cn/extend/candle/docs/#matrix) · [并行归约](https://www.robot-shadow.cn/extend/candle/docs/#reduction) · [可复现基准](../../benchmarks/panum/README.md)
+[数值边界测试](../../examples/panum_numeric.candle) · [数组回归](../../examples/panum_regression.candle) · [统计示例](../../examples/panum_stats.candle) · [线性代数示例](../../examples/panum_linalg.candle) · [频谱示例](../../examples/panum_signal.candle) · [随机示例](../../examples/panum_random.candle) · [可复现基准](../../benchmarks/panum/README.md)

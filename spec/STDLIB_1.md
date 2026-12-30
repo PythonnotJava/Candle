@@ -56,7 +56,7 @@ LLVM codegen（`declare` + 调用）、解释器（按名字分派）四处都�
 
 | 能力 | 实现 | API |
 |---|---|---|
-| Markdown 解析 | **不在标准库** → `pkgs/markdown/` | `import markdown.markdown;`（见 `pkgs/markdown/README.md`） |
+| Markdown 解析 | **不在标准库** → `pkgs/markdown/` | `import markdown.markdown;`（见 `pkgs/markdown/SKILL.md`） |
 | 文件搜索 | `fsx.rs` | `Fs.grep(root, needle)`（`path:line: text`）、`Fs.walk`、`Fs.glob` |
 | Diff | `agent::diffx`（LCS DP，>4M 格退化为整替换） | `Diff.unified(before, after)`、`Diff.changedLines`、`Diff.same` |
 | Token 估算 | `agent::tokens`（CJK 1 字 = 1、拉丁 4 字符 = 1） | `Tokens.estimate(text)`、`Tokens.truncate(text, limit)`（**粗估**，不是 BPE） |

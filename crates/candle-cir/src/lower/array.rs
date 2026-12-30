@@ -66,7 +66,7 @@ impl<'a> FunctionBuilder<'a> {
                 )
             }
             (
-                "_raw_add" | "_raw_sub" | "_raw_mul" | "_raw_div" | "_blas_matmul" | "_raw_dot",
+                "_raw_add" | "_raw_sub" | "_raw_mul" | "_raw_div" | "_blas_matmul" | "_blas_fast" | "_blas_solve" | "_raw_dot",
                 Some(object),
                 [other],
             ) => {
@@ -98,6 +98,8 @@ impl<'a> FunctionBuilder<'a> {
                         left,
                         right,
                     },
+                    "_blas_fast" => Instruction::ArrayFastMatmul { result, left, right },
+                    "_blas_solve" => Instruction::ArraySolve { result, left, right },
                     "_blas_matmul" => Instruction::ArrayMatmul {
                         result,
                         left,

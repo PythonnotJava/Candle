@@ -1,0 +1,146 @@
+/// Immediate mode drawing primitives shared by the window and the PNG exporter.
+import grandeur.abstraction.ffi;
+import recording;
+
+int ink(int r,int g,int b) => 4278190080+(r<<16)+(g<<8)+b;
+
+final class Theme {
+    static int base=ink(12,16,24);
+    static int panel=ink(19,25,36);
+    static int raised=ink(27,35,49);
+    static int edge=ink(38,48,65);
+    static int active=ink(27,56,61);
+    static int text=ink(235,241,250);
+    static int soft=ink(161,178,202);
+    static int muted=ink(131,150,179);
+    static int mint=ink(82,224,193);
+    static int sky=ink(106,173,255);
+    static int amber=ink(255,179,99);
+    static int lilac=ink(179,154,255);
+    static int rose=ink(255,120,141);
+    static int dark=ink(7,26,35);
+}
+
+int colorAt(int index) {
+    int i=index%6;
+    if (i==0) {return Theme.mint;}
+    if (i==1) {return Theme.sky;}
+    if (i==2) {return Theme.lilac;}
+    if (i==3) {return Theme.amber;}
+    if (i==4) {return Theme.rose;}
+    return ink(89,204,230);
+}
+
+void box(double x,double y,double w,double h,double r,int color) {
+    if (w>0.0 && h>0.0) {grandeur_fill(x,y,w,h,r,color);}
+}
+void segment(double x,double y,double u,double v,double weight,int color) {
+    grandeur_line(x,y,u,v,weight,color);
+}
+void panel(double x,double y,double w,double h) {
+    box(x,y,w,h,12.0,Theme.panel);
+    grandeur_stroke(x+0.5,y+0.5,w-1.0,h-1.0,12.0,1.0,Theme.edge);
+}
+void dot(double x,double y,double r,int color) { box(x-r,y-r,r*2.0,r*2.0,r,color); }
+void rule(double x,double y,double w) { box(x,y,w,1.0,0.0,Theme.edge); }
+void textAt(String s,double x,double y,double size,int color,int bold) {
+    double rise=grandeur_text_ascent(size,bold,0);
+    double fall=grandeur_text_descent(size,bold,0);
+    grandeur_text_baseline(s,x,y+(rise-fall)*0.5,size,bold,color,0);
+}
+void txt(String s,double x,double y,int color) { textAt(s,x,y,13.0,color,0); }
+void strong(String s,double x,double y) { textAt(s,x,y,15.0,Theme.text,1); }
+void small(String s,double x,double y) { textAt(s,x,y,12.0,Theme.soft,0); }
+void right(String s,double x,double y,int color) {
+    textAt(s,x-grandeur_measure(s,13.0,0,0),y,13.0,color,0);
+}
+void center(String s,double x,double y,double size,int color,int bold) {
+    textAt(s,x-grandeur_measure(s,size,bold,0)*0.5,y,size,color,bold);
+}
+void clipped(String s,double x,double y,double w,int color) {
+    if (w<=1.0) {return;}
+    grandeur_clip_push(x,y-12.0,w,24.0);
+    txt(s,x,y,color);
+    grandeur_clip_pop();
+}
+void trackBar(double x,double y,double w,double h,double ratio,int color) {
+    box(x,y-h*0.5,w,h,h*0.5,Theme.edge);
+    double t=ratio.clamp(0.0,1.0)*w;
+    if (t>0.0) {box(x,y-h*0.5,t,h,h*0.5,color);}
+}
+
+/// A small flame assembled from three strokes. Works at any display scale.
+void mark(double x,double y) {
+    segment(x+7.0,y+11.0,x+3.0,y+21.0,6.0,ink(248,124,76));
+    segment(x+3.0,y+21.0,x+10.0,y+27.0,6.0,ink(248,124,76));
+    segment(x+10.0,y+27.0,x+18.0,y+20.0,6.0,Theme.amber);
+    segment(x+18.0,y+20.0,x+11.0,y+3.0,6.0,Theme.amber);
+    segment(x+11.0,y+17.0,x+10.0,y+22.0,4.0,ink(255,231,174));
+}
+
+final class Pointer {
+    double x=-1.0;
+    double y=-1.0;
+    double wheel=0.0;
+    bool down=false;
+    bool click=false;
+    bool twice=false;
+    String tip="";
+    String detail="";
+    bool still=false;
+
+    void update(bool offscreen) {
+        this.still=offscreen;
+        this.tip="";
+        this.detail="";
+        if (offscreen) {
+            this.x=-1.0;this.y=-1.0;this.click=false;this.wheel=0.0;this.down=false;this.twice=false;
+        } else {
+            this.x=grandeur_mouse_x();this.y=grandeur_mouse_y();
+            this.click=grandeur_mouse_clicked()!=0;
+            this.down=grandeur_mouse_down()!=0;
+            this.twice=grandeur_mouse_double_click()!=0;
+            this.wheel=grandeur_wheel();
+        }
+    }
+    bool hit(double x,double y,double w,double h) {
+        return this.x>=x && this.y>=y && this.x<x+w && this.y<y+h;
+    }
+    bool button(String title,double x,double centerY,double w,bool active) {
+        bool over=this.hit(x,centerY-16.0,w,32.0);
+        int bg=active ? Theme.mint : Theme.raised;
+        if (over) {
+            grandeur_cursor("pointer");
+            bg=active?ink(139,240,217):ink(44,59,78);
+        }
+        box(x,centerY-16.0,w,32.0,7.0,bg);
+        center(title,x+w*0.5,centerY,13.0,active ? Theme.dark : Theme.text,active?1:0);
+        return over && this.click;
+    }
+    void hint(String title,String subtitle) {
+        this.tip=title;
+        this.detail=subtitle;
+    }
+    void tooltip(double w,double h) {
+        if (this.tip=="") {return;}
+        double size=grandeur_measure(this.tip,13.0,0,0);
+        double alt=grandeur_measure(this.detail,13.0,0,0);
+        if (alt>size) {size=alt;}
+        size=(size+34.0).clamp(210.0,w-30.0);
+        double left=(this.x+16.0).clamp(8.0,w-size-12.0);
+        double top=this.y+18.0;
+        if (top+70.0>h) {top=this.y-81.0;}
+        box(left,top+3.0,size,66.0,8.0,Theme.base);
+        box(left,top,size,66.0,8.0,ink(40,54,73));
+        clipped(this.tip,left+15.0,top+20.0,size-30.0,Theme.text);
+        clipped(this.detail,left+15.0,top+44.0,size-30.0,Theme.mint);
+    }
+}
+
+void card(double x,double y,double w,String title,String value,String foot,int accent) {
+    panel(x,y,w,108.0);
+    dot(x+20.0,y+23.0,3.5,accent);
+    txt(title,x+32.0,y+23.0,Theme.soft);
+    textAt(value,x+17.0,y+55.0,25.0,Theme.text,1);
+    clipped(foot,x+17.0,y+86.0,w-30.0,Theme.muted);
+}

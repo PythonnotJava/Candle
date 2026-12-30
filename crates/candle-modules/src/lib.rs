@@ -1,5 +1,10 @@
 //! Loading a graph of Candle source modules.
 
+#[cfg(feature = "native-cache")]
+pub mod native_inputs;
+#[cfg(feature = "native-cache")]
+mod parse_cache;
+
 use std::{
     collections::{HashMap, HashSet},
     env, fs,
@@ -755,6 +760,17 @@ pub fn load_with_sdk(entry: impl AsRef<Path>, sdk: &Path) -> Result<ModuleGraph,
     Loader::new(Some(sdk), env::var_os("CANDLE_LIB").as_deref()).load(entry.as_ref())
 }
 
+/// Native build only. Reuse syntax trees before resolving this build's imports.
+/// Commands such as check, emit, and the browser playground never write caches.
+#[cfg(feature = "native-cache")]
+pub fn load_incremental(
+    entry: &Path, sdk: &Path, dir: &Path, compiler_key: &str,
+) -> Result<ModuleGraph, String> {
+    let mut loader = Loader::new(Some(sdk), env::var_os("CANDLE_LIB").as_deref());
+    loader.cache = parse_cache::ParseCache::new(dir, compiler_key);
+    loader.load(entry)
+}
+
 /// Prefer sibling browser adapters for imports, preserving the requested entry.
 pub fn load_web_with_sdk(entry: impl AsRef<Path>, sdk: &Path) -> Result<ModuleGraph, String> {
     let mut loader = Loader::new(Some(sdk), env::var_os("CANDLE_LIB").as_deref());
@@ -822,6 +838,8 @@ fn prelude_paths(entry: &Path, sdk: Option<&Path>, files: Files<'_>) -> Vec<Path
 }
 
 struct Loader<'a> {
+    #[cfg(feature = "native-cache")]
+    cache: Option<parse_cache::ParseCache>,
     files: Files<'a>,
     web: bool,
     sdk: Option<PathBuf>,
@@ -849,6 +867,8 @@ impl Loader<'_> {
             }
         }
         Self {
+            #[cfg(feature = "native-cache")]
+            cache: None,
             files: Files::default(),
             web: false,
             sdk: sdk.map(Path::to_path_buf),
@@ -902,6 +922,26 @@ impl Loader<'_> {
         })
     }
 
+    fn parse_unit(&mut self, source: &SourceFile) -> Result<CompilationUnit, String> {
+        #[cfg(feature = "native-cache")]
+        if let Some(cache) = self.cache.as_mut() {
+            if let Some(unit) = cache.get(source) {
+                return Ok(unit);
+            }
+        }
+        let lexed = lex(source.id(), source.text());
+        let parsed = parse(source.text(), &lexed.tokens);
+        #[cfg(feature = "native-cache")]
+        if lexed.diagnostics.is_empty() && parsed.diagnostics.is_empty() {
+            if let (Some(cache), Some(unit)) = (self.cache.as_ref(), parsed.unit.as_ref()) {
+                cache.store(source, unit);
+            }
+        }
+        self.diagnostics.extend(lexed.diagnostics);
+        self.diagnostics.extend(parsed.diagnostics);
+        parsed.unit.ok_or_else(|| format!("module `{}` could not be parsed", source.name()))
+    }
+
     fn load_module(&mut self, path: &Path) -> Result<ModuleId, String> {
         if let Some(id) = self.by_path.get(path) {
             return Ok(id.clone());
@@ -914,13 +954,7 @@ impl Loader<'_> {
         let file_id = FileId(self.next_file);
         self.next_file += 1;
         let source = SourceFile::new(file_id, path.to_string_lossy().into_owned(), text);
-        let lexed = lex(source.id(), source.text());
-        self.diagnostics.extend(lexed.diagnostics);
-        let parsed = parse(source.text(), &lexed.tokens);
-        self.diagnostics.extend(parsed.diagnostics);
-        let Some(unit) = parsed.unit else {
-            return Err(format!("module `{}` could not be parsed", path.display()));
-        };
+        let unit = self.parse_unit(&source)?;
         // A file stem is a display name, not a unique identity. In
         // particular an entry named main may import another main.candle.
         let mut id = ModuleId(module_name(&path));

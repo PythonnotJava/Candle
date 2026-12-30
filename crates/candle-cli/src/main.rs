@@ -1,6 +1,8 @@
 mod ast_dump;
 mod cir_dump;
+mod devtools;
 mod mcp;
+mod native_cache;
 mod semantic_dump;
 mod web;
 
@@ -12,7 +14,7 @@ use std::{
 
 use candle_bind::bind_calls;
 use candle_cir::{format_module, lower};
-use candle_codegen_llvm::{emit_executable_llvm, emit_llvm};
+use candle_codegen_llvm::{ProbeMode, emit_executable_llvm, emit_llvm};
 use candle_diagnostics::Severity;
 use candle_generics::monomorphize;
 use candle_interpreter::execute_program;
@@ -86,6 +88,8 @@ fn run() -> Result<i32, String> {
 
     match command.as_str() {
         "build" => build_command(args.collect()),
+        "profile" => devtools::profile(args.collect()),
+        "devtools" => devtools::viewer(args.collect()),
         "run" => run_command(args.collect()),
         "check" => {
             let path = args.next().ok_or("usage: candlec check <file.candle> [--mcp]")?;
@@ -121,7 +125,7 @@ fn run() -> Result<i32, String> {
 fn build_command(args: Vec<String>) -> Result<i32, String> {
     let options = parse_build_options(&args)?;
     let output = match options.target {
-        web::Target::Native => build_native(&options.input, options.output.as_deref(), options.profile, options.mcp)?,
+        web::Target::Native => build_native(&options.input, options.output.as_deref(), options.profile, options.mcp, options.renderer, None)?,
         _ => web::build(&options)?,
     };
     println!("built {}", output.display());
@@ -136,12 +140,17 @@ fn run_command(args: Vec<String>) -> Result<i32, String> {
     let mut backend = "native";
     let mut profile = BuildProfile::Debug;
     let mut serve = false;
+    let mut renderer = None;
     let mut transport = Vec::new();
     let mut program_args: Vec<String> = Vec::new();
     let mut index = 1;
     while index < args.len() {
         match args[index].as_str() {
             "--mcp" => serve = true,
+            "--grandeur" => {
+                index += 1;
+                renderer = Some(Renderer::parse(args.get(index))?);
+            }
             "--debug" => profile = BuildProfile::Debug,
             "--release" => profile = BuildProfile::Release,
             flag @ ("--transport" | "--host" | "--port" | "--timeout") => {
@@ -167,6 +176,9 @@ fn run_command(args: Vec<String>) -> Result<i32, String> {
     }
     transport.append(&mut program_args);
     let mut program_args = transport;
+    if renderer.is_some() && backend != "native" {
+        return Err("--grandeur requires --backend native".into());
+    }
     if backend == "interpreter" {
         let (_, unit) = frontend(&input, serve)?;
         program_args.insert(0, input);
@@ -177,7 +189,7 @@ fn run_command(args: Vec<String>) -> Result<i32, String> {
     if backend != "native" {
         return Err(format!("unknown backend `{backend}`"));
     }
-    let executable = build_native(&input, None, profile, serve)?;
+    let executable = build_native(&input, None, profile, serve, renderer.unwrap_or_default(), None)?;
     // Windows 的 CreateProcess 不会在「当前目录」里找程序名（只在父进程
     // PATH 里找）。`candlec run hello.candle` 时输出路径是 `hello.exe`（没有
     // 目录分隔符），于是必然报 program not found。把相对路径补成 `./` 前缀，
@@ -309,8 +321,39 @@ fn emit(kind: &str, path: &str) -> Result<i32, String> {
     Err(format!("unknown emit kind `{kind}`"))
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum Renderer {
+    #[default]
+    Auto,
+    Cpu,
+}
+
+impl Renderer {
+    fn parse(value: Option<&String>) -> Result<Self, String> {
+        match value.map(String::as_str) {
+            Some("auto") => Ok(Self::Auto),
+            Some("cpu") => Ok(Self::Cpu),
+            _ => Err("expected auto or cpu after --grandeur".into()),
+        }
+    }
+
+    fn validate(self, module: &candle_cir::Module) -> Result<(), String> {
+        if self == Self::Cpu {
+            for f in module.functions.iter().filter(|f| f.is_external) {
+                if f.name.starts_with("grandeur_mesh_") || f.name.starts_with("grandeur_scene3d")
+                    || f.name == "grandeur_background_transparent"
+                {
+                    return Err(format!("{} needs GPU support; use --grandeur auto", f.name));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug)]
 struct BuildOptions {
+    renderer: Renderer,
     target: web::Target,
     exports: Vec<String>,
     threads: Option<u32>,
@@ -330,6 +373,7 @@ fn parse_build_options(args: &[String]) -> Result<BuildOptions, String> {
     let mut exports = Vec::new();
     let mut threads = None;
     let mut mcp = false;
+    let mut renderer = None;
     let mut profile = BuildProfile::Debug;
     let mut index = 1;
     while index < args.len() {
@@ -365,6 +409,10 @@ fn parse_build_options(args: &[String]) -> Result<BuildOptions, String> {
             }
             "--debug" => profile = BuildProfile::Debug,
             "--mcp" => mcp = true,
+            "--grandeur" => {
+                index += 1;
+                renderer = Some(Renderer::parse(args.get(index))?);
+            }
             "--release" => profile = BuildProfile::Release,
             other => return Err(format!("unknown build option `{other}`")),
         }
@@ -379,7 +427,11 @@ fn parse_build_options(args: &[String]) -> Result<BuildOptions, String> {
     if threads.is_some() && target != web::Target::Web {
         return Err("--threads requires --target web".into());
     }
+    if renderer.is_some() && target != web::Target::Native {
+        return Err("--grandeur requires --target native".into());
+    }
     Ok(BuildOptions {
+        renderer: renderer.unwrap_or_default(),
         target,
         exports,
         threads,
@@ -395,21 +447,29 @@ fn build_native(
     output: Option<&Path>,
     profile: BuildProfile,
     serve: bool,
+    renderer: Renderer,
+    probes: Option<ProbeMode<'_>>,
 ) -> Result<PathBuf, String> {
-    let (source, unit) = frontend(input, serve)?;
-    let module = lower(&unit).map_err(|error| format!("CIR lowering failed: {}", error.message))?;
-    let llvm = match profile {
-        BuildProfile::Release => emit_executable_llvm(&module, source.name()),
-        BuildProfile::Debug => emit_llvm(&module, source.name()),
-    }
-    .map_err(|error| format!("LLVM code generation failed: {}", error.message))?;
     let source_path = Path::new(input);
     let stem = source_path
         .file_stem()
         .and_then(|value| value.to_str())
         .ok_or("invalid source file name")?;
     let artifact = if serve { format!("{stem}-mcp") } else { stem.to_owned() };
-    let build_dir = PathBuf::from("build").join(profile.directory()).join(&artifact);
+    let mut build_dir = PathBuf::from("build").join(profile.directory()).join(&artifact);
+    match probes {
+        Some(ProbeMode::Calls) => build_dir.push("profile-calls"),
+        Some(ProbeMode::Timeline) => build_dir.push("profile-timeline"),
+        Some(ProbeMode::Focus(pattern)) => {
+            use sha2::{Digest, Sha256};
+            let key = format!("{:x}", Sha256::digest(pattern.as_bytes()));
+            build_dir.push(format!("profile-focus-{}", &key[..24]));
+        }
+        None => {}
+    }
+    if renderer == Renderer::Cpu {
+        build_dir.push("grandeur-cpu");
+    }
     fs::create_dir_all(&build_dir)
         .map_err(|error| format!("cannot create build directory: {error}"))?;
     let ll_path = build_dir.join(format!("{stem}.ll"));
@@ -422,29 +482,59 @@ fn build_native(
         source_path.with_file_name(format!("{artifact}.{executable_extension}"))
     };
     let output_path = output.map(Path::to_path_buf).unwrap_or(default_output);
-    fs::write(&ll_path, llvm.as_bytes())
-        .map_err(|error| format!("cannot write LLVM IR: {error}"))?;
-
     let toolchain = native_toolchain()?;
-    toolchain.compile_llvm(&ll_path, &object_path, profile)?;
-    let runtime = if module.functions.iter().any(|f| f.is_external && candle_interpreter::is_wasm_primitive(&f.name)) {
+    let object = native_cache::compile(
+        &toolchain, source_path, &ll_path, &object_path, profile, serve, |graph| {
+            let (source, unit, cacheable) = frontend_from_graph(graph, serve, true, None)?;
+            let mut module = lower(&unit)
+                .map_err(|error| format!("CIR lowering failed: {}", error.message))?;
+            // Only prune an executable after all diagnostics are collected.
+            // CPU builds also need the live FFI set to validate renderer support.
+            if profile == BuildProfile::Release || renderer == Renderer::Cpu {
+                candle_cir::prune_native(&mut module);
+            }
+            renderer.validate(&module)?;
+            let llvm = match (probes, profile) {
+                (Some(mode), _) => candle_codegen_llvm::emit_profile_llvm(&module, source.name(), mode),
+                (None, BuildProfile::Release) => emit_executable_llvm(&module, source.name()),
+                (None, BuildProfile::Debug) => emit_llvm(&module, source.name()),
+            }.map_err(|error| format!("LLVM code generation failed: {}", error.message))?;
+            let wasm = module.functions.iter().any(|f| {
+                f.is_external && candle_interpreter::is_wasm_primitive(&f.name)
+            });
+            Ok(native_cache::Generated {
+                llvm, wasm, gui: needs_grandeur(&module),
+                audio: needs_audio(&module), cacheable,
+            })
+        },
+    )?;
+    let runtime = if probes.is_some() {
+        toolchain.build_profile_runtime(object.wasm)?
+    } else if object.wasm {
         toolchain.build_wasm_runtime()?
     } else {
-        toolchain.build_runtime(profile)?
+        toolchain.build_program_runtime(profile, object.audio)?
     };
-    let gui = if needs_grandeur(&module) {
-        Some(toolchain.build_grandeur(profile)?)
+    let gui = if object.gui {
+        Some(match renderer {
+            Renderer::Auto => toolchain.build_grandeur(profile)?,
+            Renderer::Cpu => toolchain.build_grandeur_cpu()?,
+        })
     } else {
         None
     };
-    toolchain.link_executable_with(
-        &object_path,
-        &runtime,
-        gui.as_deref(),
-        &output_path,
-        profile,
+    toolchain.link_with_packages(
+        &object.path, &runtime, gui.as_deref(), &object.link_inputs, &output_path, profile,
     )?;
     Ok(output_path)
+}
+
+/// Grandeur's waveform bridge also needs the codec backend even when a
+/// program has no direct import of the `cmedia` package.
+fn needs_audio(module: &candle_cir::Module) -> bool {
+    module.functions.iter().any(|f| {
+        f.is_external && (f.name.starts_with("audio_") || f.name == "grandeur_audio_waveform")
+    })
 }
 
 fn needs_grandeur(module: &candle_cir::Module) -> bool {
@@ -471,6 +561,16 @@ fn frontend_for_target(
     } else {
         load_modules(path, &workspace_root())?
     };
+    let (source, unit, _) = frontend_from_graph(graph, serve, executable, packages)?;
+    Ok((source, unit))
+}
+
+fn frontend_from_graph(
+    graph: candle_modules::ModuleGraph,
+    serve: bool,
+    executable: bool,
+    packages: Option<&mut web::Packages>,
+) -> Result<(SourceFile, candle_ast::CompilationUnit, bool), String> {
     for diagnostic in &graph.diagnostics {
         if let Some(source) = graph.source(diagnostic.primary.span.file) {
             print_diagnostics(source, std::slice::from_ref(diagnostic));
@@ -519,7 +619,7 @@ fn frontend_for_target(
         .as_ref()
         .and_then(|id| graph.modules.iter().find(|module| &module.id == id))
         .ok_or("entry module missing")?;
-    Ok((entry.source.clone(), unit))
+    Ok((entry.source.clone(), unit, semantic.diagnostics.is_empty()))
 }
 
 fn version_command(args: Vec<String>) -> Result<i32, String> {
@@ -573,7 +673,7 @@ fn print_diagnostics(source: &SourceFile, diagnostics: &[candle_diagnostics::Dia
 
 fn print_help() {
     println!(
-        "Candle compiler {}\n\nUSAGE:\n    candlec <COMMAND>\n\nCOMMANDS:\n    build <file> [options]       Build a native program, Wasm module or website\n    run <file> [options]         Run with native or interpreter backend\n    check <file> [--mcp]         Resolve names and check types\n    emit <kind> <file>           Emit tokens, stable AST dump, AST, CIR, or LLVM IR\n    version [--verbose]          Print compiler/toolchain version\n    help                         Print this help\n\nRUN OPTIONS:\n    --backend native|interpreter Select execution backend (default native)\n    -- [arguments...]            Pass remaining arguments to the program\n\nBUILD OPTIONS:\n    -o, --output <path>          Output file or web directory\n    --target native|wasm|web     Compilation target (default native)\n    --export name[,name...]      Export scalar and String functions to Wasm\n    --threads N                  Web parallelism, 1 to 32 including main thread\n    --debug                      Debug build or run (default)\n    --release                    Optimized build or run\n\nMCP TOOLS (2026-07-28):\n    --mcp                        Generate a server entry point for run/build/check\n    --transport stdio|http       Runtime transport (default stdio)\n    --host IP --port N           HTTP POST /mcp (default 127.0.0.1:8080)\n    --timeout MS                 Default tool timeout (30000 ms)", env!("CARGO_PKG_VERSION")
+        "Candle compiler {}\n\nUSAGE:\n    candlec <COMMAND>\n\nCOMMANDS:\n    build <file> [options]       Build a native program, Wasm module or website\n    run <file> [options]         Run with native or interpreter backend\n    profile <file> [options]     Record an instrumented native Release run\n    devtools [file]              Open a .ctrace, .exe or .dll in the viewer\n    check <file> [--mcp]         Resolve names and check types\n    emit <kind> <file>           Emit tokens, stable AST dump, AST, CIR, or LLVM IR\n    version [--verbose]          Print compiler/toolchain version\n    help                         Print this help\n\nRUN OPTIONS:\n    --backend native|interpreter Select execution backend (default native)\n    -- [arguments...]            Pass remaining arguments to the program\n\nBUILD OPTIONS:\n    -o, --output <path>          Output file or web directory\n    --target native|wasm|web     Compilation target (default native)\n    --export name[,name...]      Export scalar and String functions to Wasm\n    --threads N                  Web parallelism, 1 to 32 including main thread\n    --grandeur auto|cpu          Native renderer for build/run (cpu requires Windows 2D)\n    --debug                      Debug build or run (default)\n    --release                    Optimized build or run\n\nPROFILE OPTIONS:\n    -o file.ctrace               Output (default build/devtools/<name>.ctrace)\n    --open                       Open recording in DevTools after exit\n    --timeline                   Skip function and frame timing probes\n    --focus pattern[,pattern]    Time matching Candle functions only\n    --events N                   Timeline capacity, 64..100000 (default 24000)\n    --grandeur auto|cpu          Choose native renderer\n    -- [arguments...]            Pass remaining arguments to the program\n\nMCP TOOLS (2026-07-28):\n    --mcp                        Generate a server entry point for run/build/check\n    --transport stdio|http       Runtime transport (default stdio)\n    --host IP --port N           HTTP POST /mcp (default 127.0.0.1:8080)\n    --timeout MS                 Default tool timeout (30000 ms)", env!("CARGO_PKG_VERSION")
     );
 }
 
@@ -601,5 +701,13 @@ mod native_link_tests {
         assert!(!needs_grandeur(&module));
         module.functions[0].name = "grandeur_background".into();
         assert!(needs_grandeur(&module));
+        assert!(!needs_audio(&module));
+        for name in ["grandeur_audio_waveform", "audio_probe_json", "audio_convert_json"] {
+            module.functions[0].name = name.into();
+            assert!(needs_audio(&module));
+            module.functions[0].is_external = false;
+            assert!(!needs_audio(&module));
+            module.functions[0].is_external = true;
+        }
     }
 }

@@ -30,6 +30,8 @@ pub mod mcp;
 pub mod mcp_schema;
 pub mod primitives;
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+pub mod panum;
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 pub mod processx;
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 pub mod regexp;

@@ -65,7 +65,7 @@ int main() {
 
 **兼容性**　`stringToInt("1a2")` 现在返回 0，整个输入必须是合法十进制整数。`double.toString()` 保留可往返的精度，整数值带小数点。处理二进制文件时使用 `Bytes.fromRaw` 和 `Bytes.toRaw` 保留字节值。
 
-[在线示例与运行结果](https://www.robot-shadow.cn/extend/candle/docs/#catalog)
+完整示例见 [字符串](../examples/stdlib_strings.candle)、[转换和编码](../examples/stdlib_conversion.candle)、[数学](../examples/stdlib_math.candle) 和 [集合](../examples/stdlib_collections.candle)。
 
 ## 其他标准库接口
 
@@ -86,6 +86,7 @@ int main() {
 | `Config` / `Transcript` / `Secrets` / `AppDir` | `core/persist_ext.candle` | JSON 配置、JSONL 会话记录、凭据（env → secrets.json）、用户目录 |
 | `Log` / `Diff` / `MsgQueue` / `Tokens` | `core/agent_ext.candle` | 分级日志、统一 diff、消息通道、token 估算与截断 |
 
+验收脚本：`examples/stdlib_agent.candle`（双后端输出逐字节一致）。
 
 ### 原语表（一处定义）
 
@@ -124,7 +125,7 @@ candlec run lib/stdlib_demo.candle
 早期 `reflect List<int> { ... }` 能过 `check`，但运行时会报 `unknown method`——
 单态化把扩展目标改写成了具体类名 `List__int`，而 CIR / 解释器的 extension
 查找只匹配未特化的 `List`。现已按「去掉 `__` 后缀比基名」修好，
-两种后端都可用，方法和 getter 都支持：
+两种后端都可用，方法和 getter 都支持（见 `examples/reflect_generic.candle`）：
 
 ```candle
 reflect List<int> {
@@ -140,7 +141,7 @@ reflect List<String> {
 
 自动加载的完整列表见 [PRELUDE_FILES](../crates/candle-modules/src/lib.rs)。同一个类型可以有多个 `reflect` 块。声明 getter 时写 `int x => ...;`。列表扩展中的排序、筛选、去重和切片都返回副本，保留原列表。`core.list_ext` 仍提供旧的顶层函数名。
 
-### 本轮新增：parallel 归约运算符
+### 本轮新增：parallel 归约运算符（`examples/parallel_reduction_ops.candle`）
 
 `parallel for` 的 worker-local 归约从单一 `total += expr` 扩展到 5 种：
 `+=` / `-=` / `*=` / `if (x > best) best = x;`（max）/ `if (x < best) best = x;`（min）。
@@ -151,7 +152,8 @@ reflect List<String> {
 prelude 的 `lib/core/list_methods.candle` 已经占了 `sumOf` / `maxOf` / `minOf` /
 `sortedAscending` / `reversed` / `indexOfValue` / `containsSlow` / `joinWith` /
 `indexOfText` 这些名字。用户自己写 `reflect List<int> { int sumOf() ... }` 会报
-`S0089 ambiguous reflect method`，换个名字即可（可以使用 `weightedSum` / `secondOrZero` / `allPositive` / `quoted`）。
+`S0089 ambiguous reflect method`，换个名字即可（`examples/reflect_generic.candle`
+用的是 `weightedSum` / `secondOrZero` / `allPositive` / `quoted`）。
 
 另外，`reflect List<int>` 里写成 `bool allPositive(){ ... }`（带块体的方法）可以，
 但 `bool allPositive => ...;` 这种 getter 形式在**调用**时仍要写 `x.allPositive`
@@ -188,7 +190,7 @@ int main() {
 
 区间均为左闭右开。`forRange`、两种求和和两种归约接受可选命名参数 `grainSize`，默认 0 为自动选择，负数抛出 `RangeError`。`forChunks` 要求正的 `chunkSize`。调用返回时所有任务已结束。回调可以捕获只读数据，共享写入应使用互不重叠的数组区间或 `AtomicInt`。合并函数必须满足结合律，浮点数分组求和可能和顺序求和有尾差。回调抛出的异常可在外层捕获，已完成的写入会保留。
 
-原生后端读取 `candle.json` 的 `parallel.max_workers`，也可通过 `CANDLE_CONFIG` 指定文件。0 表示使用系统报告的可用并行度。Panum 和 Parallel 在已有工作线程内直接执行内层计算。解释器按下标顺序执行。详见[完整示例](https://www.robot-shadow.cn/extend/candle/docs/#signals)、[调度规则](../spec/PARALLEL_1.md)和[实测数据](../benchmarks/panum/README.md)。
+原生后端读取 `candle.json` 的 `parallel.max_workers`，也可通过 `CANDLE_CONFIG` 指定文件。0 表示使用系统报告的可用并行度。Panum 和 Parallel 在已有工作线程内直接执行内层计算。解释器按下标顺序执行。详见[完整示例](../examples/stdlib_parallel.candle)、[调度规则](../spec/PARALLEL_1.md)和[实测数据](../benchmarks/panum/README.md)。
 
 ## Panum 数值数组
 
