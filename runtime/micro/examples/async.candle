@@ -1,0 +1,18 @@
+import embedded;
+
+Future<int> after(int ms, int value) async {
+    await Future.delayed(Duration(milliseconds: ms));
+    print(value);
+    return value;
+}
+
+Future<int> main() async {
+    int start = millis();
+    Future<int> slow = after(50, 20);
+    Future<int> fast = after(10, 22);
+    int a = await slow;
+    int b = await fast;
+    if (millis() - start < 50 || a+b != 42) { return 1; }
+    print("timers-ok");
+    return 0;
+}

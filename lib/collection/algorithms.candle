@@ -1,0 +1,229 @@
+export { ListOps, ListOrder };
+
+/// Reusable three-way comparisons. Pass the same ordering to sorting and searching.
+final class ListOrder {
+    /// Increasing integers, without overflow at the extremes.
+    static final int Function(int, int) integers = lambda (int a, int b) {
+        if (a < b) { return -1; }
+        return a > b ? 1 : 0;
+    };
+
+    /// Increasing numbers. Both signs of zero compare equal and all NaNs sort last.
+    static final int Function(double, double) doubles = lambda (double a, double b) {
+        if (a != a) { return b != b ? 0 : 1; }
+        if (b != b || a < b) { return -1; }
+        return a > b ? 1 : 0;
+    };
+
+    /// Case-sensitive Unicode scalar order. No locale or normalization is applied.
+    static final int Function(String, String) text = lambda (String a, String b) {
+        int order = a.compareTo(b);
+        return order;
+    };
+}
+
+/// Non-mutating list algorithms. Results are shallow copies with independent list storage.
+/// A comparator returns a negative value, zero or a positive value for less, equal or greater.
+final class ListOps<T> {
+    /// True when no adjacent pair is out of order. Empty and singleton lists are sorted.
+    static bool isSorted(List<T> values, int Function(T, T) compare) {
+        for (int i = 1; i < values.length; i++) {
+            if (compare(values[i - 1], values[i]) > 0) { return false; }
+        }
+        return true;
+    }
+
+    /// Stable bottom-up merge sort. O(n) for ordered input and O(n log n) worst case.
+    static List<T> sorted(List<T> values, int Function(T, T) compare) {
+        int n = values.length;
+        List<T> out = [];
+        for (int i = 0; i < n; i++) { out.add(values[i]); }
+        if (ListOps<T>.isSorted(out, compare)) { return out; }
+        List<T> work = [];
+        for (int i = 0; i < n; i++) { work.add(values[i]); }
+        for (int width = 1; width < n; width *= 2) {
+            int start = 0;
+            when (start < n) {
+                int mid = start + width;
+                if (mid > n) { mid = n; }
+                int end = mid + width;
+                if (end > n) { end = n; }
+                int left = start;
+                int right = mid;
+                for (int dest = start; dest < end; dest++) {
+                    if (right >= end || (left < mid && compare(out[left], out[right]) <= 0)) {
+                        work[dest] = out[left];
+                        left++;
+                    } else {
+                        work[dest] = out[right];
+                        right++;
+                    }
+                }
+                start = end;
+            }
+            List<T> swap = out;
+            out = work;
+            work = swap;
+        }
+        return out;
+    }
+
+    /// Return the first representative of each comparator-equivalent group in sorted order.
+    static List<T> sortedDistinct(List<T> values, int Function(T, T) compare) {
+        List<T> ordered = ListOps<T>.sorted(values, compare);
+        List<T> out = [];
+        for (int i = 0; i < ordered.length; i++) {
+            if (i == 0 || compare(ordered[i - 1], ordered[i]) != 0) { out.add(ordered[i]); }
+        }
+        return out;
+    }
+
+    private static int bound(List<T> values, T key, int Function(T, T) compare, bool upper) {
+        int lo = 0;
+        int hi = values.length;
+        when (lo < hi) {
+            int mid = lo + ((hi - lo) >> 1);
+            int order = compare(values[mid], key);
+            if (order < 0 || (upper && order == 0)) { lo = mid + 1; }
+            else { hi = mid; }
+        }
+        return lo;
+    }
+
+    /// First index whose element is not less than key, or length. Input must be sorted.
+    static int lowerBound(List<T> values, T key, int Function(T, T) compare) {
+        return ListOps<T>.bound(values, key, compare, false);
+    }
+
+    /// First index whose element is greater than key, or length. Input must be sorted.
+    static int upperBound(List<T> values, T key, int Function(T, T) compare) {
+        return ListOps<T>.bound(values, key, compare, true);
+    }
+
+    /// Return the first matching index in a sorted list, or -1 when absent.
+    static int binarySearch(List<T> values, T key, int Function(T, T) compare) {
+        int pos = ListOps<T>.lowerBound(values, key, compare);
+        if (pos < values.length && compare(values[pos], key) == 0) { return pos; }
+        return -1;
+    }
+
+    /// Stable linear merge of two sorted lists. Keep every duplicate, left before right.
+    static List<T> mergeSorted(List<T> left, List<T> right, int Function(T, T) compare) {
+        List<T> out = [];
+        int i = 0;
+        int j = 0;
+        when (i < left.length || j < right.length) {
+            if (j == right.length || (i < left.length && compare(left[i], right[j]) <= 0)) {
+                out.add(left[i]);
+                i++;
+            } else {
+                out.add(right[j]);
+                j++;
+            }
+        }
+        return out;
+    }
+
+    // Decide once per group using the side(s) where its value occurs. When both
+    // sides have equal keys, select the first element from the left input.
+    private static List<T> combine(List<T> left, List<T> right, int Function(T, T) compare,
+            bool keepLeft, bool keepBoth, bool keepRight) {
+        List<T> out = [];
+        int i = 0;
+        int j = 0;
+        when (i < left.length || j < right.length) {
+            int order = 0;
+            if (i == left.length) { order = 1; }
+            else if (j == right.length) { order = -1; }
+            else { order = compare(left[i], right[j]); }
+            T first = order <= 0 ? left[i] : right[j];
+            if ((order < 0 && keepLeft) || (order == 0 && keepBoth) || (order > 0 && keepRight)) {
+                out.add(first);
+            }
+            if (order <= 0) {
+                i++;
+                when (i < left.length && compare(first, left[i]) == 0) { i++; }
+            }
+            if (order >= 0) {
+                j++;
+                when (j < right.length && compare(first, right[j]) == 0) { j++; }
+            }
+        }
+        return out;
+    }
+
+    /// Distinct values in either sorted input. All sorted set operations take O(n + m).
+    static List<T> unionSorted(List<T> left, List<T> right, int Function(T, T) compare) {
+        return ListOps<T>.combine(left, right, compare, true, true, true);
+    }
+
+    /// Distinct values common to both sorted inputs.
+    static List<T> intersectionSorted(List<T> left, List<T> right, int Function(T, T) compare) {
+        return ListOps<T>.combine(left, right, compare, false, true, false);
+    }
+
+    /// Distinct values in the sorted left input that are absent from the sorted right input.
+    static List<T> differenceSorted(List<T> left, List<T> right, int Function(T, T) compare) {
+        return ListOps<T>.combine(left, right, compare, true, false, false);
+    }
+
+    /// Distinct values occurring on exactly one side of two sorted inputs.
+    static List<T> symmetricDifferenceSorted(List<T> left, List<T> right, int Function(T, T) compare) {
+        return ListOps<T>.combine(left, right, compare, true, false, true);
+    }
+
+    /// Independent windows at starts 0, step, ... . Set partial to keep shorter trailing windows.
+    static List<List<T>> windows(List<T> values, int size, {int step = 1, bool partial = false}) {
+        if (size <= 0 || step <= 0) { throw RangeError("window size and step must be positive"); }
+        List<List<T>> out = [];
+        int start = 0;
+        when (start < values.length) {
+            int remaining = values.length - start;
+            if (size > remaining && !partial) { break; }
+            int count = size < remaining ? size : remaining;
+            List<T> row = [];
+            for (int j = 0; j < count; j++) { row.add(values[start + j]); }
+            out.add(row);
+            if (step >= remaining) { break; }
+            start += step;
+        }
+        return out;
+    }
+
+    /// Consecutive non-overlapping chunks, including a non-empty short final chunk.
+    static List<List<T>> chunked(List<T> values, int size) {
+        return ListOps<T>.windows(values, size, step: size, partial: true);
+    }
+
+    /// Concatenate one level of lists in source order.
+    static List<T> flatten(List<List<T>> groups) {
+        List<T> out = [];
+        for (int i = 0; i < groups.length; i++) {
+            List<T> group = groups[i];
+            for (int j = 0; j < group.length; j++) { out.add(group[j]); }
+        }
+        return out;
+    }
+
+    /// Stable split. The first list contains matches, the second contains non-matches.
+    static List<List<T>> partition(List<T> values, bool Function(T) predicate) {
+        List<T> yes = [];
+        List<T> no = [];
+        for (int i = 0; i < values.length; i++) {
+            T item = values[i];
+            if (predicate(item)) { yes.add(item); }
+            else { no.add(item); }
+        }
+        return [yes, no];
+    }
+
+    /// Count occurrences by the key equality supported by Candle Map.
+    static Map<T, int> frequencies(List<T> values) {
+        Map<T, int> counts = Map<T, int>();
+        for (int i = 0; i < values.length; i++) {
+            T value = values[i];
+            counts[value] = counts.containsKey(value) ? counts[value] + 1 : 1;
+        }
+        return counts;
+    }
+}

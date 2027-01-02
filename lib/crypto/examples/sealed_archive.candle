@@ -1,0 +1,29 @@
+import crypto;
+import typed_data;
+import zip;
+import tar;
+
+/// Keep the key separately. A sealed blob is an application envelope around
+/// a whole archive, not the password-encryption format of a ZIP utility.
+Future<int> main() async {
+    ZipWriter files = Zip.create();
+    files.addText("docs/说明.txt", "Candle");
+    files.addBytes("data.bin", [0, 255, 123, 0]);
+
+    Uint8List key = Crypto.generateKey();
+    Uint8List context = Uint8List.fromUtf8("example/archive/v1");
+    Uint8List packet = await Crypto.seal(key, files.buildPacked(), aad: context);
+
+    TarWriter bundle = Tar.create();
+    bundle.addPacked("documents.sealed", packet);
+    Uint8List archive = bundle.buildPacked(gzip: true);
+
+    TarArchive loaded = Tar.openPacked(archive);
+    Uint8List encrypted = loaded.readPacked("documents.sealed");
+    Uint8List original = await Crypto.open(key, encrypted, aad: context);
+    key.fillRange(0, key.length, 0);
+    ZipArchive restored = Zip.openPacked(original);
+    print(restored.text("docs/说明.txt"));
+    if (restored.read("data.bin")[1] != 255) { throw StateError("Unexpected data"); }
+    return 0;
+}

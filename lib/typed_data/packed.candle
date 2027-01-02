@@ -1,0 +1,664 @@
+import typed_data.buffer;
+import typed_data.native;
+import typed_data.scalars;
+import typed_data.half;
+import typed_data.fixed_ops;
+
+export { PackedInt8List, PackedUint8List, PackedInt16List, PackedUint16List, PackedInt32List, PackedUint32List, PackedInt64List, PackedUint64List, PackedFloat16List, PackedBFloat16List, PackedFloat32List, PackedFloat64List, PackedIntIterator, PackedDoubleIterator };
+
+/// Common backing storage for growable fixed-width lists. No capacity is
+/// allocated until the first append, unless requested by the caller.
+class PackedStorage {
+    private ByteBuffer memory;
+    private int used = 0;
+    final int elementSizeInBytes;
+
+    PackedStorage(this.elementSizeInBytes, int capacity) {
+        this.memory = PackedStorage.allocate(capacity, this.elementSizeInBytes);
+    }
+
+    private static ByteBuffer allocate(int capacity, int width) {
+        if (capacity < 0 || width <= 0 || capacity > 536870912 ~/ width) {
+            throw RangeError("Invalid packed list capacity");
+        }
+        return ByteBuffer(capacity * width);
+    }
+
+    /// Number of logical elements.
+    int size() => this.used;
+    /// Size of the allocation in elements, including reserved space.
+    int reserved() => this.memory.lengthInBytes ~/ this.elementSizeInBytes;
+    /// Owns the current allocation, which can change when the list grows.
+    ByteBuffer owner() => this.memory;
+    /// A zero-copy byte view of the live region. Growth may detach it.
+    Uint8List asBytes() => Uint8List.view(this.memory, length: this.used * this.elementSizeInBytes);
+    /// An independent snapshot with no spare capacity.
+    Uint8List toBytes() => this.asBytes().sublist(0, this.used * this.elementSizeInBytes);
+
+    /// Guarantee room for at least count elements without changing length.
+    void reserve(int count) {
+        if (count < 0) { throw RangeError("Negative packed list capacity"); }
+        int current = this.reserved();
+        if (count <= current) { return; }
+        int next = (current * 2).clamp(8, 536870912 ~/ this.elementSizeInBytes);
+        if (next < count) { next = count; }
+        this.resize(next);
+    }
+
+    private void resize(int count) {
+        ByteBuffer next = PackedStorage.allocate(count, this.elementSizeInBytes);
+        if (this.used > 0 && !td_copy(next.storage, 0, this.memory.storage, 0, this.used * this.elementSizeInBytes)) {
+            throw StateError("Cannot resize packed list");
+        }
+        this.memory = next;
+    }
+
+    /// Release spare capacity after building a list.
+    void trim() {
+        if (this.reserved() != this.used) { this.resize(this.used); }
+    }
+
+    /// Reset the logical size, retaining capacity for reuse.
+    void clear() { this.used = 0; }
+
+    /// Validate an index once and return its offset in bytes.
+    int checkedOffset(int index) {
+        if (index < 0 || index >= this.used) { throw RangeError("Packed list index outside range"); }
+        return index * this.elementSizeInBytes;
+    }
+
+    /// Reserve one slot for an already validated append.
+    int appendOffset() {
+        int offset = this.used * this.elementSizeInBytes;
+        this.reserve(this.used + 1);
+        this.used++;
+        return offset;
+    }
+
+    /// Adopt a freshly packed, complete allocation on first use. Avoid an
+    /// intermediate copy and never invalidate a previously reserved buffer.
+    void initialize(ByteBuffer block) {
+        if (this.memory.lengthInBytes != 0 || block.lengthInBytes % this.elementSizeInBytes != 0) {
+            throw StateError("Packed list already initialized or unaligned");
+        }
+        this.memory = block;
+        this.used = block.lengthInBytes ~/ this.elementSizeInBytes;
+    }
+
+    /// Append an entire packed region with one overlap-safe copy. Read its
+    /// length before growing so adding a list to itself works in either case.
+    void appendBlock(PackedStorage source) {
+        int count = source.size();
+        if (source.elementSizeInBytes != this.elementSizeInBytes) {
+            throw RangeError("Incompatible packed element sizes");
+        }
+        if (count == 0) { return; }
+        this.reserve(this.used + count);
+        int offset = this.used * this.elementSizeInBytes;
+        if (!td_copy(this.memory.storage, offset, source.owner().storage, 0, count * this.elementSizeInBytes)) {
+            throw StateError("Cannot append packed data");
+        }
+        this.used += count;
+    }
+
+    /// Remove one element by shifting the remaining packed bytes in place.
+    void removeAt(int index) {
+        int start = this.checkedOffset(index);
+        int bytes = (this.used - index - 1) * this.elementSizeInBytes;
+        if (bytes > 0 && !td_copy(this.memory.storage, start, this.memory.storage, start + this.elementSizeInBytes, bytes)) {
+            throw StateError("Cannot shift packed list");
+        }
+        this.used--;
+    }
+}
+
+/// Common unboxed operations for growable int storage.
+class PackedIntegers inherit PackedStorage {
+    private final int width;
+    private final int lo;
+    private final int hi;
+
+    PackedIntegers(int size, this.width, this.lo, this.hi, int capacity) : super(size, capacity);
+
+    private void validate(int value) {
+        if (this.elementSizeInBytes < 8 && (value < this.lo || value > this.hi)) {
+            throw RangeError("Value outside packed list range");
+        }
+    }
+
+    /// Read a widened numeric value while keeping compact physical storage.
+    @operator
+    int __get__(int index) {
+        int offset = this.checkedOffset(index);
+        return td_get_i(this.owner().storage, offset, this.width, 1);
+    }
+
+    private void storeAt(int offset, int value) {
+        td_put_i(this.owner().storage, offset, this.width, 1, value);
+    }
+
+    /// Update a live element only.
+    @operator
+    void __set__(int index, int value) {
+        this.validate(value);
+        this.storeAt(this.checkedOffset(index), value);
+    }
+
+    /// Append one value, growing storage geometrically.
+    void add(int value) {
+        this.validate(value);
+        int offset = this.appendOffset();
+        this.storeAt(offset, value);
+    }
+
+    /// Preserve the original list on an invalid element or capacity error.
+    void addAll(List<int> values) {
+        int count = values.length;
+        if (count == 0) { return; }
+        if (this.elementSizeInBytes < 8) {
+            for (int i = 0; i < count; i++) { this.validate(values[i]); }
+        }
+        if (this.reserved() == 0) {
+            Object bytes = td_pack_i(values, this.elementSizeInBytes, false);
+            this.initialize(ByteBuffer(count * this.elementSizeInBytes, source: bytes));
+            return;
+        }
+        this.reserve(this.size() + count);
+        for (int i = 0; i < count; i++) { this.storeAt(this.appendOffset(), values[i]); }
+    }
+
+    /// Return the first matching index or -1.
+    int indexOf(int value) {
+        int count = this.size();
+        for (int i = 0; i < count; i++) { if (this[i] == value) { return i; } }
+        return -1;
+    }
+
+    bool contains(int value) => this.indexOf(value) >= 0;
+
+    /// Delete the first match without disturbing the relative order.
+    bool remove(int value) {
+        int index = this.indexOf(value);
+        if (index < 0) { return false; }
+        this.removeAt(index);
+        return true;
+    }
+
+    /// Return a widened, independent list for use with legacy APIs.
+    List<int> toList() {
+        List<int> result = [];
+        int count = this.size();
+        for (int i = 0; i < count; i++) { result.add(this[i]); }
+        return result;
+    }
+
+    /// Sum directly from the underlying typed buffer when supported.
+    int sum() {
+        return td_sum_i(this.owner().storage, 0, this.size(), this.width);
+    }
+
+    /// Iterate lazily without constructing a List<int>.
+    Iterable<int> iterable() sync* {
+        int count = this.size();
+        for (int i = 0; i < count; i++) { yield this[i]; }
+    }
+
+    /// Manual cursor for callers using moveNext/current.
+    PackedIntIterator iterator() => PackedIntIterator(this);
+}
+
+/// A cursor keeps the packed owner alive and detects length changes.
+final class PackedIntIterator {
+    private final PackedIntegers source;
+    private int count;
+    private int index = -1;
+    PackedIntIterator(this.source) { this.count = this.source.size(); }
+
+    bool moveNext() {
+        if (this.source.size() != this.count) { throw StateError("Packed list length changed"); }
+        if (this.index < this.count) { this.index++; }
+        return this.index < this.count;
+    }
+
+    int value() {
+        if (this.index < 0 || this.index >= this.count || this.source.size() != this.count) {
+            throw StateError("No current element");
+        }
+        return this.source[this.index];
+    }
+}
+
+reflect PackedIntIterator {
+    int current => this.value();
+}
+
+/// Common unboxed operations for growable double storage.
+class PackedFloats inherit PackedStorage {
+    private final int kind;
+
+    PackedFloats(int size, this.kind, int capacity) : super(size, capacity);
+
+    /// Read a widened numeric value while keeping compact physical storage.
+    @operator
+    double __get__(int index) {
+        int offset = this.checkedOffset(index);
+        if (this.elementSizeInBytes == 2) {
+            return FixedOps.bitsFloat(td_get_i(this.owner().storage, offset, 2, 1), this.kind);
+        }
+        return td_get_f(this.owner().storage, offset, this.elementSizeInBytes, 1);
+    }
+
+    private void storeAt(int offset, double value) {
+        if (this.elementSizeInBytes == 2) {
+            td_put_i(this.owner().storage, offset, 2, 1, FixedOps.floatBits(value, this.kind));
+        } else {
+            td_put_f(this.owner().storage, offset, this.elementSizeInBytes, 1, value);
+        }
+    }
+
+    /// Update a live element only.
+    @operator
+    void __set__(int index, double value) {
+        this.storeAt(this.checkedOffset(index), value);
+    }
+
+    /// Append one value, growing storage geometrically.
+    void add(double value) {
+        int offset = this.appendOffset();
+        this.storeAt(offset, value);
+    }
+
+    /// Preserve the original list on an invalid element or capacity error.
+    void addAll(List<double> values) {
+        int count = values.length;
+        if (count == 0) { return; }
+        if (this.reserved() == 0 && this.elementSizeInBytes > 2) {
+            Object bytes = td_pack_f(values, this.elementSizeInBytes);
+            this.initialize(ByteBuffer(count * this.elementSizeInBytes, source: bytes));
+            return;
+        }
+        this.reserve(this.size() + count);
+        for (int i = 0; i < count; i++) { this.storeAt(this.appendOffset(), values[i]); }
+    }
+
+    /// Return the first matching index or -1.
+    int indexOf(double value) {
+        int count = this.size();
+        for (int i = 0; i < count; i++) { if (this[i] == value) { return i; } }
+        return -1;
+    }
+
+    bool contains(double value) => this.indexOf(value) >= 0;
+
+    /// Delete the first match without disturbing the relative order.
+    bool remove(double value) {
+        int index = this.indexOf(value);
+        if (index < 0) { return false; }
+        this.removeAt(index);
+        return true;
+    }
+
+    /// Return a widened, independent list for use with legacy APIs.
+    List<double> toList() {
+        List<double> result = [];
+        int count = this.size();
+        for (int i = 0; i < count; i++) { result.add(this[i]); }
+        return result;
+    }
+
+    /// Sum directly from the underlying typed buffer when supported.
+    double sum() {
+        if (this.elementSizeInBytes == 2) {
+            double total = 0.0;
+            for (int i = 0; i < this.size(); i++) { total += this[i]; }
+            return total;
+        }
+        return td_sum_f(this.owner().storage, 0, this.size(), this.elementSizeInBytes);
+    }
+
+    /// Iterate lazily without constructing a List<double>.
+    Iterable<double> iterable() sync* {
+        int count = this.size();
+        for (int i = 0; i < count; i++) { yield this[i]; }
+    }
+
+    /// Manual cursor for callers using moveNext/current.
+    PackedDoubleIterator iterator() => PackedDoubleIterator(this);
+}
+
+/// A cursor keeps the packed owner alive and detects length changes.
+final class PackedDoubleIterator {
+    private final PackedFloats source;
+    private int count;
+    private int index = -1;
+    PackedDoubleIterator(this.source) { this.count = this.source.size(); }
+
+    bool moveNext() {
+        if (this.source.size() != this.count) { throw StateError("Packed list length changed"); }
+        if (this.index < this.count) { this.index++; }
+        return this.index < this.count;
+    }
+
+    double value() {
+        if (this.index < 0 || this.index >= this.count || this.source.size() != this.count) {
+            throw StateError("No current element");
+        }
+        return this.source[this.index];
+    }
+}
+
+reflect PackedDoubleIterator {
+    double current => this.value();
+}
+
+/// Growable Int8 elements occupying one byte per slot.
+final class PackedInt8List inherit PackedIntegers {
+    PackedInt8List({int capacity = 0}) : super(1, -1, -128, 127, capacity);
+
+    /// The initial allocation fits the entire literal without unused slots.
+    static PackedInt8List fromList(List<int> values) {
+        PackedInt8List out = PackedInt8List();
+        out.addAll(values);
+        return out;
+    }
+
+    /// Append a list of the same physical type without widening its elements.
+    void addPacked(PackedInt8List values) { this.appendBlock(values); }
+
+    /// A zero-copy alias of the live region. Resize may detach the alias.
+    Int8List asTypedList() => Int8List.view(this.owner(), length: this.size());
+}
+
+reflect PackedInt8List {
+    int length => this.size();
+    bool isEmpty => this.size() == 0;
+    bool isNotEmpty => this.size() != 0;
+    int capacity => this.reserved();
+    int lengthInBytes => this.size() * 1;
+}
+
+/// Growable Uint8 elements occupying one byte per slot.
+final class PackedUint8List inherit PackedIntegers {
+    PackedUint8List({int capacity = 0}) : super(1, 1, 0, 255, capacity);
+
+    /// The initial allocation fits the entire literal without unused slots.
+    static PackedUint8List fromList(List<int> values) {
+        PackedUint8List out = PackedUint8List();
+        out.addAll(values);
+        return out;
+    }
+
+    /// Append a list of the same physical type without widening its elements.
+    void addPacked(PackedUint8List values) { this.appendBlock(values); }
+
+    /// A zero-copy alias of the live region. Resize may detach the alias.
+    Uint8List asTypedList() => Uint8List.view(this.owner(), length: this.size());
+}
+
+reflect PackedUint8List {
+    int length => this.size();
+    bool isEmpty => this.size() == 0;
+    bool isNotEmpty => this.size() != 0;
+    int capacity => this.reserved();
+    int lengthInBytes => this.size() * 1;
+}
+
+/// Growable Int16 elements occupying 2 bytes per slot.
+final class PackedInt16List inherit PackedIntegers {
+    PackedInt16List({int capacity = 0}) : super(2, -2, -32768, 32767, capacity);
+
+    /// The initial allocation fits the entire literal without unused slots.
+    static PackedInt16List fromList(List<int> values) {
+        PackedInt16List out = PackedInt16List();
+        out.addAll(values);
+        return out;
+    }
+
+    /// Append a list of the same physical type without widening its elements.
+    void addPacked(PackedInt16List values) { this.appendBlock(values); }
+
+    /// A zero-copy alias of the live region. Resize may detach the alias.
+    Int16List asTypedList() => Int16List.view(this.owner(), length: this.size());
+}
+
+reflect PackedInt16List {
+    int length => this.size();
+    bool isEmpty => this.size() == 0;
+    bool isNotEmpty => this.size() != 0;
+    int capacity => this.reserved();
+    int lengthInBytes => this.size() * 2;
+}
+
+/// Growable Uint16 elements occupying 2 bytes per slot.
+final class PackedUint16List inherit PackedIntegers {
+    PackedUint16List({int capacity = 0}) : super(2, 2, 0, 65535, capacity);
+
+    /// The initial allocation fits the entire literal without unused slots.
+    static PackedUint16List fromList(List<int> values) {
+        PackedUint16List out = PackedUint16List();
+        out.addAll(values);
+        return out;
+    }
+
+    /// Append a list of the same physical type without widening its elements.
+    void addPacked(PackedUint16List values) { this.appendBlock(values); }
+
+    /// A zero-copy alias of the live region. Resize may detach the alias.
+    Uint16List asTypedList() => Uint16List.view(this.owner(), length: this.size());
+}
+
+reflect PackedUint16List {
+    int length => this.size();
+    bool isEmpty => this.size() == 0;
+    bool isNotEmpty => this.size() != 0;
+    int capacity => this.reserved();
+    int lengthInBytes => this.size() * 2;
+}
+
+/// Growable Int32 elements occupying 4 bytes per slot.
+final class PackedInt32List inherit PackedIntegers {
+    PackedInt32List({int capacity = 0}) : super(4, -4, -2147483648, 2147483647, capacity);
+
+    /// The initial allocation fits the entire literal without unused slots.
+    static PackedInt32List fromList(List<int> values) {
+        PackedInt32List out = PackedInt32List();
+        out.addAll(values);
+        return out;
+    }
+
+    /// Append a list of the same physical type without widening its elements.
+    void addPacked(PackedInt32List values) { this.appendBlock(values); }
+
+    /// A zero-copy alias of the live region. Resize may detach the alias.
+    Int32List asTypedList() => Int32List.view(this.owner(), length: this.size());
+}
+
+reflect PackedInt32List {
+    int length => this.size();
+    bool isEmpty => this.size() == 0;
+    bool isNotEmpty => this.size() != 0;
+    int capacity => this.reserved();
+    int lengthInBytes => this.size() * 4;
+}
+
+/// Growable Uint32 elements occupying 4 bytes per slot.
+final class PackedUint32List inherit PackedIntegers {
+    PackedUint32List({int capacity = 0}) : super(4, 4, 0, 4294967295, capacity);
+
+    /// The initial allocation fits the entire literal without unused slots.
+    static PackedUint32List fromList(List<int> values) {
+        PackedUint32List out = PackedUint32List();
+        out.addAll(values);
+        return out;
+    }
+
+    /// Append a list of the same physical type without widening its elements.
+    void addPacked(PackedUint32List values) { this.appendBlock(values); }
+
+    /// A zero-copy alias of the live region. Resize may detach the alias.
+    Uint32List asTypedList() => Uint32List.view(this.owner(), length: this.size());
+}
+
+reflect PackedUint32List {
+    int length => this.size();
+    bool isEmpty => this.size() == 0;
+    bool isNotEmpty => this.size() != 0;
+    int capacity => this.reserved();
+    int lengthInBytes => this.size() * 4;
+}
+
+/// Growable Int64 elements occupying 8 bytes per slot.
+final class PackedInt64List inherit PackedIntegers {
+    PackedInt64List({int capacity = 0}) : super(8, -8, 0, 0, capacity);
+
+    /// The initial allocation fits the entire literal without unused slots.
+    static PackedInt64List fromList(List<int> values) {
+        PackedInt64List out = PackedInt64List();
+        out.addAll(values);
+        return out;
+    }
+
+    /// Append a list of the same physical type without widening its elements.
+    void addPacked(PackedInt64List values) { this.appendBlock(values); }
+
+    /// A zero-copy alias of the live region. Resize may detach the alias.
+    Int64List asTypedList() => Int64List.view(this.owner(), length: this.size());
+}
+
+reflect PackedInt64List {
+    int length => this.size();
+    bool isEmpty => this.size() == 0;
+    bool isNotEmpty => this.size() != 0;
+    int capacity => this.reserved();
+    int lengthInBytes => this.size() * 8;
+}
+
+/// Growable Uint64 elements occupying 8 bytes per slot.
+final class PackedUint64List inherit PackedIntegers {
+    PackedUint64List({int capacity = 0}) : super(8, 8, 0, 0, capacity);
+
+    /// The initial allocation fits the entire literal without unused slots.
+    static PackedUint64List fromList(List<int> values) {
+        PackedUint64List out = PackedUint64List();
+        out.addAll(values);
+        return out;
+    }
+
+    /// Append a list of the same physical type without widening its elements.
+    void addPacked(PackedUint64List values) { this.appendBlock(values); }
+
+    /// A zero-copy alias of the live region. Resize may detach the alias.
+    Uint64List asTypedList() => Uint64List.view(this.owner(), length: this.size());
+}
+
+reflect PackedUint64List {
+    int length => this.size();
+    bool isEmpty => this.size() == 0;
+    bool isNotEmpty => this.size() != 0;
+    int capacity => this.reserved();
+    int lengthInBytes => this.size() * 8;
+}
+
+/// Growable Float16 elements occupying 2 bytes per slot.
+final class PackedFloat16List inherit PackedFloats {
+    PackedFloat16List({int capacity = 0}) : super(2, 9, capacity);
+
+    /// The initial allocation fits the entire literal without unused slots.
+    static PackedFloat16List fromList(List<double> values) {
+        PackedFloat16List out = PackedFloat16List(capacity: values.length);
+        out.addAll(values);
+        return out;
+    }
+
+    /// Append a list of the same physical type without widening its elements.
+    void addPacked(PackedFloat16List values) { this.appendBlock(values); }
+
+    /// A zero-copy alias of the live region. Resize may detach the alias.
+    Float16List asTypedList() => Float16List.view(this.owner(), length: this.size());
+}
+
+reflect PackedFloat16List {
+    int length => this.size();
+    bool isEmpty => this.size() == 0;
+    bool isNotEmpty => this.size() != 0;
+    int capacity => this.reserved();
+    int lengthInBytes => this.size() * 2;
+}
+
+/// Growable BFloat16 elements occupying 2 bytes per slot.
+final class PackedBFloat16List inherit PackedFloats {
+    PackedBFloat16List({int capacity = 0}) : super(2, 10, capacity);
+
+    /// The initial allocation fits the entire literal without unused slots.
+    static PackedBFloat16List fromList(List<double> values) {
+        PackedBFloat16List out = PackedBFloat16List(capacity: values.length);
+        out.addAll(values);
+        return out;
+    }
+
+    /// Append a list of the same physical type without widening its elements.
+    void addPacked(PackedBFloat16List values) { this.appendBlock(values); }
+
+    /// A zero-copy alias of the live region. Resize may detach the alias.
+    BFloat16List asTypedList() => BFloat16List.view(this.owner(), length: this.size());
+}
+
+reflect PackedBFloat16List {
+    int length => this.size();
+    bool isEmpty => this.size() == 0;
+    bool isNotEmpty => this.size() != 0;
+    int capacity => this.reserved();
+    int lengthInBytes => this.size() * 2;
+}
+
+/// Growable Float32 elements occupying 4 bytes per slot.
+final class PackedFloat32List inherit PackedFloats {
+    PackedFloat32List({int capacity = 0}) : super(4, 11, capacity);
+
+    /// The initial allocation fits the entire literal without unused slots.
+    static PackedFloat32List fromList(List<double> values) {
+        PackedFloat32List out = PackedFloat32List();
+        out.addAll(values);
+        return out;
+    }
+
+    /// Append a list of the same physical type without widening its elements.
+    void addPacked(PackedFloat32List values) { this.appendBlock(values); }
+
+    /// A zero-copy alias of the live region. Resize may detach the alias.
+    Float32List asTypedList() => Float32List.view(this.owner(), length: this.size());
+}
+
+reflect PackedFloat32List {
+    int length => this.size();
+    bool isEmpty => this.size() == 0;
+    bool isNotEmpty => this.size() != 0;
+    int capacity => this.reserved();
+    int lengthInBytes => this.size() * 4;
+}
+
+/// Growable Float64 elements occupying 8 bytes per slot.
+final class PackedFloat64List inherit PackedFloats {
+    PackedFloat64List({int capacity = 0}) : super(8, 12, capacity);
+
+    /// The initial allocation fits the entire literal without unused slots.
+    static PackedFloat64List fromList(List<double> values) {
+        PackedFloat64List out = PackedFloat64List();
+        out.addAll(values);
+        return out;
+    }
+
+    /// Append a list of the same physical type without widening its elements.
+    void addPacked(PackedFloat64List values) { this.appendBlock(values); }
+
+    /// A zero-copy alias of the live region. Resize may detach the alias.
+    Float64List asTypedList() => Float64List.view(this.owner(), length: this.size());
+}
+
+reflect PackedFloat64List {
+    int length => this.size();
+    bool isEmpty => this.size() == 0;
+    bool isNotEmpty => this.size() != 0;
+    int capacity => this.reserved();
+    int lengthInBytes => this.size() * 8;
+}

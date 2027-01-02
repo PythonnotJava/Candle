@@ -1,0 +1,29 @@
+/// Common string-only operations shared by path contexts and MIME lookup.
+final class PathNames {
+    static int suffixAt(String path) {
+        int at = path.indexOf("?");
+        int hash = path.indexOf("#");
+        if (at < 0 || (hash >= 0 && hash < at)) { at = hash; }
+        return at < 0 ? path.length : at;
+    }
+
+    /// The leading dot in a hidden file is part of the name, not an extension.
+    static int extensionAt(String name, int levels) {
+        if (levels <= 0 || name == ".." || name == ".") { return name.length; }
+        int start = name.length;
+        for (int i = start - 1; i > 0; i--) {
+            if (ord(name[i]) == 46) {
+                start = i;
+                levels--;
+                if (levels == 0) { break; }
+            }
+        }
+        return start;
+    }
+
+    static bool letter(int c) => (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
+
+    static bool hasDrive(String s) {
+        return s.length >= 2 && ord(s[1]) == 58 && PathNames.letter(ord(s[0]));
+    }
+}

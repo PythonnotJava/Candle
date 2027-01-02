@@ -1,0 +1,251 @@
+import path.parts;
+import path.names;
+import path.file_uri;
+
+/// A fixed path syntax independent of the build host and filesystem.
+final class PathContext {
+    final String style;
+
+    PathContext(this.style) {
+        if (style != "windows" && style != "posix" && style != "url") { throw PathError("Unknown path style"); }
+    }
+
+    private String display(String s) => this.style == "windows" ? s.replaceAll("/", "\\") : s;
+    private PathParts parts(String s) => PathParts.parse(s, this.style);
+    private bool same(String a, String b) => this.style == "windows" ? a.toLowerCase() == b.toLowerCase() : a == b;
+    private String rootKey(String root) {
+        if (this.style == "posix") { return root; }
+        if (this.style == "url" && root.contains("@")) {
+            int first = root.indexOf("//") + 2;
+            int end = root.lastIndexOf("@");
+            return root.substring(0, first).toLowerCase() + root.substring(first, end) +
+                root.substring(end, root.length).toLowerCase();
+        }
+        return root.toLowerCase();
+    }
+
+    private bool sameRoot(String a, String b) => this.rootKey(a) == this.rootKey(b);
+
+    String rootPrefix(String path) => this.display(this.parts(path).root);
+    bool isAbsolute(String path) => this.parts(path).absolute;
+    bool isRooted(String path) => this.parts(path).rooted;
+    bool isRelative(String path) => !this.isAbsolute(path);
+
+    /// True for a rooted path that normalizes to its root alone.
+    bool isRoot(String path) {
+        PathParts p = this.parts(path);
+        return p.rooted && p.segments(true).length == 0;
+    }
+
+    private String render(PathParts p, List<String> items) {
+        String value = p.root + items.joinWith("/");
+        if (value.isEmpty && (this.style != "url" || !p.body.isEmpty)) { value = "."; }
+        if (this.style == "url" && items.length > 0 && p.directoryEnd()) { value = value + "/"; }
+        return this.display(value) + p.suffix;
+    }
+
+    String normalize(String path) {
+        PathParts p = this.parts(path);
+        return this.render(p, p.segments(true));
+    }
+
+    /// Join two directory components. A new root replaces the current one.
+    String join(String left, String right) {
+        if (right.isEmpty) { return this.normalize(left); }
+        PathParts b = this.parts(right);
+        if (left.isEmpty) { return this.normalize(right); }
+        PathParts a = this.parts(left);
+        if (this.style == "url") {
+            if (right.startsWith("//")) {
+                int colon = PathParts.scheme(a.root);
+                if (colon >= 0) { return this.normalize(a.root.substring(0, colon + 1) + right); }
+            }
+            if (b.root == "/" && !a.root.isEmpty) { b.root = a.root; }
+            if (b.root.isEmpty && b.body.isEmpty) {
+                if (right.startsWith("#")) {
+                    int hash = a.suffix.indexOf("#");
+                    if (hash >= 0) { a.suffix = a.suffix.substring(0, hash); }
+                    a.suffix = a.suffix + right;
+                } else { a.suffix = b.suffix; }
+                return this.render(a, a.segments(true));
+            }
+        }
+        if (this.style == "windows" && b.root == "/" && !a.root.isEmpty) {
+            b.root = a.root.endsWith("/") ? a.root : a.root + "/";
+        }
+        if (!b.root.isEmpty) { return this.render(b, b.segments(true)); }
+        if (!a.body.isEmpty && !a.body.endsWith("/")) { a.body = a.body + "/"; }
+        a.body = a.body + b.body;
+        a.suffix = b.suffix;
+        return this.render(a, a.segments(true));
+    }
+
+    String joinAll(List<String> paths) {
+        String value = "";
+        for (int i = 0; i < paths.length; i++) {
+            if (!paths[i].isEmpty) { value = this.join(value, paths[i]); }
+        }
+        return this.normalize(value);
+    }
+
+    /// Resolve a reference. URL bases without a trailing slash denote a file.
+    String resolve(String base, String reference) {
+        if (this.style != "url") { return this.join(base, reference); }
+        PathParts a = this.parts(base);
+        if (reference.isEmpty) {
+            int hash = base.indexOf("#");
+            return this.normalize(hash < 0 ? base : base.substring(0, hash));
+        }
+        if (reference.startsWith("?") || reference.startsWith("#") || reference.startsWith("/") ||
+            !this.parts(reference).root.isEmpty || a.body.endsWith("/") || a.body.isEmpty) {
+            return this.join(base, reference);
+        }
+        int cut = a.body.lastIndexOf("/") + 1;
+        return this.join(a.root + a.body.substring(0, cut), reference);
+    }
+
+    /// Make an absolute path using a caller-supplied working directory.
+    String absolute(String path, {String base = ""}) {
+        if (this.isAbsolute(path) && !(this.style == "url" && path.startsWith("/") && !base.isEmpty)) {
+            return this.normalize(path);
+        }
+        if (!this.isAbsolute(base)) { throw PathError("Supply an absolute base directory"); }
+        PathParts p = this.parts(path);
+        if (this.style == "windows" && !p.root.isEmpty && !p.rooted &&
+            this.sameRoot(this.parts(base).root, p.root + "/")) { path = p.body; }
+        String value = this.join(base, path);
+        if (!this.isAbsolute(value)) { throw PathError("Cannot resolve a drive-relative path on another drive"); }
+        return value;
+    }
+
+    List<String> split(String path) {
+        PathParts p = this.parts(path);
+        List<String> items = p.segments(false);
+        if (p.root.isEmpty) { return items; }
+        List<String> result = [this.display(p.root)];
+        for (int i = 0; i < items.length; i++) { result.add(items[i]); }
+        return result;
+    }
+
+    String basename(String path) {
+        PathParts p = this.parts(path);
+        int end = p.body.length;
+        when (end > 0 && ord(p.body[end - 1]) == 47) { end--; }
+        if (end == 0) { return ""; }
+        int start = end;
+        when (start > 0 && ord(p.body[start - 1]) != 47) { start--; }
+        return p.body.substring(start, end);
+    }
+
+    String dirname(String path) {
+        PathParts p = this.parts(path);
+        List<String> words = p.segments(false);
+        if (words.length <= 1) { return p.root.isEmpty ? "." : this.display(p.root); }
+        return this.display(p.root + words.sliceText(0, words.length - 1).joinWith("/"));
+    }
+
+    String extension(String path, {int levels = 1}) {
+        String name = this.basename(path);
+        return name.substring(PathNames.extensionAt(name, levels), name.length);
+    }
+
+    String basenameWithoutExtension(String path, {int levels = 1}) {
+        String name = this.basename(path);
+        return name.substring(0, PathNames.extensionAt(name, levels));
+    }
+
+    String setExtension(String path, String ext, {int levels = 1}) {
+        PathParts p = this.parts(path);
+        if (p.body.isEmpty || p.body.endsWith("/") || this.basename(path) == "." || this.basename(path) == "..") {
+            throw PathError("Expected a file name");
+        }
+        if (ext.contains("/") || (this.style == "windows" && ext.contains("\\")) ||
+            (this.style == "url" && PathNames.suffixAt(ext) != ext.length)) { throw PathError("Invalid extension"); }
+        if (!ext.isEmpty && !ext.startsWith(".")) { ext = "." + ext; }
+        int end = p.body.length - this.extension(path, levels: levels).length;
+        return this.display(p.root + p.body.substring(0, end) + ext) + p.suffix;
+    }
+
+    String withoutExtension(String path, {int levels = 1}) {
+        if (this.extension(path, levels: levels).isEmpty) { return path; }
+        return this.setExtension(path, "", levels: levels);
+    }
+
+    private int common(List<String> a, List<String> b) {
+        int i = 0;
+        when (i < a.length && i < b.length && this.same(a[i], b[i])) { i++; }
+        return i;
+    }
+
+    /// Longest shared component prefix, without URL query or fragment.
+    /// An empty input or incompatible roots yield an empty string.
+    String commonPath(List<String> paths) {
+        if (paths.length == 0) { return ""; }
+        PathParts first = this.parts(paths[0]);
+        List<String> items = first.segments(true);
+        for (int i = 1; i < paths.length; i++) {
+            PathParts next = this.parts(paths[i]);
+            if (!this.sameRoot(first.root, next.root)) { return ""; }
+            if (items.length > 0) {
+                int shared = this.common(items, next.segments(true));
+                if (shared < items.length) { items = items.sliceText(0, shared); }
+            }
+        }
+        if (first.root.isEmpty && items.length == 0) { return "."; }
+        String value = first.root + items.joinWith("/");
+        if (this.style == "url" && items.length > 0 && items[items.length - 1].isEmpty) {
+            value = value + "/";
+        }
+        return this.display(value);
+    }
+
+    bool equals(String left, String right) {
+        PathParts a = this.parts(left);
+        PathParts b = this.parts(right);
+        if (!this.sameRoot(a.root, b.root)) { return false; }
+        String x = this.render(a, a.segments(true));
+        String y = this.render(b, b.segments(true));
+        return this.same(x.substring(a.root.length, x.length), y.substring(b.root.length, y.length));
+    }
+
+    /// Strict descendant check at segment boundaries, without consulting symlinks.
+    bool isWithin(String parent, String child) {
+        PathParts a = this.parts(parent);
+        PathParts b = this.parts(child);
+        if (!this.sameRoot(a.root, b.root)) { return false; }
+        List<String> base = a.segments(true);
+        List<String> items = b.segments(true);
+        return items.length > base.length && this.common(base, items) == base.length && items[base.length] != "..";
+    }
+
+    /// Paths on different drives, shares or URL authorities stay absolute.
+    String relative(String path, {String from = "."}) {
+        PathParts a = this.parts(from);
+        PathParts b = this.parts(path);
+        if (!this.sameRoot(a.root, b.root)) { return this.normalize(path); }
+        List<String> base = a.segments(true);
+        List<String> items = b.segments(true);
+        int shared = this.common(base, items);
+        if (shared < base.length && base[shared] == "..") { throw PathError("An absolute base is needed for this relative path"); }
+        List<String> out = [];
+        for (int i = shared; i < base.length; i++) { out.add(".."); }
+        for (int i = shared; i < items.length; i++) { out.add(items[i]); }
+        if (out.length == 0) { return "." + b.suffix; }
+        String tail = this.style == "url" && b.directoryEnd() ? "/" : "";
+        return out.joinWith(this.separator) + tail + b.suffix;
+    }
+
+    String toUri(String path) {
+        if (this.style == "url") { return this.normalize(path); }
+        return PathFileUri.fromPath(path, this.style == "windows");
+    }
+
+    String fromUri(String uri) {
+        if (this.style == "url") { return this.normalize(uri); }
+        return PathFileUri.fromUri(uri, this.style == "windows");
+    }
+}
+
+reflect PathContext {
+    String separator => this.style == "windows" ? "\\" : "/";
+}

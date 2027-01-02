@@ -1,0 +1,32 @@
+import concurrent;
+import web;
+
+/// Independent worker entry point. It never accesses the DOM or a local closure.
+int sampleSequence(int seed) {
+    int value = seed;
+    for (int i = 0; i < 17000000; i++) {
+        value = (value * 48271) % 2147483647;
+    }
+    return value;
+}
+
+Future<int> main() async {
+    Web.setComputeWorkers(2);
+    AsyncTaskPool<int> pool = AsyncTaskPool<int>(workers: 2);
+    TaskHandle<int> a = pool.submit(lambda () => Web.compute(sampleSequence, [1]));
+    TaskHandle<int> b = pool.submit(lambda () => Web.compute(sampleSequence, [2]));
+    TaskHandle<int> c = pool.submit(lambda () => Web.compute(sampleSequence, [3]));
+
+    // UI events continue while the pool awaits the workers.
+    AtomicInt ticks = AtomicInt(0);
+    WebSubscription clock = Web.setInterval(8, lambda () { ticks.add(1); });
+    int done = await pool.shutdown();
+    clock.cancel();
+    if (done != 3 || pool.finished() != 3 || a.result() != 538007780 ||
+        b.result() != 1076015560 || c.result() != 1614023340) {
+        throw StateError("Worker result mismatch");
+    }
+    print("Main-thread timer callbacks during computation: " + ticks.load().toString());
+    print("Worker pool checks passed");
+    return 0;
+}

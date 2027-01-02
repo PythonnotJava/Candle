@@ -1,0 +1,208 @@
+import net.socket;
+import http.headers;
+import http.cookie;
+import http.multipart;
+import mime.media_type;
+
+/// A complete inbound request. The target is the original request-target,
+/// path is decoded once and rawBody holds one scalar per byte, including NUL.
+final class HttpServerRequest {
+    String method = "";
+    String target = "";
+    String path = "";
+    String version = "";
+    String remoteAddress = "";
+    int remotePort = 0;
+    HttpHeaders headers = HttpHeaders();
+    HttpHeaders trailers = HttpHeaders();
+    HttpFields query = HttpFields();
+    HttpFields params = HttpFields();
+    HttpFields cookies = HttpFields();
+    String rawBody = "";
+
+    List<int> bytes() => Bytes.fromRaw(this.rawBody);
+    String text() => Utf8.decode(this.bytes());
+    String header(String name) => this.headers.get(name);
+    String param(String name) => this.params.get(name);
+
+    HttpFields form() {
+        MediaType? parsed = MediaType.tryParse(this.header("content-type"));
+        if (parsed == null || parsed!.mimeType != "application/x-www-form-urlencoded") {
+            throw HttpProtocolError(415, "Expected a URL-encoded form");
+        }
+        return HttpFields.parse(this.rawBody);
+    }
+
+    List<HttpPart> multipart({int maxParts = 128}) {
+        return HttpMultipart.parse(this.header("content-type"), this.rawBody, maxParts: maxParts);
+    }
+
+    bool persistent() {
+        if (this.headers.hasToken("connection", "close")) { return false; }
+        return this.version == "HTTP/1.1" || this.headers.hasToken("connection", "keep-alive");
+    }
+}
+
+/// Connection-scoped reader. Keep over-read bytes for the next request.
+final class HttpReader {
+    Socket socket;
+    int maxHeaders;
+    int maxBody;
+    int timeoutMs;
+    private String pending = "";
+    private int remaining = 0;
+    private int since = 0;
+    private int readTimeout = 0;
+    bool received = false;
+    HttpReader(this.socket, this.maxHeaders, this.maxBody, this.timeoutMs);
+
+    private String readMore(int size) {
+        int left = this.timeoutMs - (Time.nowMillis() - this.since);
+        if (left < 1) { throw HttpProtocolError(408, "Request deadline"); }
+        if (this.readTimeout != left) {
+            this.socket.setTimeout(left);
+            this.readTimeout = left;
+        }
+        String data = Bytes.toRaw(this.socket.read(size));
+        if (!data.isEmpty) { this.received = true; }
+        return data;
+    }
+
+    private String line() {
+        int end = this.pending.indexOf("\r\n");
+        when (end < 0) {
+            if (this.pending.length >= this.remaining) { throw HttpProtocolError(431, "Header limit"); }
+            String more = this.readMore(8192);
+            if (more.isEmpty) { throw HttpProtocolError(400, "Truncated line"); }
+            this.pending = this.pending + more;
+            end = this.pending.indexOf("\r\n");
+        }
+        this.remaining -= end + 2;
+        if (this.remaining < 0) { throw HttpProtocolError(431, "Header limit"); }
+        String value = this.pending.substring(0, end);
+        this.pending = this.pending.substring(end + 2, this.pending.length);
+        return value;
+    }
+
+    private void fields(HttpHeaders headers, bool trailer) {
+        when (true) {
+            String field = this.line();
+            if (field.isEmpty) { break; }
+            if (headers.count() >= 128) { throw HttpProtocolError(431, "Too many headers"); }
+            headers.parseLine(field);
+        }
+        if (trailer && (headers.has("host") || headers.has("transfer-encoding") ||
+            headers.has("content-length") || headers.has("connection"))) {
+            throw HttpProtocolError(400, "Invalid trailer");
+        }
+    }
+
+    private String take(int size) {
+        if (size <= this.pending.length) {
+            String data = this.pending.substring(0, size);
+            this.pending = this.pending.substring(size, this.pending.length);
+            return data;
+        }
+        StringBuffer buffer = StringBuffer();
+        buffer.write(this.pending);
+        this.pending = "";
+        when (buffer.count() < size) {
+            int readSize = (size - buffer.count()).clamp(1, 65536);
+            String data = this.readMore(readSize);
+            if (data.isEmpty) { throw HttpProtocolError(400, "Truncated body"); }
+            buffer.write(data);
+        }
+        return buffer.toString();
+    }
+
+    private String chunks(HttpHeaders trailers) {
+        StringBuffer out = StringBuffer();
+        int chunksRead = 0;
+        when (true) {
+            if (chunksRead >= 65536) { throw HttpProtocolError(413, "Too many chunks"); }
+            chunksRead++;
+            this.remaining = 1024;
+            String spec = this.line();
+            if (!HttpSyntax.fieldValue(spec)) { throw HttpProtocolError(400, "Malformed chunk"); }
+            int sep = spec.indexOf(";");
+            if (sep >= 0) { spec = spec.substring(0, sep); }
+            int size = HttpSyntax.number(spec, 16, this.maxBody - out.count());
+            if (size == 0) { break; }
+            out.write(this.take(size));
+            if (this.take(2) != "\r\n") { throw HttpProtocolError(400, "Missing chunk terminator"); }
+        }
+        this.remaining = this.maxHeaders;
+        this.fields(trailers, true);
+        return out.toString();
+    }
+
+    private void startLine(HttpServerRequest req) {
+        String first = this.line();
+        if (first.length > 8192) { throw HttpProtocolError(414, "Target too long"); }
+        List<String> words = first.split(' ');
+        if (words.length != 3 || !HttpSyntax.token(words[0])) { throw HttpProtocolError(400, "Request line"); }
+        req.method = words[0];
+        req.target = words[1];
+        req.version = words[2];
+        if (req.version != "HTTP/1.1" && req.version != "HTTP/1.0") {
+            throw HttpProtocolError(505, "Unsupported HTTP version");
+        }
+        if (req.method == "OPTIONS" && req.target == "*") { req.path = "*"; return; }
+        if (!req.target.startsWith("/") || req.target.contains("#") ||
+            !HttpSyntax.fieldValue(req.target) || req.target.contains("\t")) {
+            throw HttpProtocolError(400, "Expected origin-form");
+        }
+        String path = req.target;
+        int question = path.indexOf("?");
+        if (question >= 0) {
+            req.query = HttpFields.parse(path.substring(question + 1, path.length));
+            path = path.substring(0, question);
+        }
+        req.path = HttpSyntax.decode(path, true);
+        List<String> parts = req.path.split('/');
+        for (int i = 0; i < parts.length; i++) {
+            if (parts[i] == "." || parts[i] == "..") { throw HttpProtocolError(400, "Dot segment"); }
+        }
+    }
+
+    /// False indicates a clean EOF between requests.
+    bool read(HttpServerRequest req) {
+        this.since = Time.nowMillis();
+        this.received = !this.pending.isEmpty;
+        this.readTimeout = this.timeoutMs;
+        this.remaining = this.maxHeaders;
+        if (this.pending.isEmpty) { this.pending = this.readMore(8192); }
+        if (this.pending.isEmpty) { return false; }
+        this.startLine(req);
+        this.fields(req.headers, false);
+        req.remoteAddress = this.socket.peerAddress();
+        req.remotePort = this.socket.peerPort();
+        HttpHeaders h = req.headers;
+        String host = h.get("host");
+        if (h.all("host").length > 1 || (req.version == "HTTP/1.1" && host.isEmpty) ||
+            host.contains(" ") || host.contains("\t") || host.contains(",")) {
+            throw HttpProtocolError(400, "Invalid Host");
+        }
+        bool chunked = h.has("transfer-encoding");
+        if (h.all("content-length").length > 1 || (chunked && h.has("content-length"))) {
+            throw HttpProtocolError(400, "Ambiguous request size");
+        }
+        if (chunked && (req.version != "HTTP/1.1" || h.all("transfer-encoding").length != 1 ||
+            h.get("transfer-encoding").toLowerCase() != "chunked")) {
+            throw HttpProtocolError(501, "Unsupported transfer coding");
+        }
+        int length = 0;
+        if (h.has("content-length")) {
+            length = HttpSyntax.number(h.get("content-length"), 10, this.maxBody);
+        }
+        if (h.has("expect")) {
+            if (h.all("expect").length != 1 || h.get("expect").toLowerCase() != "100-continue" ||
+                req.version != "HTTP/1.1") { throw HttpProtocolError(417, "Unsupported expectation"); }
+            if (chunked || length > 0) { this.socket.write("HTTP/1.1 100 Continue\r\n\r\n"); }
+        }
+        req.cookies = HttpCookie.parse(h);
+        if (chunked) { req.rawBody = this.chunks(req.trailers); }
+        else if (length > 0) { req.rawBody = this.take(length); }
+        return true;
+    }
+}

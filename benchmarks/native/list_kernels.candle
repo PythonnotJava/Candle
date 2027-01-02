@@ -1,0 +1,51 @@
+// Native Release comparison kernels. Argument 1 selects a kernel, not
+// its data size. All arithmetic and the final checksums are reproducible.
+void scale(List<double> a) {
+    for (int i=0; i<a.length; i++) {
+        a[i] = a[i] * 0.5 + 1.25;
+    }
+}
+
+int update(List<int> a) {
+    int total = 0;
+    for (int i=0; i<a.length; i++) {
+        a[i] += 3;
+        total += a[i];
+    }
+    return total;
+}
+
+double scatter(List<int> index, List<double> a) {
+    double total = 0.0;
+    for (int i=0; i<index.length; i++) {
+        int j = index[i];
+        a[j] = a[j] * 0.5 + 1.25;
+        total += a[j];
+    }
+    return total;
+}
+
+int main() {
+    List<String> args = argv();
+    List<double> values = [];
+    List<int> index = [];
+    for (int i=0; i<8192; i++) {
+        index.add((i * 1009) % 8192);
+        values.add(0.0);
+    }
+    if (args.length < 2 || args[1] == "scale") {
+        for (int k=0; k<10000; k++) { scale(values); }
+        double total = 0.0;
+        for (int i=0; i<values.length; i++) { total += values[i]; }
+        print(total);
+    } else if (args[1] == "update") {
+        int sum = 0;
+        for (int k=0; k<5000; k++) { sum += update(index); }
+        print(sum);
+    } else {
+        double sum = 0.0;
+        for (int k=0; k<5000; k++) { sum += scatter(index, values); }
+        print(sum);
+    }
+    return 0;
+}

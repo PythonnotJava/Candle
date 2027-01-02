@@ -1,0 +1,151 @@
+import typed_data;
+
+/// A malformed archive, unsupported feature or rejected writer input.
+final class TarError {
+    final String message;
+    int offset;
+    TarError(this.message, {int offset = -1}) { this.offset = offset; }
+    String toString() => this.offset < 0 ? this.message : this.message + " at byte " + this.offset.toString();
+}
+
+/// Output formats. PAX writes ordinary ustar headers whenever possible.
+final class TarFormat {
+    static final String v7 = "v7";
+    static final String ustar = "ustar";
+    static final String pax = "pax";
+}
+
+/// Optional owner and time fields. All defaults are deterministic.
+/// mtime is Unix seconds. An explicit decimal timestamp preserves PAX fractions.
+final class TarMetadata {
+    int uid = 0;
+    int gid = 0;
+    String user = "";
+    String group = "";
+    int mtime = 0;
+    String timestamp = "";
+}
+
+/// A file, directory, symbolic link or hard link. Links are never followed.
+final class TarEntry {
+    final String name;
+    final String kind;
+    final String linkName;
+    final int mode;
+    final TarMetadata metadata;
+    final int headerOffset;
+    private final Uint8List payload;
+
+    TarEntry(this.name, this.kind, this.linkName, this.mode, this.metadata,
+             this.headerOffset, this.payload);
+
+    int byteCount() => this.payload.length;
+
+    bool isFile() => this.kind == "file";
+    bool isDirectory() => this.kind == "directory";
+    bool isSymlink() => this.kind == "symlink";
+    bool isHardlink() => this.kind == "hardlink";
+
+    /// Return a copy, so the caller cannot alter the archive.
+    Uint8List readPacked() => this.payload.sublist(0, this.payload.length);
+
+    /// Copy bytes into an ordinary list.
+    List<int> read() => this.payload.toList();
+
+    /// Decode UTF-8. Non-strict decoding replaces malformed byte sequences.
+    String text({bool strict = true}) {
+        try { return this.payload.toUtf8(strict: strict); }
+        catch (StateError error) { throw TarError("Invalid UTF-8 in " + this.name, offset: this.headerOffset); }
+    }
+}
+
+reflect TarEntry {
+    int size => this.byteCount();
+}
+
+/// Shared checks for both the reader and the writer.
+final class TarChecks {
+    static void budget(int maximum) {
+        if (maximum < 1024 || maximum > 536870912) {
+            throw TarError("maxOutputBytes must be between 1024 and 536870912");
+        }
+    }
+
+    static int padded(int size) => ((size + 511) ~/ 512) * 512;
+
+    static Uint8List pack(List<int> bytes) {
+        for (int i = 0; i < bytes.length; i++) {
+            if (bytes[i] < 0 || bytes[i] > 255) { throw TarError("Byte outside 0..255", offset: i); }
+        }
+        return Uint8List.fromList(bytes);
+    }
+
+    static Uint8List file(String path, int maximum) {
+        if (path.isEmpty || !Fs.exists(path) || Fs.isDir(path)) { throw TarError("Cannot open " + path); }
+        int size = Fs.size(path);
+        if (size < 0 || size > maximum) { throw TarError("Input file exceeds size limit"); }
+        Uint8List data = Uint8List.readFile(path);
+        if (data.length != size) { throw TarError("Short read or changed input: " + path); }
+        return data;
+    }
+
+    /// Treat Windows-specific escape forms consistently on all targets.
+    private static void relative(String path) {
+        if (path.isEmpty || path.startsWith("/") || path.contains("\\") || path.contains(":") ||
+            Utf8.byteLength(path) > 16384) { throw TarError("Expected a portable relative tar path"); }
+        for (int i = 0; i < path.length; i++) {
+            int c = ord(path[i]);
+            if (c < 32 || c == 127 || "<>\"|?*".contains(path.charAt(i))) {
+                throw TarError("Invalid tar path character");
+            }
+        }
+    }
+
+    private static void component(String word) {
+        if (word.endsWith(".") || word.endsWith(" ")) { throw TarError("Ambiguous file name in tar path"); }
+        String base = word.split('.')[0].trim().toUpperCase();
+        if (base == "CON" || base == "PRN" || base == "AUX" || base == "NUL" || base == "CONIN$" ||
+            base == "CONOUT$" || (base.length == 4 && (base.startsWith("COM") || base.startsWith("LPT")) &&
+            "0123456789¹²³".contains(base.charAt(3)))) { throw TarError("Device name in tar path"); }
+    }
+
+    /// Allow common "./" prefixes and repeated separators, never parent traversal.
+    static String path(String name, bool directory) {
+        TarChecks.relative(name);
+        if (!directory && (name.endsWith("/") || name.endsWith("/."))) {
+            throw TarError("Directory suffix on non-directory");
+        }
+        List<String> parts = name.split('/');
+        List<String> out = [];
+        for (int i = 0; i < parts.length; i++) {
+            String word = parts[i];
+            if (word == "." || word.isEmpty) { continue; }
+            if (word == "..") { throw TarError("Parent traversal in tar path"); }
+            TarChecks.component(word);
+            out.add(word);
+        }
+        if (out.length == 0) {
+            if (directory) { return "./"; }
+            throw TarError("Missing file name in tar path");
+        }
+        return out.joinWith("/") + (directory ? "/" : "");
+    }
+
+    /// Symlink destinations are relative to their containing directory.
+    /// Hard links, like regular members, are relative to the archive root.
+    static String link(String name, String target, bool symbolic) {
+        if (!symbolic) { return TarChecks.path(target, false); }
+        TarChecks.relative(target);
+        int depth = name.split('/').length - 1;
+        List<String> parts = target.split('/');
+        for (int i = 0; i < parts.length; i++) {
+            String word = parts[i];
+            if (word == "." || word.isEmpty) { continue; }
+            if (word == "..") {
+                if (depth == 0) { throw TarError("Symlink escapes tar root"); }
+                depth--;
+            } else { TarChecks.component(word); depth++; }
+        }
+        return target;
+    }
+}

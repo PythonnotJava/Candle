@@ -1,0 +1,94 @@
+import mime;
+import typed_data;
+
+void verify(bool ok, String name) {
+    if (!ok) { throw StateError("MIME check failed: " + name); }
+}
+
+void names() {
+    verify(Mime.lookup("a.PNG") == "image/png", "case");
+    verify(Mime.lookup("D:\\folder.1\\one.JPEG") == "image/jpeg", "drive");
+    verify(Mime.lookup("a.mp3?track=x.png#frag") == "audio/mpeg", "query");
+    verify(Mime.lookup("https://a.com/theme.css?v=2") == "text/css", "URL");
+    verify(Mime.lookup("https://cdn.png") == Mime.binary, "authority");
+    verify(Mime.lookup("dir.png/") == Mime.binary && Mime.lookup("dir.png/no_ext") == Mime.binary, "directories");
+    verify(Mime.lookup("file.html#name.txt", literal: true) == "text/plain", "literal");
+    verify(Mime.lookup(".env") == Mime.binary && Mime.lookup(".foo.csv") == "text/csv", "dotfile");
+    verify(Mime.lookup("app.candle") == "text/x-candle", "Candle");
+    verify(Mime.lookup("main.wasm") == "application/wasm", "WebAssembly");
+    verify(Mime.lookup("book.xlsx").endsWith("spreadsheetml.sheet") &&
+        Mime.lookup("slides.pptx").endsWith("presentationml.presentation"), "Office");
+    verify(Mime.lookup("x.yzzy", fallback:"unknown") == "unknown" && Mime.lookup("") == Mime.binary, "fallback");
+    verify(Mime.fromExtension(".WAV") == "audio/wav", "explicit suffix");
+    verify(Mime.extension("Image/JPEG; quality=90") == "jpg", "preferred");
+    verify(Mime.extensions("text/does-not-exist").length == 0, "no matches");
+    List<String> a = Mime.extensions("image/jpeg");
+    a[0] = "overwritten";
+    verify(Mime.extension("image/jpeg") == "jpg", "independent list");
+}
+
+void headers() {
+    MediaType t = MediaType.parse("  Text/HTML ; CHARSET=\"UTF-8\"; x=\"a;b=c\\\"d\\\\e\"; empty=\"\"");
+    verify(t.type == "text" && t.subtype == "html" && t.charset == "utf-8", "normalized type");
+    verify(t.hasParameter("EMPTY") && t.parameter("empty") == "", "empty parameter");
+    verify(t.parameter("X") == "a;b=c\"d\\e" && t.parameter("missing",fallback:"no") == "no", "unquote");
+    verify(MediaType.parse(t.toString()).parameter("x") == t.parameter("x"), "roundtrip");
+    verify(t.parameterNames().joinWith(",") == "charset,x,empty", "order");
+    verify(Mime.matches("IMAGE/png; q=1", "image/*") && Mime.matches("text/css", "*/*"), "wildcard");
+    verify(Mime.matches("application/ld+json", "application/*+json") &&
+        !Mime.matches("application/json", "application/*+json"), "suffix");
+    verify(!Mime.matches("text/plain", "image/*") && !Mime.matches("bad", "*/*"), "invalid media");
+    verify(Mime.isText("application/json") && Mime.isText("image/svg+xml") &&
+        Mime.isText("text/x-candle") && !Mime.isText("audio/mp4"), "text");
+    verify(Mime.isVideo("video/mp4") && Mime.isImage("IMAGE/JPEG") && Mime.isAudio("audio/ogg"), "predicates");
+    List<String> invalid = ["", "/jpeg", "image", "x/y/z", "te xt/json", "text/*", "text/plain\n",
+        "text/plain; a=a; A=b","a/b; key", "a/b; =1", "a/b; k=\"abc", "a/b; k=\"ok\"bad",
+        "a/b; name=x y", "a/b; k=bad\r\nheader: test"];
+    for (int i = 0; i < invalid.length; i++) {
+        verify(MediaType.tryParse(invalid[i]) == null, "invalid input " + i.toString());
+    }
+}
+
+void custom() {
+    MimeRegistry r = MimeRegistry();
+    r.register("tar.gz","application/x-bundle");
+    r.register(".GZ","application/custom");
+    r.register(".jpeg", "image/custom");
+    verify(r.lookup("tmp/record.TAR.GZ") == "application/x-bundle", "prefer compound");
+    verify(r.lookup("a.tar.gz?query") == "application/x-bundle", "compound with query");
+    verify(r.lookup("a.b.c.gz") == "application/custom", "short suffix");
+    verify(r.extension("application/x-bundle") == "tar.gz", "reverse");
+    verify(r.extensions("image/jpeg").indexOfText("jpeg") < 0, "overridden reverse");
+    r.register("jpg", "image/jpeg");
+    verify(r.extension("image/jpeg") == "jpg", "same mapping preserves preference");
+    r.register("jpeg", "image/jpeg");
+    verify(r.extensions("image/jpeg").joinWith("|") == Mime.extensions("image/jpeg").joinWith("|"), "restored mapping");
+    verify(Mime.lookup("a.jpeg") == "image/jpeg" && Mime.lookup("a.gz") == "application/gzip", "isolation");
+    bool failed = false;
+    try { r.register("../bad","text/plain"); } catch (MimeFormatError invalid) { failed = true; }
+    verify(failed,"malformed extension");
+    failed = false;
+    try { r.register("test", "text/plain\r\nBad-Header: yes"); } catch (MimeFormatError invalid) { failed = true; }
+    verify(failed,"bad header");
+}
+
+void bytes() {
+    List<int> data = [137,80,78,71,13,10,26,10];
+    verify(Mime.detect(data, filename:"lie.pdf") == "image/png", "signature wins");
+    verify(Mime.detect([], filename:"file.json") == "application/json", "hint");
+    verify(Mime.detect([0]) == Mime.binary, "unknown bytes");
+    verify(Mime.detect(Utf8.encode("<html>")) == Mime.binary, "no active text inference");
+    Uint8List all = Uint8List.fromList([0,0,137,80,78,71,13,10,26,10,0]);
+    Uint8List sub = Uint8List.sublistView(all,start:2,end:10);
+    verify(Mime.detectTyped(sub) == "image/png", "typed view");
+    verify(Mime.detectTyped(Uint8List(0)) == Mime.binary, "empty typed view");
+}
+
+int main() {
+    names();
+    headers();
+    custom();
+    bytes();
+    print("mime-ok");
+    return 0;
+}

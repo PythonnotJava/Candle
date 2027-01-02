@@ -1,0 +1,37 @@
+import http;
+
+/// Run locally, then visit http://127.0.0.1:8080/ in a browser.
+int main() {
+    HttpServer app = HttpServer.bind("127.0.0.1", 8080, maxRequestsPerConnection: 8);
+    HttpRouter router = app.router;
+    router.use(lambda (HttpContext ctx) {
+        ctx.response.headers.set("X-Content-Type-Options", "nosniff");
+    });
+    router.get("/", lambda (HttpContext ctx) {
+        ctx.response.html("<!doctype html><meta charset=\"utf-8\"><title>Candle HTTP</title>" +
+            "<h1>Candle HTTP</h1><p><a href=\"/hello/Candle?lang=zh\">JSON</a></p>" +
+            "<form method=\"post\" action=\"/echo\"><input name=\"message\" value=\"你好\"><button>Send</button></form>" +
+            "<pre id=\"output\"></pre><script>const feed=new EventSource('/events');" +
+            "feed.onmessage=e=>{document.querySelector('#output').textContent+=e.data+'\\n';" +
+            "if(e.data==='done')feed.close()}</script>");
+    });
+    router.get("/hello/:name", lambda (HttpContext ctx) {
+        ctx.response.cookie(HttpCookie("theme", "light"));
+        ctx.response.json(Json.object(["hello", "lang"], [ctx.request.param("name"), ctx.request.query.get("lang")]));
+    });
+    router.post("/echo", lambda (HttpContext ctx) {
+        ctx.response.text(ctx.request.form().get("message"));
+    });
+    router.get("/events", lambda (HttpContext ctx) {
+        HttpServerResponse res = ctx.response;
+        for (int i = 1; i <= 5; i++) {
+            res.event("tick " + i.toString(), id: i.toString());
+            sleep(400);
+        }
+        res.event("done");
+    });
+    print("http://127.0.0.1:" + app.port().toString() + "/");
+    try { app.serve(workers: 4); }
+    final { app.close(); }
+    return 0;
+}

@@ -234,6 +234,7 @@ impl<'a> FunctionBuilder<'a> {
             generator_resume: self.generator_resume,
             generator_close: false,
             generator_dispatch: vec![],
+            native_abi: Vec::new(),
             generator_reference_mask: generator_reference_mask(&self.locals),
             parameters,
             locals: self.locals,
@@ -273,8 +274,15 @@ impl<'a> FunctionBuilder<'a> {
             FunctionMode::Async => functions.extend(self.lower_async()?),
             FunctionMode::Sync => {
                 let is_external = self.source.is_external;
+                let abi = self.source.annotations.iter().find(|a| a.name.text == "$candle_abi");
                 let mut function = self.lower()?;
                 function.is_external = is_external;
+                if let Some(a) = abi.filter(|_| is_external) {
+                    function.native_abi = a.arguments.iter().map(|arg| match arg {
+                        Expression::Integer { value, .. } => *value as u8,
+                        _ => 0,
+                    }).collect();
+                }
                 functions.push(function);
             }
         }
@@ -346,6 +354,7 @@ impl<'a> FunctionBuilder<'a> {
             generator_resume: false,
             generator_close: false,
             generator_dispatch: vec![],
+            native_abi: Vec::new(),
             generator_reference_mask: frame_mask,
             parameters: vec![Parameter {
                 name: "__future".into(),
@@ -396,6 +405,7 @@ impl<'a> FunctionBuilder<'a> {
             generator_resume: false,
             generator_close: false,
             generator_dispatch: vec![],
+            native_abi: Vec::new(),
             generator_reference_mask: 0,
             parameters: constructor_parameters,
             locals: constructor_locals,
@@ -469,6 +479,7 @@ impl<'a> FunctionBuilder<'a> {
             generator_resume: true,
             generator_close: false,
             generator_dispatch: vec![],
+            native_abi: Vec::new(),
             generator_reference_mask: frame_mask,
             parameters: vec![Parameter {
                 name: "__stream".into(),
@@ -525,6 +536,7 @@ impl<'a> FunctionBuilder<'a> {
             generator_resume: false,
             generator_close: false,
             generator_dispatch: vec![],
+            native_abi: Vec::new(),
             generator_reference_mask: 0,
             parameters: constructor_parameters,
             locals: constructor_locals,
@@ -610,6 +622,7 @@ impl<'a> FunctionBuilder<'a> {
             generator_resume: true,
             generator_close: false,
             generator_dispatch: vec![],
+            native_abi: Vec::new(),
             generator_reference_mask: frame_mask,
             parameters: vec![Parameter {
                 name: "__generator".into(),
@@ -670,6 +683,7 @@ impl<'a> FunctionBuilder<'a> {
             generator_resume: false,
             generator_close: false,
             generator_dispatch: vec![],
+            native_abi: Vec::new(),
             generator_reference_mask: 0,
             parameters: constructor_parameters,
             locals: constructor_locals,
@@ -735,6 +749,7 @@ impl<'a> FunctionBuilder<'a> {
             generator_resume: false,
             generator_close: true,
             generator_dispatch: dispatch,
+            native_abi: Vec::new(),
             generator_reference_mask: frame_mask,
             parameters: vec![Parameter {
                 name: "__generator".into(),
@@ -809,6 +824,7 @@ impl<'a> FunctionBuilder<'a> {
             generator_resume: self.generator_resume,
             generator_close: false,
             generator_dispatch: vec![],
+            native_abi: Vec::new(),
             generator_reference_mask: generator_reference_mask(&self.locals),
             parameters,
             locals: self.locals,

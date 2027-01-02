@@ -1,0 +1,32 @@
+import typed_data;
+import crypto.error;
+
+/// Return a new allocation or a managed error. No raw pointers escape the call.
+ellipsis Object ccr_random(int length);
+ellipsis Object ccr_hash(String name, Object input, int at, int count);
+ellipsis Object ccr_apply(String op, Object data, int start, int len,
+    Object key, int ka, int kl, Object param, int pa, int pl, Object extra, int ea, int el,
+    int length, int rounds, int memory);
+
+/// Native Release and the interpreter share the same packed-buffer ABI.
+final class CryptoProvider {
+    static bool isWeb() => false;
+
+    private static Uint8List adopt(Object bytes) {
+        try { return Uint8List.adopt(bytes); }
+        catch (StateError failure) { throw CryptoError(failure.message); }
+    }
+
+    static Uint8List random(int length) => CryptoProvider.adopt(ccr_random(length));
+
+    static Future<Uint8List> hash(String name, Uint8List bytes) async {
+        return CryptoProvider.adopt(ccr_hash(name, bytes.buffer.storage, bytes.offsetInBytes, bytes.length));
+    }
+
+    static Future<Uint8List> apply(String op, Uint8List data, Uint8List key, Uint8List param,
+            Uint8List extra, int length, int rounds, int memory) async {
+        return CryptoProvider.adopt(ccr_apply(op, data.buffer.storage, data.offsetInBytes, data.length,
+            key.buffer.storage, key.offsetInBytes, key.length, param.buffer.storage, param.offsetInBytes, param.length,
+            extra.buffer.storage, extra.offsetInBytes, extra.length, length, rounds, memory));
+    }
+}

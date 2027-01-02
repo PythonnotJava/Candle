@@ -10,7 +10,8 @@ fn tracked(payload: &P) -> usize {
         + match payload {
             P::String(crate::ManagedString::Heap { bytes, .. }) => bytes.len(),
             P::Type { name, .. } => name.len(),
-            P::List { elements, .. } | P::Set { elements, .. } => elements.capacity() * 8,
+            P::List { elements, .. } => elements.capacity() * size_of::<u64>(),
+            P::Set { elements, .. } => elements.capacity() * size_of::<u64>(),
             P::Map { entries, .. } => entries.capacity() * 16,
             P::NativeBytes(b) => b.size(),
             P::Array(a) => {

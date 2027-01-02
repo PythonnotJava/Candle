@@ -1,0 +1,4 @@
+/// The Web target deals in URLs, including when compiled on a Windows host.
+final class PathPlatform {
+    static String style() => "url";
+}

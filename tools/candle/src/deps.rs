@@ -47,6 +47,7 @@ pub struct PackageImport {
 pub struct Plan {
     installed: Vec<PathBuf>,
     local: Vec<PathBuf>,
+    project_paths: BTreeMap<String, PathBuf>,
     // Keys identify the importing package, not just the name it imported.
     required: BTreeMap<(PathBuf, String), PathBuf>,
     visited: BTreeSet<PathBuf>,
@@ -58,6 +59,7 @@ impl Plan {
         Self {
             installed,
             local: Vec::new(),
+            project_paths: BTreeMap::new(),
             required: BTreeMap::new(),
             visited: BTreeSet::new(),
             report: BTreeSet::new(),
@@ -70,10 +72,15 @@ impl Plan {
         }
         m.validate(root, sdk, target)
             .map_err(|e| format!("{}: {e}", root.join("SKILL.md").display()))?;
-        if root.ends_with(&m.package) && root.join("lib").is_dir() {
+        if self.visited.len() == 1 && root.ends_with(&m.package) && root.join("lib").is_dir() {
             self.add_local(root);
         }
-        for (name, spec) in &m.dependencies {
+        // Collect every explicit search root before resolving version constraints
+        // or descending into children, regardless of dependency name order.
+        let mut specs: Vec<_> = m.dependencies.iter().collect();
+        specs.sort_by_key(|(_, spec)| !Self::is_local(spec.trim()));
+        let mut children = Vec::new();
+        for (name, spec) in specs {
             let dep = self.resolve(root, name, spec.trim()).map_err(|e| {
                 format!(
                     "{}: dependency '{name}': {e}",
@@ -82,6 +89,9 @@ impl Plan {
             })?;
             self.required
                 .insert((root.to_path_buf(), name.clone()), dep.clone());
+            children.push((name, dep));
+        }
+        for (name, dep) in children {
             if self.visited.contains(&dep) {
                 continue;
             }
@@ -107,13 +117,16 @@ impl Plan {
         }
     }
 
-    fn resolve(&mut self, root: &Path, name: &str, spec: &str) -> Result<PathBuf> {
-        let local = Path::new(spec).is_absolute()
+    fn is_local(spec: &str) -> bool {
+        Path::new(spec).is_absolute()
             || spec.starts_with("./")
             || spec.starts_with("../")
             || spec.starts_with(".\\")
-            || spec.starts_with("..\\");
-        let (path, resolved) = if local {
+            || spec.starts_with("..\\")
+    }
+
+    fn resolve(&mut self, root: &Path, name: &str, spec: &str) -> Result<PathBuf> {
+        let (path, resolved) = if Self::is_local(spec) {
             let path = root
                 .join(spec)
                 .canonicalize()
@@ -125,15 +138,19 @@ impl Plan {
                 ));
             }
             self.add_local(&path);
+            if self.visited.len() == 1 {
+                self.project_paths.insert(name.to_owned(), path.clone());
+            }
             (path, "local".to_owned())
         } else {
-            let path = self
-                .installed
-                .iter()
-                .map(|p| p.join(name))
-                .find(|p| p.join("lib").is_dir())
+            // An explicit project path can override an installed package.
+            // An incidental sibling cannot: audit rejects loader shadowing.
+            let path = self.project_paths.get(name).cloned()
+                .or_else(|| self.installed.iter().chain(&self.local)
+                    .map(|p| p.join(name))
+                    .find(|p| p.join("lib").is_dir()))
                 .ok_or_else(|| {
-                    format!("not installed in CANDLE_LIB or SDK/pkgs (requested {spec})")
+                    format!("not installed in local package roots, CANDLE_LIB or SDK/pkgs (requested {spec})")
                 })?;
             let path = path.canonicalize().map_err(|e| e.to_string())?;
             let selected = version::installed_version(&path, spec)?;

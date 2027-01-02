@@ -1,0 +1,60 @@
+import system;
+
+void checkMetric(bool ok, String why) {
+    if (!ok) { throw StateError(why); }
+}
+
+int main() {
+    checkMetric(System.os() != "" && System.architecture() != "", "target identity");
+    if (!System.supported()) {
+        checkMetric(System.uptime() == -1, "unsupported uptime");
+        int rejected = 0;
+        try { System.snapshot(); } catch (StateError e) { rejected++; }
+        try { SystemMonitor(); } catch (StateError e) { rejected++; }
+        checkMetric(rejected == 2, "no simulated host access");
+        print("System sandbox checks passed");
+        return 0;
+    }
+    checkMetric(System.uptime() >= 0 && System.version() != "", "host identity");
+    SystemSnapshot a = System.snapshot();
+    checkMetric(a.cpu.logicalCores > 0 && a.cpu.usage == -1.0, "first sample");
+    checkMetric(a.memory.used + a.memory.available == a.memory.total, "RAM accounting");
+    checkMetric(a.memory.total > 0 && a.memory.pageSize > 0, "physical RAM");
+    checkMetric(a.memory.processCount > 0 && a.memory.threadCount >= a.memory.processCount, "tasks");
+    checkMetric(a.sequence == 1 && a.intervalMs == 0.0, "initial baseline");
+    checkMetric(System.memory().total == a.memory.total, "single metric");
+    checkMetric(System.cpu().logicalCores == a.cpu.logicalCores, "CPU topology");
+    checkMetric(System.disks().length == a.disks.length, "volume list");
+    checkMetric(System.interfaces().length == a.interfaces.length, "network list");
+    sleep(180);
+    SystemSnapshot b = System.snapshot();
+    checkMetric(b.sequence == 2 && b.intervalMs > 0.0, "independent baseline");
+    checkMetric(b.cpu.usage >= 0.0 && b.cpu.usage <= 100.0, "CPU utilization");
+    for (double n in b.cpu.coreUsage) {
+        checkMetric(n >= 0.0 && n <= 100.0, "per-core utilization");
+    }
+    for (Disk disk in b.disks) {
+        if (disk.total >= 0) { checkMetric(disk.total >= disk.available, "capacity"); }
+        if (disk.readBytes >= 0) { checkMetric(disk.readSpeed >= 0.0, "disk rates"); }
+    }
+    for (NetworkInterface net in b.interfaces) {
+        if (net.up) { checkMetric(net.receiveSpeed >= 0.0, "interface rates"); }
+    }
+    int bad = 0;
+    try { SystemMonitor(intervalMs: 49); } catch (RangeError e) { bad++; }
+    checkMetric(bad == 1, "reject invalid interval");
+    SystemMonitor monitor = SystemMonitor(intervalMs: 60, disks: false, network: false);
+    SystemSnapshot? sample = null;
+    for (int i = 0; i < 100; i++) {
+        sleep(25);
+        sample = monitor.poll();
+        if (sample != null && sample!.sequence >= 2) { break; }
+    }
+    monitor.close();
+    monitor.close();
+    checkMetric(sample != null && sample!.sequence >= 2, "background samples");
+    checkMetric(sample!.disks.length == 0 && sample!.interfaces.length == 0, "sample filter");
+    checkMetric(sample!.cpu.usage >= 0.0 && monitor.poll() == null, "closed sampler");
+    print("System native checks passed");
+    return 0;
+}

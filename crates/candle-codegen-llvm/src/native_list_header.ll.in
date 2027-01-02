@@ -1,0 +1,35 @@
+; Matches the runtime's repr(u8) ObjectPayload::List and repr(C) ListWords.
+; A mismatched archive cannot resolve the layout guard called once in main.
+declare void @candle_rt_list_header_v1()
+
+define internal i64 @candle_rt_list_length(ptr %list) alwaysinline nounwind {
+entry:
+  %nonnull = icmp ne ptr %list, null
+  br i1 %nonnull, label %check, label %empty, !prof !3
+check:
+  %tag_addr = getelementptr i8, ptr %list, i64 8
+  %tag = load i8, ptr %tag_addr, align 1, !tbaa !4
+  %is_list = icmp eq i8 %tag, 6
+  br i1 %is_list, label %read, label %empty, !prof !3
+read:
+  %len_addr = getelementptr i8, ptr %list, i64 16
+  %len = load i64, ptr %len_addr, align 8, !tbaa !4, !range !6
+  ret i64 %len
+empty:
+  ret i64 0
+}
+
+; Called only after a successful unsigned bounds check on this same header.
+; The base pointer is refreshed on every structural mutation.
+define internal ptr @candle_rt_list_data(ptr %list) alwaysinline nounwind {
+entry:
+  %addr = getelementptr i8, ptr %list, i64 24
+  %base = load ptr, ptr %addr, align 8, !tbaa !4
+  ret ptr %base
+}
+
+define internal ptr @candle_rt_list_data_mut(ptr %list) alwaysinline nounwind {
+entry:
+  %base = call ptr @candle_rt_list_data(ptr %list)
+  ret ptr %base
+}

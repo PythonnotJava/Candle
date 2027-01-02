@@ -8,10 +8,20 @@ pub(super) struct RootPlan {
     pub(super) values: Vec<bool>,
     pub(super) locals: bool,
     pub(super) profiled: bool,
+    pub(super) frame_size: usize,
 }
 
 impl RootPlan {
+    #[cfg(test)]
     pub(super) fn new(function: &Function, math_wrappers: &HashSet<&str>) -> Self {
+        Self::with_guarded_calls(function, math_wrappers, &HashSet::new())
+    }
+
+    pub(super) fn with_guarded_calls(
+        function: &Function,
+        math_wrappers: &HashSet<&str>,
+        guarded: &HashSet<&str>,
+    ) -> Self {
         let mut values: Vec<_> = function
             .value_types
             .iter()
@@ -25,16 +35,18 @@ impl RootPlan {
                 values,
                 locals: true,
                 profiled: false,
+                frame_size: 0,
             };
         }
         let instructions = || function.blocks.iter().flat_map(|block| &block.instructions);
         let mut written = vec![false; function.locals.len()];
-        if no_live_roots_needed(function, math_wrappers, true) {
+        if no_live_roots_needed(function, math_wrappers, Some(guarded)) {
             values.fill(false);
             return Self {
                 values,
                 locals: false,
                 profiled: false,
+                frame_size: 0,
             };
         }
         for instruction in instructions() {
@@ -64,6 +76,7 @@ impl RootPlan {
             values,
             locals: true,
             profiled: false,
+            frame_size: 0,
         }
     }
 }
@@ -74,20 +87,33 @@ pub(super) fn verified_wrappers(functions: &[Function]) -> HashSet<&str> {
     let none = HashSet::new();
     functions
         .iter()
-        .filter(|f| f.name.starts_with("__reflect_") && no_live_roots_needed(f, &none, false))
+        .filter(|f| f.name.starts_with("__reflect_") && no_live_roots_needed(f, &none, None))
         .map(|f| f.name.as_str())
         .collect()
 }
 
-/// A checked scalar array read does not allocate on success. On a bounds
-/// error the runtime may collect while building the exception, but has
-/// finished using the array. Elide roots only when that path immediately
-/// exits this frame. Never propagate this exemption to callers or wrappers:
-/// they can still have live references on the exceptional edge.
+/// One level of non-allocating leaf calls, only valid at sites where the
+/// caller also returns immediately on error. Do not include them in the
+/// unconditional math wrappers: a catch or cleanup can use live references.
+pub(super) fn verified_guarded_leaves<'a>(
+    functions: &'a [Function],
+    math_wrappers: &HashSet<&str>,
+) -> HashSet<&'a str> {
+    let none = HashSet::new();
+    functions.iter()
+        .filter(|f| no_live_roots_needed(f, math_wrappers, Some(&none)))
+        .map(|f| f.name.as_str())
+        .collect()
+}
+
+/// A checked array read or list access does not allocate on success. On
+/// a bounds error the runtime may collect while building the exception,
+/// but has finished using the array. Require a terminal exceptional edge
+/// at every level, including direct callers of verified leaves.
 fn no_live_roots_needed(
     function: &Function,
     math_wrappers: &HashSet<&str>,
-    allow_terminal_read: bool,
+    guarded: Option<&HashSet<&str>>,
 ) -> bool {
     if function.is_external
         || function.generator_resume
@@ -119,12 +145,18 @@ fn no_live_roots_needed(
             return false;
         }
         let mut instructions = block.instructions.as_slice();
-        if allow_terminal_read {
+        if let Some(leaves) = guarded {
             if let (
-                [prefix @ .., Instruction::ArrayGetFlat { .. }, Instruction::ExceptionHas { result }],
+                [prefix @ .., operation, Instruction::ExceptionHas { result }],
                 Terminator::Branch { condition, then_block, .. },
             ) = (instructions, &block.terminator) {
-                if condition == result && function.blocks.get(*then_block as usize).is_some_and(|exit| {
+                let guarded_operation = match operation {
+                    Instruction::ArrayGetFlat { .. } | Instruction::ListGet { .. }
+                    | Instruction::ListSet { .. } => true,
+                    Instruction::Call { function, .. } => leaves.contains(function.as_str()),
+                    _ => false,
+                };
+                if guarded_operation && condition == result && function.blocks.get(*then_block as usize).is_some_and(|exit| {
                     exit.id == *then_block && exit.instructions.is_empty()
                         && matches!(exit.terminator, Terminator::ExceptionReturn)
                 }) {

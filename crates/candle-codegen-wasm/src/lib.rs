@@ -12,6 +12,7 @@ mod preview;
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 pub use preview::preview;
 pub use browser::browser_script;
+mod fixed;
 mod flow;
 mod linker;
 mod op;
@@ -153,6 +154,7 @@ fn needs_pool(module: &Module, live: &HashSet<String>) -> bool {
         .filter(|f| live.contains(&f.name))
         .any(|f| {
             f.name.starts_with("Parallel__")
+                || (f.is_external && matches!(f.name.as_str(), "td_matmul" | "td_transpose"))
                 || f.name.starts_with("candle_rt_parallel_")
                 || f.blocks
                     .iter()
@@ -402,6 +404,7 @@ pub fn compile_with_host(
     let live = reachable(m, exports);
     let mut link = Link::new(target)?;
     link.bind_host(host)?;
+    link.select_partitions(&live);
     if !host.is_empty() {
         for (name, source) in [
             ("candle_host_pin", "cw_retain"),
@@ -420,6 +423,7 @@ pub fn compile_with_host(
     );
     if release {
         link.inline = optimize::inline_candidates(m);
+        link.fixed = fixed::candidates(m);
     }
     if target == Target::Standalone && !live.contains("main") {
         // The prelude defines log levels and dtype constants. An export-only

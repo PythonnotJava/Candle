@@ -1,0 +1,112 @@
+import net.socket;
+import http.headers;
+import http.cookie;
+import http.multipart;
+import http.request;
+import http.response;
+import http.router;
+
+export { HttpServer, HttpRouter, HttpContext, HttpServerRequest, HttpServerResponse,
+    HttpFields, HttpHeaders, HttpCookie, HttpPart, HttpProtocolError };
+
+/// Blocking HTTP/1.x listener. Each worker processes one connection at a time.
+/// Configure the router and request limits before serve(). Stop from a handler with stop().
+final class HttpServer {
+    HttpRouter router = HttpRouter();
+    private ServerSocket listener;
+    private AtomicInt stopping = AtomicInt(0);
+    private int timeoutMs;
+    private int maxHeaderBytes;
+    private int maxBodyBytes;
+    private int maxRequestsPerConnection;
+
+    HttpServer(this.listener, this.timeoutMs, this.maxHeaderBytes, this.maxBodyBytes, this.maxRequestsPerConnection);
+
+    /// Bind port zero to let the OS choose an available port.
+    static HttpServer bind(String host, int port, {int timeoutMs = 10000, int maxHeaderBytes = 32768,
+        int maxBodyBytes = 8388608, int maxRequestsPerConnection = 1}) {
+        if (timeoutMs < 1 || maxHeaderBytes < 1 || maxBodyBytes < 0 || maxRequestsPerConnection < 1) {
+            throw HttpProtocolError(500, "Invalid server limits");
+        }
+        ServerSocket listener = ServerSocket.bind(host, port, timeoutMs: 200);
+        return HttpServer(listener, timeoutMs, maxHeaderBytes, maxBodyBytes, maxRequestsPerConnection);
+    }
+
+    int port() => this.listener.port();
+    String address() => this.listener.address();
+
+    /// Stop accepting requests. The caller closes the listener after workers return.
+    void stop() { this.stopping.store(1); }
+    void close() {
+        this.stop();
+        this.listener.close();
+    }
+
+    private void handle(Socket socket) {
+        socket.setTimeout(this.timeoutMs);
+        socket.setNoDelay(true);
+        HttpReader reader = HttpReader(socket, this.maxHeaderBytes, this.maxBodyBytes, this.timeoutMs);
+        for (int i = 0; i < this.maxRequestsPerConnection; i++) {
+            HttpServerRequest req = HttpServerRequest();
+            try {
+                if (!reader.read(req)) { return; }
+            } catch (HttpProtocolError protocol) {
+                HttpServerResponse(socket, req.method == "HEAD", false, "HTTP/1.1").fail(protocol.status);
+                return;
+            } catch (SocketException io) {
+                if (io.timedOut && (i == 0 || reader.received)) {
+                    HttpServerResponse(socket, req.method == "HEAD", false, "HTTP/1.1").fail(408);
+                }
+                return;
+            }
+            socket.setTimeout(this.timeoutMs);
+            bool reuse = i + 1 < this.maxRequestsPerConnection && req.persistent();
+            HttpServerResponse res = HttpServerResponse(socket, req.method == "HEAD", reuse, req.version);
+            try {
+                this.router.dispatch(HttpContext(req, res));
+                res.finish();
+            } catch (HttpProtocolError problem) {
+                res.fail(problem.status);
+            } catch (SocketException disconnected) {
+                return;
+            } catch (error) {
+                res.fail(500);
+            }
+            if (!reuse || !res.keepAlive || this.stopping.load() != 0) { return; }
+        }
+    }
+
+    /// Accept and serve one connection. A disconnected peer cannot stop the listener.
+    void serveOnce() {
+        when (this.stopping.load() == 0) {
+            try {
+                Socket socket = this.listener.accept();
+                try {
+                    this.handle(socket);
+                } catch (SocketException disconnected) {
+                    // The connection is no longer writable.
+                } final {
+                    socket.close();
+                }
+                return;
+            } catch (SocketException io) {
+                if (!io.timedOut) { throw io; }
+            }
+        }
+    }
+
+    void serveWorker() {
+        when (this.stopping.load() == 0) { this.serveOnce(); }
+    }
+
+    /// A fixed number of blocking workers shares the router. The interpreter is serial.
+    void serve({int workers = 1}) {
+        if (workers < 1) { throw HttpProtocolError(500, "Invalid worker count"); }
+        if (workers == 1) { this.serveWorker(); return; }
+        HttpServer server = this;
+        Parallel.forRange(0, workers.clamp(1, Parallel.maxWorkers()), lambda (int i) {
+            try { server.serveWorker(); }
+            catch (failure) { server.stop(); throw failure; }
+        }, grainSize: 1);
+    }
+}

@@ -1,0 +1,138 @@
+import typed_data;
+import crypto.error;
+import crypto.provider;
+
+export { Crypto, CryptoError, Ed25519KeyPair };
+
+/// The private part is a 32-byte seed. Keep it out of logs and public storage.
+final class Ed25519KeyPair {
+    final Uint8List publicKey;
+    final Uint8List privateKey;
+    Ed25519KeyPair(this.publicKey, this.privateKey);
+    /// Clear the caller-owned seed buffer. Previously made copies are unaffected.
+    void clear() { this.privateKey.fillRange(0, this.privateKey.length, 0); }
+}
+
+/// Binary cryptography. Only the visible bytes of each Uint8List are processed.
+/// Await cryptographic operations before mutating their input buffers.
+final class Crypto {
+    static bool isWeb() => CryptoProvider.isWeb();
+
+    /// Windows user-bound key storage. Persist only the returned protected bytes.
+    static Future<Uint8List> protectKey(Uint8List key) => Crypto.run("protect", key);
+    /// Recover a protected key under the same Windows user context.
+    static Future<Uint8List> unprotectKey(Uint8List protectedBytes) => Crypto.run("unprotect", protectedBytes);
+
+    /// OS or browser random bytes, up to 16 MiB per call.
+    static Uint8List randomBytes(int length) {
+        if (length < 0 || length > 16777216) { throw CryptoError("Invalid random byte count"); }
+        return CryptoProvider.random(length);
+    }
+
+    /// Generate a 256-bit key by default. AES-GCM also accepts 128-bit keys.
+    static Uint8List generateKey({int bits = 256}) {
+        if (bits != 128 && bits != 256) { throw CryptoError("Use 128 or 256 bits"); }
+        return Crypto.randomBytes(bits ~/ 8);
+    }
+
+    static Future<Uint8List> sha256(Uint8List bytes) => CryptoProvider.hash("sha256", bytes);
+    static Future<Uint8List> sha384(Uint8List bytes) => CryptoProvider.hash("sha384", bytes);
+    static Future<Uint8List> sha512(Uint8List bytes) => CryptoProvider.hash("sha512", bytes);
+    /// Native and interpreter only.
+    static Future<Uint8List> sha3_256(Uint8List bytes) => CryptoProvider.hash("sha3-256", bytes);
+    static Future<Uint8List> sha3_512(Uint8List bytes) => CryptoProvider.hash("sha3-512", bytes);
+    static Future<Uint8List> blake3(Uint8List bytes) => CryptoProvider.hash("blake3", bytes);
+
+    private static Uint8List optional(Uint8List? value) {
+        if (value != null) { return value!; }
+        return Uint8List(0);
+    }
+
+    private static Future<Uint8List> run(String op, Uint8List data, {Uint8List? key = null,
+            Uint8List? param = null, Uint8List? extra = null, int length = 0, int rounds = 0, int memory = 0}) {
+        return CryptoProvider.apply(op, data, Crypto.optional(key), Crypto.optional(param),
+            Crypto.optional(extra), length, rounds, memory);
+    }
+
+    private static Future<bool> verify(String op, Uint8List key, Uint8List data, Uint8List tag) async {
+        Uint8List result = await Crypto.run(op, data, key: key, param: tag);
+        return result.length == 1 && result[0] == 1;
+    }
+
+    static Future<Uint8List> hmacSha256(Uint8List key, Uint8List message) =>
+        Crypto.run("hmac256", message, key: key);
+    static Future<Uint8List> hmacSha512(Uint8List key, Uint8List message) =>
+        Crypto.run("hmac512", message, key: key);
+    /// Verify the full tag using the provider's authentication API.
+    static Future<bool> verifyHmacSha256(Uint8List key, Uint8List message, Uint8List tag) =>
+        Crypto.verify("check256", key, message, tag);
+    static Future<bool> verifyHmacSha512(Uint8List key, Uint8List message, Uint8List tag) =>
+        Crypto.verify("check512", key, message, tag);
+
+    /// Derive a domain-specific key from high-entropy input. Length is in bytes.
+    static Future<Uint8List> hkdfSha256(Uint8List secret, Uint8List salt,
+            {Uint8List? info = null, int length = 32}) =>
+        Crypto.run("hkdf", secret, param: salt, extra: info, length: length);
+
+    /// Use a new random salt for each password. Store salt and work factor with the result.
+    static Future<Uint8List> pbkdf2Sha256(Uint8List password, Uint8List salt,
+            {int iterations = 600000, int length = 32}) =>
+        Crypto.run("pbkdf2", password, param: salt, length: length, rounds: iterations);
+
+    /// Native Argon2id v1.3, one lane. memoryKiB is measured in kibibytes.
+    static Future<Uint8List> argon2id(Uint8List password, Uint8List salt,
+            {int memoryKiB = 65536, int iterations = 3, int length = 32}) =>
+        Crypto.run("argon2id", password, param: salt, length: length, rounds: iterations, memory: memoryKiB);
+
+    /// Low-level AES-GCM. Use a unique 12-byte nonce per key. Returns ciphertext || tag.
+    static Future<Uint8List> aesGcmEncrypt(Uint8List key, Uint8List nonce, Uint8List message, {Uint8List? aad = null}) =>
+        Crypto.run("aes-enc", message, key: key, param: nonce, extra: aad);
+    /// Reject invalid authentication tags before returning any plaintext.
+    static Future<Uint8List> aesGcmDecrypt(Uint8List key, Uint8List nonce, Uint8List ciphertext, {Uint8List? aad = null}) =>
+        Crypto.run("aes-dec", ciphertext, key: key, param: nonce, extra: aad);
+
+    /// Seal with a fresh random nonce. Format: nonce (12) || ciphertext || tag (16).
+    static Future<Uint8List> seal(Uint8List key, Uint8List message, {Uint8List? aad = null}) async {
+        Uint8List nonce = Crypto.randomBytes(12);
+        Uint8List body = await Crypto.aesGcmEncrypt(key, nonce, message, aad: aad);
+        Uint8List result = Uint8List(12 + body.length);
+        result.setRange(0, 12, nonce);
+        result.setRange(12, result.length, body);
+        return result;
+    }
+
+    /// Open a sealed AES-GCM message using the same optional associated data.
+    static Future<Uint8List> open(Uint8List key, Uint8List sealed, {Uint8List? aad = null}) {
+        if (sealed.length < 28) { throw CryptoError("Truncated sealed message"); }
+        Uint8List nonce = Uint8List.sublistView(sealed, end: 12);
+        Uint8List body = Uint8List.sublistView(sealed, start: 12);
+        return Crypto.aesGcmDecrypt(key, nonce, body, aad: aad);
+    }
+
+    /// Native ChaCha20-Poly1305. Use a unique 12-byte nonce with each 32-byte key.
+    static Future<Uint8List> chacha20Poly1305Encrypt(Uint8List key, Uint8List nonce, Uint8List message,
+            {Uint8List? aad = null}) => Crypto.run("chacha-enc", message, key: key, param: nonce, extra: aad);
+    static Future<Uint8List> chacha20Poly1305Decrypt(Uint8List key, Uint8List nonce, Uint8List ciphertext,
+            {Uint8List? aad = null}) => Crypto.run("chacha-dec", ciphertext, key: key, param: nonce, extra: aad);
+
+    /// Generate an Ed25519 seed and its 32-byte raw public key.
+    static Future<Ed25519KeyPair> generateEd25519() async {
+        Uint8List seed = Crypto.randomBytes(32);
+        Uint8List publicKey = await Crypto.ed25519PublicKey(seed);
+        return Ed25519KeyPair(publicKey, seed);
+    }
+
+    static Future<Uint8List> ed25519PublicKey(Uint8List seed) =>
+        Crypto.run("ed-public", Uint8List(0), key: seed);
+    static Future<Uint8List> signEd25519(Uint8List seed, Uint8List message) =>
+        Crypto.run("ed-sign", message, key: seed);
+    static Future<bool> verifyEd25519(Uint8List publicKey, Uint8List message, Uint8List signature) =>
+        Crypto.verify("ed-verify", publicKey, message, signature);
+
+    /// RSA-PSS with SHA-256 and a 32-byte salt. Pass PKCS#8 DER for signing.
+    static Future<Uint8List> signRsaPss(Uint8List privateDer, Uint8List message) =>
+        Crypto.run("rsa-sign", message, key: privateDer);
+    /// Verification accepts a SubjectPublicKeyInfo DER public key.
+    static Future<bool> verifyRsaPss(Uint8List publicDer, Uint8List message, Uint8List signature) =>
+        Crypto.verify("rsa-verify", publicDer, message, signature);
+}

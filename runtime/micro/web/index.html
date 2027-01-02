@@ -1,0 +1,15 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="key" content="__TOKEN__"><title>Candle Micro · 串口工作台</title><link rel="stylesheet" href="/style.css"><script defer src="/main.js"></script></head>
+<body><header><div class="brand"><svg width="32" height="36" viewBox="0 0 32 36" fill="none"><path fill="#ff935c" d="M18 0c1 10-11 12-7 21 2-6 7-7 9-11 13 14 3 24-5 24C3 34-1 21 7 14c-1 5 0 8 1 9C6 14 15 10 18 0"/></svg>Candle <b>Micro</b></div><span class="sep"></span><span id="chip">串口工作台</span><div class="spacer"></div><span class="dot" id="dot"></span><label id="port">连接中</label><button id="link">连接</button></header>
+<main><section class="code"><nav><div class="group"><span class="file">C</span><select aria-label="示例" id="example"></select></div><div class="spacer"></div><button id="save">保存源码</button></nav>
+<div class="editor"><pre id="numbers"></pre><textarea id="source" wrap="off" spellcheck="false" aria-label="Candle 源代码"></textarea></div>
+<footer><span id="cursor"></span><div class="spacer"></div><button id="simulate">仿真</button><button id="build">编译</button><button class="primary" id="run">▶　烧录运行</button></footer></section>
+<section class="terminal"><nav><strong>串口终端</strong><span id="baud"></span><div class="spacer"></div><button id="reset">复位</button><button id="clear">清空</button><button id="download">导出</button></nav>
+<div id="log" role="log"></div>
+<div id="tools" hidden>
+<div class="tool-row"><strong>MCP</strong><span id="total"></span><div class="spacer"></div><div id="actions" class="group"></div></div>
+<form id="call"><select id="tool" aria-label="设备工具"></select><input id="args" aria-label="JSON 参数" spellcheck="false" value="{}"><button id="invoke">调用</button></form>
+<div id="desc"></div>
+</div>
+<div class="shortcuts"><button data-send="?">帮助</button><button data-send="p">Ping</button><button data-send="t">运行时间</button><button data-send="f">计算</button><button data-send="m">内存</button><div class="spacer"></div><label><input id="scroll" type="checkbox" checked>跟随</label></div>
+<form id="send"><input type="text" id="message" autocomplete="off" placeholder="输入发送内容，按 Enter 发送" aria-label="串口发送内容"><select id="end" aria-label="行尾"><option value="raw">无换行</option><option>LF</option><option>CRLF</option><option>HEX</option></select><button class="primary">发送 ↗</button></form>
+</section></main><aside><span id="state">就绪</span><div class="spacer"></div><span id="count">RX 0　TX 0</span></aside></body></html>

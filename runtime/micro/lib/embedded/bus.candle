@@ -1,0 +1,45 @@
+import typed_data;
+
+ellipsis int cm_adc(int pin);
+ellipsis int cm_i2c_open(int sda, int scl, int hz);
+ellipsis int cm_i2c_close();
+ellipsis int cm_i2c_exchange(int address, Object src, int off, int count, Object dst, int start, int size, int timeout);
+ellipsis int cm_spi_open(int clk, int mosi, int miso, int cs, int hz, int mode);
+ellipsis int cm_spi_close();
+ellipsis int cm_spi_exchange(Object src, int off, Object dst, int start, int size);
+ellipsis int cm_pixel_stream(int pin, Object src, int off, int size);
+ellipsis int cm_pixel_close();
+
+/// Raw ADC reading. Negative values indicate a driver failure.
+int analogRead(int pin) => cm_adc(pin);
+
+/// One active master bus. Use an empty buffer for an unused direction.
+final class I2c {
+    static int open(int sda, int scl, {int hz = 100000}) => cm_i2c_open(sda, scl, hz);
+    static int close() => cm_i2c_close();
+    static int exchange(int address, Uint8List tx, Uint8List rx, {int timeout = 100}) {
+        return cm_i2c_exchange(address,tx.buffer.storage,tx.offsetInBytes,tx.length,rx.buffer.storage,rx.offsetInBytes,rx.length,timeout);
+    }
+}
+
+/// Blocking, full duplex, mode 0 to 3. Both buffers must have equal length.
+final class Spi {
+    static int open(int clk, int mosi, int miso, int cs, {int hz = 1000000, int mode = 0}) {
+        return cm_spi_open(clk, mosi, miso, cs, hz, mode);
+    }
+    static int close() => cm_spi_close();
+    static int exchange(Uint8List tx, Uint8List rx) {
+        if (rx.length != tx.length) { return -1; }
+        return cm_spi_exchange(tx.buffer.storage,tx.offsetInBytes,rx.buffer.storage,rx.offsetInBytes,tx.length);
+    }
+}
+
+/// Clockless 800 kHz RGB strips. Supply the physical byte order, typically GRB.
+final class PixelBus {
+    static int close() => cm_pixel_close();
+    static int send(int pin, Uint8List bytes) {
+        if (bytes.length == 0 || bytes.length % 3 != 0) { return -1; }
+        return cm_pixel_stream(pin,bytes.buffer.storage,bytes.offsetInBytes,bytes.length);
+    }
+}
+export { I2c, Spi, PixelBus, analogRead };

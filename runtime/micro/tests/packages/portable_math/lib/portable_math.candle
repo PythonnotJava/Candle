@@ -1,0 +1,2 @@
+int triangular(int n) => (n*(n+1)) ~/ 2;
+export { triangular };

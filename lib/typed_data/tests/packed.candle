@@ -1,0 +1,107 @@
+import typed_data;
+import typed_data.packed;
+
+void check(bool value, String name) {
+    if (!value) { throw StateError(name); }
+}
+
+void integers() {
+    PackedInt8List values = PackedInt8List.fromList([-128, -1, 0, 127]);
+    check(values.length == 4 && values.lengthInBytes == 4 && values.capacity == 4, "compact literal");
+    check(values.sum() == -2 && values.contains(-1), "signed reduction");
+    Int8List shared = values.asTypedList();
+    shared[1] = 4;
+    check(values[1] == 4, "live typed view");
+    Uint8List independent = values.toBytes();
+    values[0] = -7;
+    check(independent[0] == 128 && values.asBytes()[0] == 249, "byte snapshot");
+    values.add(11);
+    shared[0] = 77;
+    check(values[0] == -7 && values.length == 5, "detached view after resize");
+    check(values.remove(4) && !values.remove(4) && values[1] == 0, "remove");
+    values.removeAt(2);
+    check(values[2] == 11 && values.length == 3 && values.sum() == 4, "shift");
+    int total = 0;
+    for (int item in values.iterable()) { total += item; }
+    check(total == 4, "iteration");
+    bool rejected = false;
+    try { values.addAll([3, 128]); } catch (RangeError e) { rejected = true; }
+    check(rejected && values.length == 3 && values.sum() == 4, "atomic append");
+    rejected = false;
+    try { values[3] = 10; } catch (RangeError e) { rejected = true; }
+    check(rejected, "logical bound");
+    rejected = false;
+    try { values[-1] = 11; } catch (RangeError e) { rejected = true; }
+    check(rejected, "negative index");
+    rejected = false;
+    try { values.reserve(536870913); } catch (RangeError e) { rejected = true; }
+    check(rejected && values.length == 3, "large reservation");
+    PackedIntIterator it = values.iterator();
+    check(it.moveNext() && it.current == -7, "cursor");
+    values.clear();
+    rejected = false;
+    try { it.moveNext(); } catch (StateError e) { rejected = true; }
+    check(rejected && values.isEmpty, "cursor invalidation");
+    values.trim();
+    check(values.capacity == 0, "trim");
+    values.addAll([1, 2, 3]);
+    values.reserve(10);
+    values.addAll([4, 5]);
+    check(values.sum() == 15 && values.capacity >= 10, "append after trim");
+    values.trim();
+    values.addPacked(values);
+    check(values.sum() == 30 && values.length == 10, "self append with growth");
+    values.reserve(20);
+    values.addPacked(values);
+    check(values.sum() == 60 && values.length == 20, "self append in place");
+    PackedUint8List u8 = PackedUint8List.fromList([255]);
+    PackedInt16List i16 = PackedInt16List.fromList([-32768, 32767]);
+    PackedUint16List u16 = PackedUint16List.fromList([65535]);
+    PackedInt32List i32 = PackedInt32List.fromList([-2147483648, 2147483647]);
+    PackedUint32List u32 = PackedUint32List.fromList([4294967295]);
+    PackedInt64List i64 = PackedInt64List.fromList([-1234567890123]);
+    PackedUint64List u64 = PackedUint64List.fromList([-1]);
+    check(u8[0] == 255 && i16.sum() == -1 && u16[0] == 65535, "small integers");
+    check(i32.sum() == -1 && u32[0] == 4294967295, "32-bit integers");
+    check(i64[0] == -1234567890123 && u64.asBytes()[7] == 255, "64-bit integers");
+}
+
+void floats() {
+    PackedFloat32List values = PackedFloat32List.fromList([1.25, 2.0, 3.75]);
+    check(values.lengthInBytes == 12 && values.sum() == 7.0, "float32");
+    values.addAll([1.0, 2.0]);
+    check(values.remove(1.0) && values.toList()[3] == 2.0 && values.sum() == 9.0, "remove float");
+    PackedFloat64List wide = PackedFloat64List.fromList([0.5, 1.25]);
+    check(wide.lengthInBytes == 16 && wide.sum() == 1.75, "float64");
+    PackedFloat16List half = PackedFloat16List.fromList([1.0, -2.5, 0.5]);
+    PackedBFloat16List brain = PackedBFloat16List.fromList([1.0, -2.5]);
+    check(half.sum() == -1.0 && brain.sum() == -1.5, "16-bit sums");
+    check(half.asBytes()[1] == 60 && brain.asBytes()[1] == 63, "half layouts");
+    PackedFloat16List twice = PackedFloat16List();
+    twice.addPacked(half);
+    twice.addPacked(half);
+    check(twice.sum() == -2.0 && twice.length == 6, "half append");
+    Float16List lanes = half.asTypedList();
+    lanes.setRange(1, 3, lanes);
+    check(half[1] == 1.0 && half[2] == -2.5, "overlap");
+    lanes.fillRange(1, 3, 4.5);
+    check(half.sum() == 10.0 && lanes.sublist(1, 3).sum() == 9.0, "fill");
+    BFloat16List b = brain.asTypedList();
+    b.scaleInPlace(2.0);
+    check(brain.sum() == -3.0, "bfloat mutation");
+    ByteData bytes = ByteData(5);
+    bytes.setFloat16(1, 1.0);
+    bytes.setBFloat16(3, 1.0, endian: Endian.little);
+    check(bytes.getUint16(1) == 15360 && bytes.getUint16(3) == 32831, "half endian");
+    check(bytes.getFloat16(1) == 1.0 && bytes.getBFloat16(3, endian: Endian.little) == 1.0, "unaligned reads");
+    bool rejected = false;
+    try { Float16List.view(bytes.buffer, offsetInBytes: 1); } catch (RangeError e) { rejected = true; }
+    check(rejected, "unaligned view");
+}
+
+int main() {
+    integers();
+    floats();
+    print("Packed list checks passed");
+    return 0;
+}

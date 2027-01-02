@@ -42,7 +42,9 @@ def build(kind, emcc):
         rsp.write_text("\n".join("-Wl,--export=" + s for s in exports), encoding="ascii")
         if web:
             bridge = Path(d)/"bridge.js"
-            bridge.write_text("Module['cwInstance'] = function() { return wasmExports; }; Module['cwHeap'] = function() { return HEAPU8; };\n")
+            bridge.write_text("Module['cwInstance'] = function() { return wasmExports; }; "
+                              "Module['cwHeap'] = function() { return HEAPU8; }; "
+                              "Module['cwMemory'] = function() { return wasmMemory; };\n")
             opts += ["-sEXIT_RUNTIME=0", "-sENVIRONMENT=web,worker", "-sFILESYSTEM=0", "--pre-js", bridge]
             if mt:
                 opts += ["-sPTHREAD_POOL_SIZE=Module['candleThreads']-1", "-sPTHREAD_POOL_SIZE_STRICT=2",

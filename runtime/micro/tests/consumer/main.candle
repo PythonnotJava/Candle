@@ -1,0 +1,7 @@
+import portable_math;
+int main(){
+    int n=triangular(30);
+    if(n!=465){return 1;}
+    print(n);
+    return 0;
+}

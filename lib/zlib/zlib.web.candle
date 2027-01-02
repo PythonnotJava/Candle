@@ -1,0 +1,120 @@
+import typed_data;
+import zlib.types;
+import zlib.web_deflate;
+import zlib.gzip;
+import zlib.web_streams;
+
+export { Zlib, ZlibFormat, ZlibStrategy, ZlibEncoder, ZlibDecoder, ZlibError };
+
+/// Scan the visible region in WebAssembly without widening bytes into a List.
+ellipsis int td_checksum(Object storage, int at, int length, int initial, bool crc);
+
+/// Browser compression and checksums. The pure Candle codec operates on the supplied view.
+final class Zlib {
+    static Uint8List compress(Uint8List data, {int level = -1, int format = 0,
+            int strategy = 0, Uint8List? dictionary = null}) {
+        WebCodec.validate(true, format, level, strategy, 0, dictionary);
+        List<int> source = data.toList();
+        if (format == ZlibFormat.gzip) { return Uint8List.fromList(WebGzip.encode(source, level, strategy)); }
+        List<int> output = WebCodec.header(format, level, dictionary);
+        WebCodec.append(output, WebDeflate.encode(source, level, strategy, dictionary: WebCodec.history(dictionary)));
+        if (format == ZlibFormat.zlib) { Bytes.writeBE(output, output.length, WebDeflate.adler32(source, 1), 4); }
+        return Uint8List.fromList(output);
+    }
+
+    static Uint8List decompress(Uint8List data, {int format = 0, int maxOutputBytes = 67108864,
+            Uint8List? dictionary = null}) {
+        WebCodec.validate(false, format, -1, 0, maxOutputBytes, dictionary);
+        return Uint8List.fromList(WebCodec.decode(data.toList(), format, maxOutputBytes, dictionary, false));
+    }
+
+    static Uint8List gzip(Uint8List data, {int level = -1, int strategy = 0}) {
+        return Zlib.compress(data, format: ZlibFormat.gzip, level: level, strategy: strategy);
+    }
+
+    static Uint8List gunzip(Uint8List data, {int maxOutputBytes = 67108864}) {
+        return Zlib.decompress(data, format: ZlibFormat.gzip, maxOutputBytes: maxOutputBytes);
+    }
+
+    static Uint8List deflate(Uint8List data, {int level = -1, int strategy = 0, Uint8List? dictionary = null}) {
+        return Zlib.compress(data, format: ZlibFormat.raw, level: level, strategy: strategy, dictionary: dictionary);
+    }
+
+    static Uint8List inflate(Uint8List data, {int maxOutputBytes = 67108864, Uint8List? dictionary = null}) {
+        return Zlib.decompress(data, format: ZlibFormat.raw, maxOutputBytes: maxOutputBytes, dictionary: dictionary);
+    }
+
+    static Uint8List compressString(String text, {int level = -1, int format = 0}) {
+        return Zlib.compress(Uint8List.fromUtf8(text), level: level, format: format);
+    }
+
+    static String decompressString(Uint8List data, {int format = 0, int maxOutputBytes = 67108864, bool strict = true}) {
+        Uint8List bytes = Zlib.decompress(data, format: format, maxOutputBytes: maxOutputBytes);
+        try { return bytes.toUtf8(strict: strict); }
+        catch (StateError error) { throw ZlibError(error.message); }
+    }
+
+    private static void check(int value) {
+        if (value < 0 || value > 4294967295) { throw ZlibError("Invalid checksum"); }
+    }
+
+    static int crc32(Uint8List data, {int initial = 0}) {
+        Zlib.check(initial);
+        return Zlib.checksum(data, initial, true);
+    }
+
+    static int adler32(Uint8List data, {int initial = 1}) {
+        Zlib.check(initial);
+        return Zlib.checksum(data, initial, false);
+    }
+
+    private static int checksum(Uint8List data, int initial, bool crc) {
+        int result = td_checksum(data.buffer.storage, data.offsetInBytes, data.length, initial, crc);
+        Zlib.check(result);
+        return result;
+    }
+
+    private static int shift(int vector, List<int> matrix) {
+        int result = 0;
+        int i = 0;
+        when (vector != 0) {
+            if ((vector & 1) != 0) { result = result ^ matrix[i]; }
+            vector = vector >>> 1;
+            i++;
+        }
+        return result;
+    }
+
+    /// Compose the one-byte zero-input CRC transition by repeated squaring.
+    static int crc32Combine(int left, int right, int rightLength) {
+        Zlib.check(left);
+        Zlib.check(right);
+        if (rightLength < 0) { throw ZlibError("Invalid checksum length"); }
+        List<int> transition = [];
+        for (int i = 0; i < 32; i++) {
+            int value = 1 << i;
+            for (int j = 0; j < 8; j++) { value = (value >>> 1) ^ ((value & 1) == 0 ? 0 : 3988292384); }
+            transition.add(value);
+        }
+        when (rightLength > 0) {
+            if ((rightLength & 1) != 0) { left = Zlib.shift(left, transition); }
+            rightLength = rightLength >>> 1;
+            if (rightLength > 0) {
+                List<int> doubled = [];
+                for (int i = 0; i < 32; i++) { doubled.add(Zlib.shift(transition[i], transition)); }
+                transition = doubled;
+            }
+        }
+        return left ^ right;
+    }
+
+    static int adler32Combine(int left, int right, int rightLength) {
+        Zlib.check(left);
+        Zlib.check(right);
+        if (rightLength < 0) { throw ZlibError("Invalid checksum length"); }
+        int first = (left & 65535) + 65520;
+        int a = (first + (right & 65535)) % 65521;
+        int b = ((left >>> 16) + (right >>> 16) + (rightLength % 65521) * first) % 65521;
+        return (b << 16) | a;
+    }
+}

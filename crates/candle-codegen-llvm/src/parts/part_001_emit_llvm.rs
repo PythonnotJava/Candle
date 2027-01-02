@@ -9,7 +9,7 @@ pub struct CodegenError {
 }
 
 pub fn emit_llvm(module: &Module, module_name: &str) -> Result<String, CodegenError> {
-    emit_module(module, module_name, "", None, None)
+    emit_module(module, module_name, "", None, None, None, false)
 }
 
 /// A native executable has one complete, linked Candle module. Its entry point
@@ -17,7 +17,7 @@ pub fn emit_llvm(module: &Module, module_name: &str) -> Result<String, CodegenEr
 /// lets LLVM prune unused Prelude functions and specialize direct calls. The
 /// ordinary IR emitter retains external linkage for standalone consumers.
 pub fn emit_executable_llvm(module: &Module, module_name: &str) -> Result<String, CodegenError> {
-    emit_module(module, module_name, "internal ", None, None)
+    emit_module(module, module_name, "internal ", None, None, None, false)
 }
 
 #[derive(Clone, Copy)]
@@ -30,10 +30,21 @@ pub enum ProbeMode<'a> {
 /// Native profiling is a separate artifact. A timeline-only build keeps the
 /// scheduler and GC probes without putting timers in individual functions.
 pub fn emit_profile_llvm(module: &Module, name: &str, mode: ProbeMode<'_>) -> Result<String, CodegenError> {
-    emit_module(module, name, "internal ", None, Some(mode))
+    emit_module(module, name, "internal ", None, Some(mode), None, false)
 }
 
-fn emit_module(module: &Module, module_name: &str, linkage: &str, wasm_exports: Option<&[String]>, profile: Option<ProbeMode<'_>>) -> Result<String, CodegenError> {
+pub fn emit_native_llvm(module: &Module, name: &str, release: bool, profile: Option<ProbeMode<'_>>, triple: Option<&str>) -> Result<String, CodegenError> {
+    let linkage = if release || profile.is_some() { "internal " } else { "" };
+    emit_module(module, name, linkage, None, profile, triple, false)
+}
+
+/// Native Release linked with the matching plain runtime. The separately
+/// distributed profiling and WebAssembly host libraries use opaque handles.
+pub fn emit_native_release_llvm(module: &Module, name: &str, triple: Option<&str>) -> Result<String, CodegenError> {
+    emit_module(module, name, "internal ", None, None, triple, true)
+}
+
+fn emit_module(module: &Module, module_name: &str, linkage: &str, wasm_exports: Option<&[String]>, profile: Option<ProbeMode<'_>>, triple: Option<&str>, matching_runtime: bool) -> Result<String, CodegenError> {
     let signatures: HashMap<_, _> = module
         .functions
         .iter()
@@ -53,8 +64,8 @@ fn emit_module(module: &Module, module_name: &str, linkage: &str, wasm_exports: 
         escape_llvm_name(module_name)
     )
     .unwrap();
-    if wasm_exports.is_some() {
-        writeln!(output, "target triple = \"wasm32-unknown-emscripten\"").unwrap();
+    if let Some(target) = triple {
+        writeln!(output, "target triple = \"{}\"", escape_llvm_name(target)).unwrap();
     }
     writeln!(output).unwrap();
     writeln!(output, "declare void @candle_rt_stdout_write(ptr, i1)").unwrap();
@@ -352,7 +363,22 @@ fn emit_module(module: &Module, module_name: &str, linkage: &str, wasm_exports: 
     writeln!(output, "declare ptr @candle_rt_assert_ref(ptr, i32)").unwrap();
     writeln!(output, "declare ptr @candle_rt_null_assert(ptr)").unwrap();
     writeln!(output, "declare ptr @candle_rt_list_new(i32, i1)").unwrap();
-    writeln!(output, "declare i64 @candle_rt_list_length(ptr)").unwrap();
+    let inline_lists = wasm_exports.is_none() && !linkage.is_empty() && cfg!(target_pointer_width = "64");
+    if inline_lists {
+        if matching_runtime {
+            output.push_str(include_str!("../native_list_header.ll.in"));
+            output.push('\n');
+        } else {
+            writeln!(output, "declare i64 @candle_rt_list_length(ptr) nounwind willreturn readonly argmemonly").unwrap();
+            writeln!(output, "declare ptr @candle_rt_list_data(ptr) nounwind willreturn readonly argmemonly").unwrap();
+            writeln!(output, "declare ptr @candle_rt_list_data_mut(ptr) nounwind willreturn readonly argmemonly").unwrap();
+        }
+        output.push_str(include_str!("../native_lists.ll.in"));
+        output.push('\n');
+    } else {
+        writeln!(output, "declare i64 @candle_rt_list_length(ptr)").unwrap();
+        writeln!(output, "declare i1 @candle_rt_exception_has()").unwrap();
+    }
     writeln!(output, "declare void @candle_rt_list_add(ptr, i64)").unwrap();
     writeln!(output, "declare i1 @candle_rt_list_contains(ptr, i64)").unwrap();
     writeln!(output, "declare i64 @candle_rt_list_get(ptr, i64)").unwrap();
@@ -396,9 +422,13 @@ fn emit_module(module: &Module, module_name: &str, linkage: &str, wasm_exports: 
     .unwrap();
     writeln!(output, "declare void @candle_rt_gc_add_root(ptr)").unwrap();
     writeln!(output, "declare void @candle_rt_gc_remove_root(ptr)").unwrap();
+    if matching_runtime && inline_lists {
+        writeln!(output, "declare void @candle_rt_gc_add_frame(ptr, i64)").unwrap();
+        writeln!(output, "declare void @candle_rt_gc_remove_frame(ptr, i64)").unwrap();
+        writeln!(output, "declare void @llvm.memset.p0.i64(ptr, i8, i64, i1 immarg)").unwrap();
+    }
     writeln!(output, "declare void @candle_rt_gc_shutdown()").unwrap();
     writeln!(output, "declare void @candle_rt_exception_set(ptr)").unwrap();
-    writeln!(output, "declare i1 @candle_rt_exception_has()").unwrap();
     writeln!(output, "declare ptr @candle_rt_exception_take()").unwrap();
     writeln!(output, "declare i1 @candle_rt_exception_matches(ptr, i32)").unwrap();
     writeln!(
@@ -518,6 +548,9 @@ fn emit_module(module: &Module, module_name: &str, linkage: &str, wasm_exports: 
     let mut probes = HashMap::new();
     let mut labels = HashMap::new();
     let mut init = String::new();
+    if inline_lists && matching_runtime {
+        init.push_str("  call void @candle_rt_list_header_v1()\n");
+    }
     if let Some(mode) = profile {
         let mut names = String::new();
         for instruction in module.functions.iter().flat_map(|f| &f.blocks).flat_map(|b| &b.instructions) {
@@ -557,6 +590,16 @@ fn emit_module(module: &Module, module_name: &str, linkage: &str, wasm_exports: 
         writeln!(init, "  call void @candle_dev_init(ptr @.candle.probes, i64 {})", names.len()).unwrap();
     }
     let math_wrappers = roots::verified_wrappers(&module.functions);
+    let guarded_leaves = if inline_lists && profile.is_none() {
+        roots::verified_guarded_leaves(&module.functions, &math_wrappers)
+    } else {
+        HashSet::new()
+    };
+    let mut fixed = if profile.is_none() && wasm_exports.is_none() {
+        fixed::Plan::new(&signatures)
+    } else {
+        fixed::Plan::default()
+    };
     for function in &module.functions {
         if function.is_external {
             // The runtime's own `declare` list is emitted unconditionally at
@@ -573,8 +616,9 @@ fn emit_module(module: &Module, module_name: &str, linkage: &str, wasm_exports: 
                 function_values.insert(target.as_str());
             }
         }
-        emit_function(&mut output, function, &signatures, &strings, &math_wrappers, linkage, if wasm_exports.is_some() { 4 } else { 8 }, &probes, &labels)?;
+        emit_function(&mut output, function, &signatures, &strings, &math_wrappers, &guarded_leaves, linkage, if wasm_exports.is_some() { 4 } else { 8 }, &probes, &labels, &mut fixed, inline_lists, matching_runtime && inline_lists)?;
     }
+    fixed.finish(&mut output);
 
     // 函数值（ConstFunction）要求被调用者走 closure ABI：(ptr %env, args...)。
     // 顶层普通函数（如 `int bump(int a)`）没有 env 参数，`candle_rt_closure_new(ptr @bump, ...)`
@@ -806,6 +850,9 @@ fail:
 /// defined (a bodyless `define` with `unreachable` would shadow the real
 /// implementation and crash at the call site).
 fn emit_declare(output: &mut String, function: &Function) {
+    if !function.native_abi.is_empty() {
+        return native_abi::emit(output, function);
+    }
     write!(
         output,
         "declare {} @{}(",
@@ -832,10 +879,14 @@ fn emit_function(
     signatures: &HashMap<&str, &Function>,
     strings: &HashMap<String, usize>,
     math_wrappers: &HashSet<&str>,
+    guarded_leaves: &HashSet<&str>,
     linkage: &str,
     pointer_align: u8,
     probes: &HashMap<&str, usize>,
     labels: &HashMap<&str, usize>,
+    fixed: &mut fixed::Plan,
+    inline_lists: bool,
+    group_roots: bool,
 ) -> Result<(), CodegenError> {
     for instruction in function.blocks.iter().flat_map(|block| &block.instructions) {
         if let Instruction::ParallelRun { id, dependencies, .. } = instruction {
@@ -867,6 +918,12 @@ fn emit_function(
     }
     writeln!(output, ") {{").unwrap();
     writeln!(output, "entry:").unwrap();
+    let list_checks = inline_lists && function.blocks.iter()
+        .flat_map(|b| &b.instructions)
+        .any(|i| matches!(i, Instruction::ListGet { .. } | Instruction::ListSet { .. }));
+    if list_checks {
+        writeln!(output, "  %pending_slot = call ptr @candle_rt_exception_slot()").unwrap();
+    }
     let probe = probes.get(function.name.as_str());
     if let Some(id) = probe {
         writeln!(output, "  call void @candle_dev_enter(i32 {id})").unwrap();
@@ -888,10 +945,28 @@ fn emit_function(
             _ => {}
         }
     }
-    let mut roots = RootPlan::new(function, math_wrappers);
+    let mut roots = RootPlan::with_guarded_calls(function, math_wrappers, guarded_leaves);
     roots.profiled = probe.is_some();
+    // Ordinary calls own disjoint stack frames, even under recursion. Keep
+    // every existing root, but publish the whole frame under one lock.
+    let mut slot = 0;
+    if group_roots && roots.locals && !function.generator_resume && !function.generator_close && !function.async_resume {
+        let count = roots.values.iter().filter(|&&r| r).count()
+            + function.locals.iter().filter(|l| is_gc_reference(l.ty)).count();
+        if count >= 2 {
+            roots.frame_size = count;
+            writeln!(output, "  %root_frame = alloca [{count} x ptr], align 8").unwrap();
+            writeln!(output, "  call void @llvm.memset.p0.i64(ptr align 8 %root_frame, i8 0, i64 {}, i1 false)", count * 8).unwrap();
+            writeln!(output, "  call void @candle_rt_gc_add_frame(ptr %root_frame, i64 {count})").unwrap();
+        }
+    }
     for (value, &rooted) in roots.values.iter().enumerate() {
         if rooted {
+            if roots.frame_size != 0 {
+                writeln!(output, "  %rootv{value} = getelementptr ptr, ptr %root_frame, i64 {slot}").unwrap();
+                slot += 1;
+                continue;
+            }
             writeln!(output, "  %rootv{value} = alloca ptr, align 8").unwrap();
             writeln!(output, "  store ptr null, ptr %rootv{value}, align 8").unwrap();
             writeln!(
@@ -902,6 +977,11 @@ fn emit_function(
         }
     }
     for local in &function.locals {
+        if roots.frame_size != 0 && is_gc_reference(local.ty) {
+            writeln!(output, "  %local{} = getelementptr ptr, ptr %root_frame, i64 {slot}", local.id).unwrap();
+            slot += 1;
+            continue;
+        }
         writeln!(
             output,
             "  %local{} = alloca {}, align {}",
@@ -917,6 +997,7 @@ fn emit_function(
             }
         }
     }
+    debug_assert_eq!(slot, roots.frame_size);
     if function.generator_resume || function.generator_close || function.async_resume {
         for local in &function.locals {
             let is_async_owner = function.async_resume
@@ -1049,7 +1130,10 @@ fn emit_function(
     }
 
     let mut site = 0usize;
+    let mut fixed = fixed.function();
     for block in &function.blocks {
+        fixed.begin_block();
+        let range_guard = if list_checks { list_exception_exit(function, block) } else { None };
         writeln!(output, "bb{}:", block.id).unwrap();
         for instruction in &block.instructions {
             if let Instruction::ParallelSignal { signal, label } = instruction {
@@ -1065,7 +1149,9 @@ fn emit_function(
             if let Some(id) = native {
                 writeln!(output, "  call void @candle_dev_enter(i32 {id})").unwrap();
             }
-            emit_instruction(output, instruction, function, signatures, strings, site, pointer_align)?;
+            if !fixed.emit(output, instruction) {
+                emit_instruction(output, instruction, function, signatures, strings, site, pointer_align, inline_lists, list_checks, range_guard)?;
+            }
             if native.is_some() {
                 output.push_str("  call void @candle_dev_leave()\n");
             }
@@ -1110,7 +1196,7 @@ fn emit_function_value_thunk(output: &mut String, function: &Function, linkage: 
         output,
         "call {} @{}(",
         llvm_type(function.return_type),
-        llvm_symbol(native_function_name(&function.name))
+        native_abi::symbol(function)
     )
     .unwrap();
     for (index, parameter) in function.parameters.iter().enumerate() {

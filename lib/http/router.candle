@@ -1,0 +1,154 @@
+import http.headers;
+import http.request;
+import http.response;
+import http.static_file;
+import mime.registry;
+
+/// Passed to middleware and handlers for the lifetime of one request.
+final class HttpContext {
+    HttpServerRequest request;
+    HttpServerResponse response;
+    HttpContext(this.request, this.response);
+}
+
+/// A pre-split route. Literal segments rank above parameters on conflicting paths.
+final class HttpRoute {
+    String method;
+    String pattern;
+    final void Function(HttpContext) handler;
+    private List<String> segments = [];
+    int literals = 0;
+
+    HttpRoute(this.method, this.pattern, this.handler) {
+        if (this.method.isEmpty) { return; }
+        if (!this.pattern.startsWith("/") || !HttpSyntax.token(this.method)) {
+            throw HttpProtocolError(500, "Invalid route");
+        }
+        this.segments = this.pattern.split('/');
+        List<String> names = [];
+        for (int i = 0; i < this.segments.length; i++) {
+            String part = this.segments[i];
+            if (part.startsWith(":")) {
+                String key = part.substring(1, part.length);
+                if (!HttpSyntax.token(key) || names.indexOfText(key) >= 0) {
+                    throw HttpProtocolError(500, "Invalid parameter name");
+                }
+                names.add(key);
+            } else { this.literals++; }
+        }
+    }
+
+    bool matches(List<String> parts) {
+        if (this.segments.length != parts.length) { return false; }
+        for (int i = 0; i < parts.length; i++) {
+            if (this.segments[i].startsWith(":")) {
+                if (parts[i].isEmpty) { return false; }
+            } else if (this.segments[i] != parts[i]) { return false; }
+        }
+        return true;
+    }
+
+    void bindParams(List<String> parts, HttpFields params) {
+        for (int i = 0; i < parts.length; i++) {
+            String segment = this.segments[i];
+            if (segment.startsWith(":")) { params.add(segment.substring(1, segment.length), parts[i]); }
+        }
+    }
+
+    void invoke(HttpContext context) {
+        void Function(HttpContext) fn = this.handler;
+        fn(context);
+    }
+}
+
+/// Register routes and middleware before starting workers. A response ends the middleware chain.
+final class HttpRouter {
+    private List<HttpRoute> routes = [];
+    private List<HttpRoute> filters = [];
+
+    private List<HttpStatic> mounts = [];
+
+    /// Dynamic routes take priority over the longest matching static prefix.
+    void mount(String prefix, String directory, {int maxFileBytes = 16777216, MimeRegistry? registry = null}) {
+        HttpStatic mount = HttpStatic(prefix, directory, maxFileBytes);
+        mount.registry = registry;
+        this.mounts.add(mount);
+    }
+
+    void use(void Function(HttpContext) fn) {
+        this.filters.add(HttpRoute("", "", fn));
+    }
+
+    void on(String method, String path, void Function(HttpContext) fn) {
+        if (method.isEmpty) { throw HttpProtocolError(500, "Missing method"); }
+        this.routes.add(HttpRoute(method.toUpperCase(), path, fn));
+    }
+
+    void get(String path, void Function(HttpContext) fn) { this.on("GET", path, fn); }
+    void post(String path, void Function(HttpContext) fn) { this.on("POST", path, fn); }
+    void put(String path, void Function(HttpContext) fn) { this.on("PUT", path, fn); }
+    void patch(String path, void Function(HttpContext) fn) { this.on("PATCH", path, fn); }
+    void delete(String path, void Function(HttpContext) fn) { this.on("DELETE", path, fn); }
+    void head(String path, void Function(HttpContext) fn) { this.on("HEAD", path, fn); }
+    void options(String path, void Function(HttpContext) fn) { this.on("OPTIONS", path, fn); }
+
+    void dispatch(HttpContext ctx) {
+        String method = ctx.request.method;
+        String path = ctx.request.path;
+        List<String> parts = path.split('/');
+        int best = -1;
+        int rank = -1;
+        List<String> allow = [];
+        for (int i = 0; i < this.routes.length; i++) {
+            HttpRoute route = this.routes[i];
+            if (path != "*" && !route.matches(parts)) { continue; }
+            String verb = route.method;
+            if (allow.indexOfText(verb) < 0) { allow.add(verb); }
+            if (verb == "GET" && allow.indexOfText("HEAD") < 0) { allow.add("HEAD"); }
+            if (path == "*" || (verb != method && !(method == "HEAD" && verb == "GET"))) { continue; }
+            int score = route.literals * 2;
+            if (verb == method) { score++; }
+            if (score > rank) { best = i; rank = score; }
+        }
+        if (best >= 0) { this.routes[best].bindParams(parts, ctx.request.params); }
+        for (int i = 0; i < this.filters.length; i++) {
+            this.filters[i].invoke(ctx);
+            if (ctx.response.started) { return; }
+        }
+        if (best >= 0) {
+            this.routes[best].invoke(ctx);
+            return;
+        }
+        if (allow.length == 0 || path == "*") {
+            int selected = -1;
+            for (int i = 0; i < this.mounts.length; i++) {
+                if (path != "*" && !this.mounts[i].matches(path)) { continue; }
+                if (selected < 0 || this.mounts[i].prefix.length > this.mounts[selected].prefix.length) {
+                    selected = i;
+                }
+            }
+            if (selected >= 0) {
+                if (method == "GET" || method == "HEAD") {
+                    this.mounts[selected].send(ctx.request, ctx.response);
+                    return;
+                }
+                if (allow.indexOfText("GET") < 0) { allow.add("GET"); }
+                if (allow.indexOfText("HEAD") < 0) { allow.add("HEAD"); }
+            }
+        }
+        if (allow.length == 0 && path != "*") {
+            ctx.response.statusCode = 404;
+            ctx.response.text("Not Found");
+            return;
+        }
+        if (allow.indexOfText("OPTIONS") < 0) { allow.add("OPTIONS"); }
+        ctx.response.headers.set("Allow", allow.joinWith(", "));
+        if (method == "OPTIONS") {
+            ctx.response.statusCode = 204;
+            ctx.response.empty();
+        } else {
+            ctx.response.statusCode = 405;
+            ctx.response.text("Method Not Allowed");
+        }
+    }
+}

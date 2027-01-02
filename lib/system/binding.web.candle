@@ -1,0 +1,13 @@
+/// A browser or a standalone Wasm guest cannot inspect the host OS.
+String csys_info(int field) {
+    if (field == 0) { return "web"; }
+    if (field == 1) { return "wasm32"; }
+    return "";
+}
+int csys_uptime() => -1;
+bool csys_supported() => false;
+String csys_snapshot(int mask) => "";
+int csys_start(int intervalMs, int mask) => 0;
+int csys_process_start(int intervalMs) => 0;
+String csys_poll(int handle) => "";
+bool csys_close(int handle) => false;

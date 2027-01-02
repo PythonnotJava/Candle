@@ -1,0 +1,15 @@
+/// Compute a Fibonacci number on the microcontroller.
+/// @param n Zero-based index, from 0 through 90.
+/// @return The requested Fibonacci number.
+int fibonacci(int n) {
+    if (n < 0 || n > 90) { throw "Expected 0 to 90"; }
+    int a = 0;
+    int b = 1;
+    for (int i = 0; i < n; i++) {
+        int sum = a + b;
+        a = b;
+        b = sum;
+    }
+    return a;
+}
+export { fibonacci };

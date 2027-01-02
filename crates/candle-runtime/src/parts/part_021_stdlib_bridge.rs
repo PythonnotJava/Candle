@@ -43,7 +43,7 @@ fn std_list(items: Vec<String>, type_id: u32) -> *mut CandleObject {
     let mut heap = heap().lock().expect("Candle heap lock poisoned");
     let result = heap.allocate(
         ObjectPayload::List {
-            elements: Vec::with_capacity(items.len()),
+            elements: Vec::with_capacity(items.len()).into(),
             elements_are_references: true,
         },
         type_id,

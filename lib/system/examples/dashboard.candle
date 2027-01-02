@@ -1,0 +1,31 @@
+import system;
+
+/// Run a small dashboard. The same poll() can be used once per Grandeur frame.
+int main() {
+    if (!System.supported()) { print("OS monitoring unavailable"); return 0; }
+    print(System.os() + " " + System.version() + " " + System.architecture());
+    SystemMonitor monitor = SystemMonitor(intervalMs: 500);
+    int frames = 0;
+    for (int i = 0; i < 200 && frames < 3; i++) {
+        sleep(25);
+        SystemSnapshot? next = monitor.poll();
+        if (next == null) { continue; }
+        SystemSnapshot s = next!;
+        if (s.sequence == 1) {
+            print(s.cpu.name);
+            print(f"cores {s.cpu.physicalCores} / {s.cpu.logicalCores}");
+            print(f"RAM {s.memory.total} bytes, {s.interfaces.length} interfaces");
+            for (String missing in s.errors) { print("Unavailable " + missing); }
+            continue;
+        }
+        print(f"CPU {s.cpu.usage}% RAM {s.memory.usage}% processes {s.memory.processCount}");
+        for (Disk d in s.disks) {
+            if (d.readSpeed >= 0.0) {
+                print(f"{d.name} read {d.readSpeed} B/s write {d.writeSpeed} B/s");
+            }
+        }
+        frames++;
+    }
+    monitor.close();
+    return 0;
+}

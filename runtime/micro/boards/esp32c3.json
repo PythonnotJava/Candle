@@ -1,0 +1,29 @@
+{
+  "arch": "riscv32",
+  "platform": "esp-idf",
+  "os": "freertos",
+  "target": "esp32c3",
+  "triple": "riscv32-unknown-unknown-elf",
+  "flags": [
+    "-march=rv32imc",
+    "-mabi=ilp32"
+  ],
+  "flash": 4194304,
+  "ram": 409600,
+  "pool": 32768,
+  "roots": 256,
+  "stack": 8192,
+  "baud": 115200,
+  "peripherals": [
+    "clock",
+    "gpio",
+    "uart",
+    "pwm",
+    "i2c",
+    "spi",
+    "adc",
+    "rmt"
+  ],
+  "simulation_excludes":["adc","pixel"],
+  "emulator": "qemu-system-riscv32"
+}

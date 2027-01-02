@@ -1,0 +1,120 @@
+import typed_data;
+import tar.types;
+import tar.pax;
+
+/// Encode fixed-width tar fields and collect PAX overrides for the next member.
+final class TarHeader {
+    private String format;
+    private Uint8List block = Uint8List(512);
+    private StringBuffer extra = StringBuffer();
+
+    TarHeader(this.format);
+
+    private void extend(String key, String value) {
+        if (this.format != "pax") { throw TarError(key + " does not fit " + this.format); }
+        this.extra.write(TarPax.record(key, value));
+    }
+
+    /// Write the actual header after deciding which metadata needs extensions.
+    Uint8List extensions() => Uint8List.fromUtf8(this.extra.toString());
+
+    private void octal(int offset, int digits, int value) {
+        if (value < 0) { throw TarError("Negative tar field"); }
+        for (int i = offset + digits - 1; i >= offset; i--) {
+            this.block[i] = 48 + (value & 7);
+            value = value >> 3;
+        }
+        if (value != 0) { throw TarError("Tar numeric field overflow"); }
+    }
+
+    private void field(int offset, int width, Uint8List bytes) {
+        if (bytes.length > width) { throw TarError("Tar string field overflow", offset: offset); }
+        this.block.setRange(offset, offset + bytes.length, bytes);
+    }
+
+    private static bool ascii(Uint8List bytes) {
+        for (int i = 0; i < bytes.length; i++) {
+            if (bytes[i] > 127) { return false; }
+        }
+        return true;
+    }
+
+    /// Split on a slash only when both byte ranges fit. The prefix convention
+    /// stores the slash implicitly and cannot represent a trailing slash alone.
+    private void name(String value) {
+        Uint8List bytes = Uint8List.fromUtf8(value);
+        if (this.format != "pax" || TarHeader.ascii(bytes)) {
+            if (bytes.length <= 100) {
+                this.field(0, 100, bytes);
+                return;
+            }
+            if (this.format != "v7" && bytes.length <= 256) {
+                for (int i = bytes.length - 2; i >= bytes.length - 101; i--) {
+                    if (i > 0 && i <= 155 && bytes[i] == 47) {
+                        this.field(345, 155, Uint8List.sublistView(bytes, end: i));
+                        this.field(0, 100, Uint8List.sublistView(bytes, start: i + 1));
+                        return;
+                    }
+                }
+            }
+        }
+        this.extend("path", value);
+        this.field(0, 100, Uint8List.fromUtf8("PaxEntry"));
+    }
+
+    private void label(int offset, int width, String key, String value) {
+        if (value.isEmpty) { return; }
+        if (value.length > 16384) { throw TarError("Tar metadata field too long"); }
+        Uint8List bytes = Uint8List.fromUtf8(value);
+        for (int i = 0; i < bytes.length; i++) {
+            if (bytes[i] == 0) { throw TarError("NUL in tar metadata"); }
+        }
+        if (bytes.length > width || (this.format == "pax" && !TarHeader.ascii(bytes))) {
+            this.extend(key, value);
+        } else { this.field(offset, width, bytes); }
+    }
+
+    private void owner(int offset, String key, int value) {
+        if (value < 0) { throw TarError("Negative " + key); }
+        if (value > 2097151) {
+            this.extend(key, value.toString());
+            value = 0;
+        }
+        this.octal(offset, 7, value);
+    }
+
+    /// Complete the checksum only after all other header fields are present.
+    Uint8List build(String name, int flag, String link, int mode, int size, TarMetadata info) {
+        this.name(name);
+        this.octal(100, 7, mode);
+        this.owner(108, "uid", info.uid);
+        this.owner(116, "gid", info.gid);
+        this.octal(124, 11, size);
+        int mtime = info.mtime;
+        String stamp = info.timestamp;
+        if (!stamp.isEmpty) { mtime = TarPax.decimal(stamp, true); }
+        if (mtime < 0 || mtime > 8589934591 || stamp.contains(".")) {
+            this.extend("mtime", stamp.isEmpty ? mtime.toString() : stamp);
+            if (mtime < 0 || mtime > 8589934591) { mtime = 0; }
+        }
+        this.octal(136, 11, mtime);
+        this.block[156] = flag;
+        this.label(157, 100, "linkpath", link);
+        if (this.format == "v7") {
+            if (!info.user.isEmpty || !info.group.isEmpty) { throw TarError("V7 cannot store owner names"); }
+            if (flag == 48 || flag == 53) { this.block[156] = 0; }
+        } else {
+            this.field(257, 6, Uint8List.fromUtf8("ustar"));
+            this.block[263] = 48;
+            this.block[264] = 48;
+            this.label(265, 32, "uname", info.user);
+            this.label(297, 32, "gname", info.group);
+            this.octal(329, 7, 0);
+            this.octal(337, 7, 0);
+        }
+        int checksum = this.block.sum() + 256;
+        this.octal(148, 6, checksum);
+        this.block[155] = 32;
+        return this.block;
+    }
+}

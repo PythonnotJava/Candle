@@ -7,7 +7,7 @@ pub fn emit_wasm_llvm(
     name: &str,
     exports: &[String],
 ) -> Result<String, CodegenError> {
-    emit_module(module, name, "internal ", Some(exports), None)
+    emit_module(module, name, "internal ", Some(exports), None, Some("wasm32-unknown-emscripten"), false)
 }
 
 fn numeric(ty: CirType) -> bool {

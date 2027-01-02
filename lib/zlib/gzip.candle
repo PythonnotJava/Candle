@@ -1,0 +1,77 @@
+import zlib.types;
+import zlib.web_deflate;
+
+/// RFC 1952 member framing for the Web backend. The native codec uses zlib-rs.
+final class WebGzip {
+    /// A deterministic header, with no file name, timestamp or host information.
+    static List<int> header(int level) {
+        int extra = level == 9 ? 2 : (level == 1 ? 4 : 0);
+        return [31, 139, 8, 0, 0, 0, 0, 0, extra, 255];
+    }
+
+    private static void append32(List<int> bytes, int value) {
+        for (int i = 0; i < 4; i++) { bytes.add((value >> (i * 8)) & 255); }
+    }
+
+    /// Encode one member, appending CRC32 and ISIZE in little-endian order.
+    static List<int> encode(List<int> data, int level, int strategy) {
+        List<int> result = WebGzip.header(level);
+        List<int> payload = WebDeflate.encode(data, level, strategy);
+        for (int i = 0; i < payload.length; i++) { result.add(payload[i]); }
+        WebGzip.append32(result, WebDeflate.crc32(data, 0, data.length, 0));
+        WebGzip.append32(result, data.length);
+        return result;
+    }
+
+    private static int skipString(List<int> data, int at) {
+        when (at < data.length && data[at] != 0) { at++; }
+        if (at == data.length) { throw ZlibError("Unterminated gzip header string"); }
+        return at + 1;
+    }
+
+    /// Parse the optional extra, filename, comment and header checksum fields.
+    static int payloadStart(List<int> data, int start) {
+        if (data.length - start < 10 || data[start] != 31 || data[start + 1] != 139 ||
+            data[start + 2] != 8) { throw ZlibError("Invalid or truncated gzip header"); }
+        int flags = data[start + 3];
+        if ((flags & 224) != 0) { throw ZlibError("Reserved gzip header flags"); }
+        int at = start + 10;
+        if ((flags & 4) != 0) {
+            if (data.length - at < 2) { throw ZlibError("Missing gzip extra field length"); }
+            at = at + 2 + Bytes.readLE(data, at, 2);
+            if (at > data.length) { throw ZlibError("Truncated gzip extra field"); }
+        }
+        if ((flags & 8) != 0) { at = WebGzip.skipString(data, at); }
+        if ((flags & 16) != 0) { at = WebGzip.skipString(data, at); }
+        if ((flags & 2) != 0) {
+            if (data.length - at < 2 ||
+                Bytes.readLE(data, at, 2) != (WebDeflate.crc32(data, start, at, 0) & 65535)) {
+                throw ZlibError("Invalid gzip header CRC");
+            }
+            at += 2;
+        }
+        return at;
+    }
+
+    /// Accept consecutive independent members with a single output budget.
+    static List<int> decode(List<int> data, int maxOutput) {
+        List<int> output = [];
+        int pos = 0;
+        if (data.length == 0) { throw ZlibError("Missing gzip member"); }
+        when (pos < data.length) {
+            int start = WebGzip.payloadStart(data, pos);
+            if (data.length - start < 10) { throw ZlibError("Incomplete gzip member"); }
+            int before = output.length;
+            int end = WebDeflate.decode(data, start, output, maxOutput);
+            if (end <= start || data.length - end < 8) { throw ZlibError("Truncated gzip trailer"); }
+            if (Bytes.readLE(data, end, 4) != WebDeflate.crc32(output, before, output.length, 0)) {
+                throw ZlibError("Invalid gzip CRC32");
+            }
+            if (Bytes.readLE(data, end + 4, 4) != ((output.length - before) & 4294967295)) {
+                throw ZlibError("Invalid gzip uncompressed size");
+            }
+            pos = end + 8;
+        }
+        return output;
+    }
+}

@@ -1,0 +1,9 @@
+/// Shared native and interpreter boundary. One call returns an owned sample.
+ellipsis String csys_info(int field);
+ellipsis int csys_uptime();
+ellipsis bool csys_supported();
+ellipsis String csys_snapshot(int mask);
+ellipsis int csys_start(int intervalMs, int mask);
+ellipsis int csys_process_start(int intervalMs);
+ellipsis String csys_poll(int handle);
+ellipsis bool csys_close(int handle);

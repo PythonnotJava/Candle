@@ -26,15 +26,30 @@ struct Lifted<'a> {
 }
 
 pub fn lift_lambdas(unit: &CompilationUnit) -> Result<CompilationUnit, LambdaError> {
+    lift_with_elements(unit, &HashMap::new())
+}
+
+/// A specialized container may implement its indexer on an inherited carrier
+/// type. Keep the logical result in callbacks until numerical lowering.
+pub fn lift_with_elements(
+    unit: &CompilationUnit, elements: &HashMap<String,TypeRef>,
+) -> Result<CompilationUnit, LambdaError> {
     // Monomorphization has resolved class method signatures. Use their actual
     // return types when lifting callbacks such as `i => values._get_flat(i)`.
     let mut methods = HashMap::new();
     for decl in &unit.declarations {
+        if let Declaration::Function(f) = decl {
+            if f.type_parameters.is_empty() {
+                methods.insert(("", f.name.text.as_str()), MethodResult {
+                    ty: &f.return_type, operator: false,
+                });
+            }
+        }
         if let Declaration::Class(class) = decl {
             if class.type_parameters.is_empty() {
                 for method in &class.methods {
                     let f = &method.function;
-                    if f.type_parameters.is_empty() && f.mode == FunctionMode::Sync {
+                    if f.type_parameters.is_empty() && matches!(f.mode, FunctionMode::Sync | FunctionMode::Async) {
                         methods.insert(
                             (class.name.text.as_str(), f.name.text.as_str()),
                             MethodResult {
@@ -48,6 +63,11 @@ pub fn lift_lambdas(unit: &CompilationUnit) -> Result<CompilationUnit, LambdaErr
                     }
                 }
             }
+        }
+    }
+    for (name, ty) in elements {
+        for member in ["__get__", "get", "getFlat"] {
+            methods.insert((name.as_str(), member), MethodResult { ty, operator: member == "__get__" });
         }
     }
     let mut unit = unit.clone();
@@ -1467,6 +1487,12 @@ fn expr_type_with_methods(
             Some(ty)
         }
         Expression::Assignment { target, .. } => infer(target),
+        Expression::Index { object, .. } | Expression::SafeIndex { object, .. } => {
+            let owner = infer(object)?;
+            let mut result = methods?.get(&(owner.name.text.as_str(), "__get__"))?.ty.clone();
+            result.nullable |= matches!(expression, Expression::SafeIndex {..});
+            Some(result)
+        }
         Expression::Binary {
             left,
             operator,
@@ -1562,10 +1588,25 @@ fn expr_type_with_methods(
                 {
                     return Some(ty.ty.clone());
                 }
+                // AtomicInt lives in the semantic prelude, so there is no
+                // method declaration for the closure converter to consult.
+                if owner == "AtomicInt" {
+                    return Some(primitive(match member.text.as_str() {
+                        "load" | "fetchAdd" => "int",
+                        "compareAndSwap" => "bool",
+                        "store" | "add" | "subtract" => "void",
+                        _ => return None,
+                    }));
+                }
                 // Numeric extensions such as x.sqrt() preserve the receiver type.
                 receiver
             }
             Expression::Name(name) => {
+                if !env.contains_key(&name.text) {
+                    if let Some(result) = methods.and_then(|m| m.get(&("", name.text.as_str()))) {
+                        return Some(result.ty.clone());
+                    }
+                }
                 if let (Some(table), Some(receiver)) = (methods, env.get(&name.text)) {
                     if let Some(result) = table
                         .get(&(receiver.name.text.as_str(), "__call__"))

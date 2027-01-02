@@ -1,0 +1,4 @@
+/// Invalid inputs, unavailable providers and failed authentication.
+class CryptoError inherit Exception {
+    CryptoError(String message) : super(message);
+}

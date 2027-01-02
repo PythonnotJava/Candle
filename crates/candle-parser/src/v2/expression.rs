@@ -622,6 +622,13 @@ impl ExpressionParser<'_, '_> {
                 span: token.span,
             }),
             Err(_) => {
+                // Keep the upper half of Uint64 unresolved until the SDK type is
+                // known. This internal name cannot be written as an identifier.
+                if let Ok(n) = self.text(token.span).replace('_', "").parse::<u64>() {
+                    return Some(Expression::Name(candle_ast::Name {
+                        text: format!("$uint64:{n}"), span: token.span,
+                    }));
+                }
                 self.diagnostics.push(Diagnostic::error(
                     "P0060",
                     token.span,
@@ -633,7 +640,26 @@ impl ExpressionParser<'_, '_> {
     }
 
     fn float_literal(&mut self, token: Token) -> Option<Expression> {
-        match self.text(token.span).replace('_', "").parse() {
+        let literal = self.text(token.span).replace('_', "");
+        match literal.parse::<f64>() {
+            Ok(value) if !value.is_finite() => {
+                self.diagnostics.push(Diagnostic::error(
+                    "P0061",
+                    token.span,
+                    "floating-point literal exceeds the finite `double` range",
+                ));
+                None
+            }
+            Ok(0.0) if literal.bytes().take_while(|&b| !matches!(b, b'e' | b'E'))
+                .any(|b| matches!(b, b'1'..=b'9')) =>
+            {
+                self.diagnostics.push(Diagnostic::error(
+                    "P0061",
+                    token.span,
+                    "nonzero floating-point literal is too small to represent as `double`",
+                ));
+                None
+            }
             Ok(value) => Some(Expression::Float {
                 value,
                 span: token.span,

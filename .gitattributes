@@ -3,3 +3,4 @@
 *.deflate binary
 *.zip binary
 *.bin binary
+*.rom binary

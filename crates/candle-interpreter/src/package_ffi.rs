@@ -130,7 +130,11 @@ pub(super) fn call(
         };
     }
     candle_typed_data::typed_data_abi!(bind);
+    candle_typed_data::panum_abi!(bind);
     candle_zlib::zlib_abi!(bind);
+    candle_crypto::crypto_abi!(bind);
+    use candle_stdlib::{system, system_process};
+    candle_stdlib::system_abi!(bind);
     candle_wasm::wasm_abi!(bind);
     None
 }

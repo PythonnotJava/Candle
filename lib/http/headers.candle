@@ -1,0 +1,218 @@
+/// HTTP 解析失败。只将状态码及其标准短语发给远端，message 留作本机诊断。
+final class HttpProtocolError {
+    int status;
+    String message;
+    HttpProtocolError(this.status, this.message);
+}
+
+/// Shared wire rules. Raw strings represent one byte per scalar until UTF-8 decoding.
+final class HttpSyntax {
+    static bool token(String s) {
+        if (s.isEmpty) { return false; }
+        for (int i = 0; i < s.length; i++) {
+            int c = ord(s[i]);
+            if ((c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122)) { continue; }
+            if (!"!#$%&'*+-.^_|~".contains(s.charAt(i)) && c != 96) { return false; }
+        }
+        return true;
+    }
+
+    static bool fieldValue(String s) {
+        for (int i = 0; i < s.length; i++) {
+            int c = ord(s[i]);
+            if ((c < 32 && c != 9) || c == 127) { return false; }
+        }
+        return true;
+    }
+
+    /// Decimal lengths and hexadecimal chunk sizes use an explicit bound before multiplication.
+    static int number(String s, int base, int maximum) {
+        if (s.isEmpty) { throw HttpProtocolError(400, "Missing number"); }
+        int value = 0;
+        for (int i = 0; i < s.length; i++) {
+            int code = ord(s[i]);
+            int digit = -1;
+            if (code >= 48 && code <= 57) { digit = code - 48; }
+            if (code >= 65 && code <= 70) { digit = code - 55; }
+            if (code >= 97 && code <= 102) { digit = code - 87; }
+            if (digit < 0 || digit >= base) { throw HttpProtocolError(400, "Invalid number"); }
+            if (digit > maximum || value > (maximum - digit) ~/ base) {
+                throw HttpProtocolError(413, "Body limit exceeded");
+            }
+            value = value * base + digit;
+        }
+        return value;
+    }
+
+    static String hex(int value) {
+        String digits = "0123456789abcdef";
+        if (value == 0) { return "0"; }
+        String out = "";
+        when (value > 0) {
+            out = digits.charAt(value % 16) + out;
+            value = value ~/ 16;
+        }
+        return out;
+    }
+
+    /// Percent-decode exactly once. Plus is literal in paths and space in form fields.
+    static String decode(String value, bool path) {
+        List<int> bytes = [];
+        for (int i = 0; i < value.length; i++) {
+            int b = ord(value[i]);
+            if (b == 37) {
+                if (i + 2 >= value.length) { throw HttpProtocolError(400, "Truncated escape"); }
+                b = HttpSyntax.number(value.substring(i + 1, i + 3), 16, 255);
+                if (path && b == 47) { throw HttpProtocolError(400, "Encoded path separator"); }
+                i += 2;
+            } else if (!path && b == 43) { b = 32; }
+            if (b > 255 || (path && (b < 32 || b == 92 || b == 127))) {
+                throw HttpProtocolError(400, "Invalid path character");
+            }
+            bytes.add(b);
+        }
+        if (!Utf8.isValid(bytes)) { throw HttpProtocolError(400, "Invalid UTF-8"); }
+        return Utf8.decode(bytes);
+    }
+
+    /// Split parameters without treating a semicolon inside a quoted value as a separator.
+    static List<String> parameters(String input) {
+        List<String> fields = [];
+        bool quoted = false;
+        int start = 0;
+        for (int i = 0; i < input.length; i++) {
+            int c = ord(input[i]);
+            if (quoted && c == 92) { i++; continue; }
+            if (c == 34) { quoted = !quoted; }
+            if (c == 59 && !quoted) {
+                fields.add(input.substring(start, i).trim());
+                start = i + 1;
+            }
+        }
+        if (quoted) { throw HttpProtocolError(400, "Unclosed quote"); }
+        fields.add(input.substring(start, input.length).trim());
+        return fields;
+    }
+
+    static String parameter(List<String> fields, String name) {
+        for (int i = 1; i < fields.length; i++) {
+            String pair = fields[i];
+            int eq = pair.indexOf("=");
+            if (eq < 1 || pair.substring(0, eq).trim().toLowerCase() != name) { continue; }
+            String s = pair.substring(eq + 1, pair.length).trim();
+            if (s.length >= 2 && ord(s[0]) == 34 && ord(s[s.length - 1]) == 34) {
+                StringBuffer out = StringBuffer();
+                for (int k = 1; k < s.length - 1; k++) {
+                    if (ord(s[k]) == 92) { k++; }
+                    out.writeChar(s[k]);
+                }
+                return out.toString();
+            }
+            return s;
+        }
+        return "";
+    }
+}
+
+/// 有序多值字段。查询和表单键区分大小写；HTTP 头使用 HttpHeaders。
+class HttpFields {
+    private List<String> names = [];
+    private List<String> values = [];
+
+    int count() => this.names.length;
+    String nameAt(int i) => this.names[i];
+    String valueAt(int i) => this.values[i];
+
+    void add(String name, String value) {
+        this.names.add(name);
+        this.values.add(value);
+    }
+
+    String get(String name, {String fallback = ""}) {
+        int i = this.names.indexOfText(name);
+        if (i < 0) { return fallback; }
+        return this.values[i];
+    }
+
+    bool has(String name) => this.names.indexOfText(name) >= 0;
+
+    List<String> all(String name) {
+        List<String> out = [];
+        for (int i = 0; i < this.names.length; i++) {
+            if (this.names[i] == name) { out.add(this.values[i]); }
+        }
+        return out;
+    }
+
+    /// Parse an application/x-www-form-urlencoded byte string with bounded field count.
+    static HttpFields parse(String raw, {int limit = 512}) {
+        HttpFields out = HttpFields();
+        int start = 0;
+        for (int i = 0; i <= raw.length; i++) {
+            if (i < raw.length && ord(raw[i]) != 38) { continue; }
+            if (i > start) {
+                if (out.count() >= limit) { throw HttpProtocolError(413, "Too many fields"); }
+                String pair = raw.substring(start, i);
+                int sep = pair.indexOf("=");
+                if (sep < 0) { out.add(HttpSyntax.decode(pair, false), ""); }
+                else {
+                    out.add(HttpSyntax.decode(pair.substring(0, sep), false),
+                        HttpSyntax.decode(pair.substring(sep + 1, pair.length), false));
+                }
+            }
+            start = i + 1;
+        }
+        return out;
+    }
+}
+
+/// HTTP 字段名忽略大小写。add 保留重复行（尤其是 Set-Cookie），set 替换全部同名行。
+final class HttpHeaders {
+    private HttpFields fields = HttpFields();
+
+    int count() => this.fields.count();
+    String nameAt(int i) => this.fields.nameAt(i);
+    String valueAt(int i) => this.fields.valueAt(i);
+    String get(String name) => this.fields.get(name.toLowerCase());
+    bool has(String name) => this.fields.has(name.toLowerCase());
+    List<String> all(String name) => this.fields.all(name.toLowerCase());
+
+    void add(String name, String value) {
+        if (!HttpSyntax.token(name) || !HttpSyntax.fieldValue(value)) {
+            throw HttpProtocolError(400, "Invalid header");
+        }
+        this.fields.add(name.toLowerCase(), value);
+    }
+
+    void set(String name, String value) {
+        String key = name.toLowerCase();
+        if (!HttpSyntax.token(key) || !HttpSyntax.fieldValue(value)) {
+            throw HttpProtocolError(400, "Invalid header");
+        }
+        if (this.fields.has(key)) {
+            HttpFields fresh = HttpFields();
+            for (int i = 0; i < this.count(); i++) {
+                if (this.nameAt(i) != key) { fresh.add(this.nameAt(i), this.valueAt(i)); }
+            }
+            this.fields = fresh;
+        }
+        this.fields.add(key, value);
+    }
+
+    bool hasToken(String name, String token) {
+        List<String> rows = this.all(name);
+        for (int i = 0; i < rows.length; i++) {
+            List<String> items = rows[i].split(',');
+            for (int j = 0; j < items.length; j++) {
+                if (items[j].trim().toLowerCase() == token.toLowerCase()) { return true; }
+            }
+        }
+        return false;
+    }
+
+    void parseLine(String line) {
+        int colon = line.indexOf(":");
+        if (colon < 1 || !HttpSyntax.fieldValue(line)) { throw HttpProtocolError(400, "Malformed header"); }
+        this.add(line.substring(0, colon), line.substring(colon + 1, line.length).trim());
+    }
+}

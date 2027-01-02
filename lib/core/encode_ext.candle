@@ -76,6 +76,7 @@ class Encode {
         return hashHmacSha256(key, message);
     }
 
+    /// 使用系统随机源生成 UUID v4。随机源不可用时返回空串。
     static String uuid() {
         return uuid4();
     }

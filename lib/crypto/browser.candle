@@ -1,0 +1,8 @@
+/// Browser imports are only bundled when a crypto operation is reachable.
+ellipsis bool ccw_ready();
+ellipsis bool ccw_layout(Object sample);
+ellipsis bool ccw_random(Object target, int length);
+ellipsis String ccw_start(String op, Object data, int start, int len,
+    Object key, int ka, int kl, Object param, int pa, int pl, Object extra, int ea, int el,
+    int length, int rounds);
+ellipsis bool ccw_take(String id, Object target, int length);

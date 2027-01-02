@@ -349,14 +349,16 @@ impl<'a> Interpreter<'a, '_> {fn evaluate(&mut self, expression: &Expression) ->
                         _ => {}
                     }
                 }
-                if let Some(getter) = self.find_extension_getter(&evaluated, &member.text) {
+                if let Some((owner, getter)) = self.find_extension_getter(object, &evaluated, &member.text) {
                     let expression = getter
                         .initializer
                         .as_ref()
                         .ok_or_else(|| RuntimeError::new("reflect getter has no expression"))?;
                     self.push_scope();
                     self.define("this", evaluated.clone(), false)?;
+                    self.current_class.push(Some(owner.to_owned()));
                     let result = self.evaluate(expression);
+                    self.current_class.pop();
                     self.pop_scope();
                     return result;
                 }
@@ -1118,7 +1120,7 @@ impl<'a> Interpreter<'a, '_> {fn evaluate(&mut self, expression: &Expression) ->
                                 }
                             }
                         }
-                        if let Some(method) = self.find_extension_method(&receiver, &member.text) {
+                        if let Some(method) = self.find_extension_method(object, &receiver, &member.text) {
                             return self.call_extension_method(method, receiver, arguments);
                         }
                         if let Value::Object(id) = receiver {

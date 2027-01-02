@@ -1,6 +1,7 @@
 mod ast_dump;
 mod cir_dump;
 mod devtools;
+mod fixed;
 mod mcp;
 mod native_cache;
 mod packages;
@@ -15,11 +16,9 @@ use std::{
 
 use candle_bind::bind_calls;
 use candle_cir::{format_module, lower};
-use candle_codegen_llvm::{ProbeMode, emit_executable_llvm, emit_llvm};
+use candle_codegen_llvm::{ProbeMode, emit_native_llvm, emit_llvm};
 use candle_diagnostics::Severity;
-use candle_generics::monomorphize;
 use candle_interpreter::execute_program_with_plugins;
-use candle_lambda::lift_lambdas;
 use candle_lexer::lex;
 use candle_modules::load_with_sdk as load_modules;
 use candle_parser::parse;
@@ -184,7 +183,7 @@ fn run_command(args: Vec<String>) -> Result<i32, String> {
         let sdk = workspace_root();
         let graph = load_modules(&input, &sdk)?;
         let sources = packages::Sources::capture(&graph, &sdk);
-        let (_, unit, _) = frontend_from_graph(graph, serve, true, None)?;
+        let (_, unit, _) = frontend_from_graph(graph, serve, true, None, false)?;
         let plugins = sources.resolve(&sdk, Renderer::Auto, true, Vec::new())?.plugins;
         program_args.insert(0, input);
         let code = execute_program_with_plugins(&unit, &program_args, &plugins)
@@ -490,7 +489,7 @@ fn build_native(
     let toolchain = native_toolchain()?;
     let object = native_cache::compile(
         &toolchain, source_path, &ll_path, &object_path, profile, serve, |graph, package_externals| {
-            let (source, unit, cacheable) = frontend_from_graph(graph, serve, true, None)?;
+            let (source, unit, cacheable) = frontend_from_graph(graph, serve, true, None, false)?;
             let mut module = lower(&unit)
                 .map_err(|error| format!("CIR lowering failed: {}", error.message))?;
             // Only prune an executable after all diagnostics are collected.
@@ -500,14 +499,15 @@ fn build_native(
                 candle_cir::prune_native(&mut module);
             }
             renderer.validate(&module)?;
-            let llvm = match (probes, profile) {
-                (Some(mode), _) => candle_codegen_llvm::emit_profile_llvm(&module, source.name(), mode),
-                (None, BuildProfile::Release) => emit_executable_llvm(&module, source.name()),
-                (None, BuildProfile::Debug) => emit_llvm(&module, source.name()),
-            }.map_err(|error| format!("LLVM code generation failed: {}", error.message))?;
             let wasm = module.functions.iter().any(|f| {
                 f.is_external && candle_interpreter::is_wasm_primitive(&f.name)
             });
+            let triple = toolchain.effective_triple();
+            let llvm = if profile == BuildProfile::Release && probes.is_none() && !wasm {
+                candle_codegen_llvm::emit_native_release_llvm(&module, source.name(), triple.as_deref())
+            } else {
+                emit_native_llvm(&module, source.name(), profile == BuildProfile::Release, probes, triple.as_deref())
+            }.map_err(|error| format!("LLVM code generation failed: {}", error.message))?;
             Ok(native_cache::Generated {
                 llvm, wasm,
                 symbols: module.functions.iter().filter(|f| f.is_external).map(|f| f.name.clone()).collect(), cacheable,
@@ -529,7 +529,7 @@ fn build_native(
 }
 
 fn frontend(path: &str, serve: bool) -> Result<(SourceFile, candle_ast::CompilationUnit), String> {
-    frontend_for_target(path, serve, true, None)
+    frontend_for_target(path, serve, true, None, false)
 }
 
 fn frontend_for_target(
@@ -537,13 +537,14 @@ fn frontend_for_target(
     serve: bool,
     executable: bool,
     packages: Option<&mut web::Packages>,
+    wasm: bool,
 ) -> Result<(SourceFile, candle_ast::CompilationUnit), String> {
-    let graph = if packages.is_some() {
+    let graph = if wasm {
         candle_modules::load_web_with_sdk(path, &workspace_root())?
     } else {
         load_modules(path, &workspace_root())?
     };
-    let (source, unit, _) = frontend_from_graph(graph, serve, executable, packages)?;
+    let (source, unit, _) = frontend_from_graph(graph, serve, executable, packages, wasm)?;
     Ok((source, unit))
 }
 
@@ -552,6 +553,7 @@ fn frontend_from_graph(
     serve: bool,
     executable: bool,
     packages: Option<&mut web::Packages>,
+    wasm: bool,
 ) -> Result<(SourceFile, candle_ast::CompilationUnit, bool), String> {
     for diagnostic in &graph.diagnostics {
         if let Some(source) = graph.source(diagnostic.primary.span.file) {
@@ -569,16 +571,11 @@ fn frontend_from_graph(
         .map_err(|error| format!("type alias expansion failed: {}", error.message))?;
     let web_adapter = web::compute::prepare(&graph, &mut unit)?;
     let generated = mcp::prepare(&graph, &mut unit, serve)?;
-    let unit = monomorphize(&unit)
-        .map_err(|error| format!("generic monomorphization failed: {}", error.message))?;
-    let unit =
-        lift_lambdas(&unit).map_err(|error| format!("Lambda lifting failed: {}", error.message))?;
-    let unit = monomorphize(&unit).map_err(|error| {
-        format!(
-            "post-Lambda generic monomorphization failed: {}",
-            error.message
-        )
-    })?;
+    let fixed = fixed::Plan::new(&graph, &unit, wasm || cfg!(target_pointer_width = "32"));
+    let unit = fixed.specialize(&unit)?;
+    let unit = fixed.lift(&unit)?;
+    let mut unit = fixed.specialize(&unit)?;
+    fixed.lower(&graph, &mut unit)?;
     let mut unit =
         bind_calls(&unit).map_err(|error| format!("call binding failed: {}", error.message))?;
     let semantic = check_module_and_lower(&mut unit, executable);

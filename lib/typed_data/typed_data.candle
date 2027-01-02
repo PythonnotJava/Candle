@@ -4,8 +4,11 @@ import typed_data.byte_data;
 import typed_data.builder;
 import typed_data.vectors;
 import typed_data.vector_lists;
+import typed_data.fixed;
+import typed_data.half;
 
-export { ByteBuffer, TypedData, Endian, BytesBuilder, ByteData, Int8List, Uint8List, Uint8ClampedList, Int16List, Uint16List, Int32List, Uint32List, Int64List, Uint64List, Float32List, Float64List, Float32x4List, Float64x2List, Float64x4List, Int32x4List, Float32x4, Float64x2, Float64x4, Int32x4 };
+export { Int8, Uint8, Int16, Uint16, Int32, Uint32, Int64, Uint64, Float16, BFloat16, Float32, Float64, IntPtr, UintPtr,
+    Float16List, BFloat16List, ByteBuffer, TypedData, Endian, BytesBuilder, ByteData, Int8List, Uint8List, Uint8ClampedList, Int16List, Uint16List, Int32List, Uint32List, Int64List, Uint64List, Float32List, Float64List, Float32x4List, Float64x2List, Float64x4List, Int32x4List, Float32x4, Float64x2, Float64x4, Int32x4 };
 
 /// Type-specific zero-copy accessors on an existing byte buffer.
 reflect ByteBuffer {

@@ -4,6 +4,7 @@ impl Heap {
         // managed object count reaches its collection threshold.
         if self.stress || self.objects.len() >= self.next_collection
             || self.array_bytes_since_gc >= 64 * 1024 * 1024
+            || LIST_GROWTH.load(Ordering::Relaxed) >= LIST_GC_THRESHOLD
         {
             if !parallel_region_active() {
                 // SAFETY: outside a parallel region, generated code publishes
@@ -192,7 +193,7 @@ impl Heap {
                 elements_are_references,
             } => {
                 if *elements_are_references {
-                    for value in elements {
+                    for value in elements.iter() {
                         worklist.push(*value as usize as *mut CandleObject);
                     }
                 }
@@ -222,7 +223,7 @@ impl Heap {
             } => {
                 for (index, value) in fields.iter().enumerate() {
                     if index < 64 && (reference_mask & (1u64 << index)) != 0 {
-                        worklist.push(*value as usize as *mut CandleObject);
+                        worklist.push(value.load(Ordering::Acquire) as usize as *mut CandleObject);
                     }
                 }
             }
@@ -234,6 +235,7 @@ impl Heap {
         #[cfg(feature = "devtools")]
         let started = devtools::now();
         self.array_bytes_since_gc = 0;
+        LIST_GROWTH.store(0, Ordering::Relaxed);
         for index in 0..self.parallel_errors.len() {
             let object = self.parallel_errors[index] as *mut CandleObject;
             unsafe { self.mark_object(object) };
@@ -277,6 +279,9 @@ impl Heap {
         }
 
         let before = self.objects.len();
+        // Invalidate validated address-to-slot mappings before any address
+        // becomes available for reuse. Mutators park for the whole sweep.
+        FIELD_EPOCH.fetch_add(1, Ordering::AcqRel);
         self.objects.retain(|address| {
             let object = *address as *mut CandleObject;
             // SAFETY: all entries in objects originate from Box::into_raw.

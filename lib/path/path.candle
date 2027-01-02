@@ -1,0 +1,38 @@
+import path.context;
+import path.parts;
+import path.platform;
+
+export { Path, PathContext, PathError };
+
+/// Pure lexical paths. Explicit contexts work on every target.
+final class Path {
+    static final PathContext windows = PathContext("windows");
+    static final PathContext posix = PathContext("posix");
+    static final PathContext url = PathContext("url");
+    static final PathContext current = PathContext(PathPlatform.style());
+
+    static String separator() => Path.current.separator;
+    static String rootPrefix(String path) => Path.current.rootPrefix(path);
+    static bool isAbsolute(String path) => Path.current.isAbsolute(path);
+    static bool isRooted(String path) => Path.current.isRooted(path);
+    static bool isRoot(String path) => Path.current.isRoot(path);
+    static String commonPath(List<String> paths) => Path.current.commonPath(paths);
+    static bool isRelative(String path) => Path.current.isRelative(path);
+    static String normalize(String path) => Path.current.normalize(path);
+    static String join(String left, String right) => Path.current.join(left, right);
+    static String joinAll(List<String> paths) => Path.current.joinAll(paths);
+    static String resolve(String base, String reference) => Path.current.resolve(base, reference);
+    static String absolute(String path, {String base = ""}) => Path.current.absolute(path, base: base);
+    static List<String> split(String path) => Path.current.split(path);
+    static String basename(String path) => Path.current.basename(path);
+    static String dirname(String path) => Path.current.dirname(path);
+    static String extension(String path, {int levels = 1}) => Path.current.extension(path, levels: levels);
+    static String basenameWithoutExtension(String path, {int levels = 1}) => Path.current.basenameWithoutExtension(path, levels: levels);
+    static String setExtension(String path, String ext, {int levels = 1}) => Path.current.setExtension(path, ext, levels: levels);
+    static String withoutExtension(String path, {int levels = 1}) => Path.current.withoutExtension(path, levels: levels);
+    static bool equals(String left, String right) => Path.current.equals(left, right);
+    static bool isWithin(String parent, String child) => Path.current.isWithin(parent, child);
+    static String relative(String path, {String from = "."}) => Path.current.relative(path, from: from);
+    static String toUri(String path) => Path.current.toUri(path);
+    static String fromUri(String uri) => Path.current.fromUri(uri);
+}

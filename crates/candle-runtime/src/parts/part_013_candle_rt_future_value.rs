@@ -713,7 +713,7 @@ pub extern "C" fn candle_rt_object_new(
 ) -> *mut CandleObject {
     heap().lock().expect("Candle heap lock poisoned").allocate(
         ObjectPayload::Instance {
-            fields: Slots::zeroed(field_count),
+            fields: (0..field_count).map(|_| FieldWord::new(0)).collect(),
             reference_mask,
         },
         type_id,
@@ -765,68 +765,57 @@ pub unsafe extern "C" fn candle_rt_object_set_ref(
     set_instance_field(object, index, value as usize as u64);
 }
 
-fn instance_field(object: *mut CandleObject, index: usize) -> Option<u64> {
-    if object.is_null() {
-        return None;
-    }
-    let heap = heap().lock().expect("Candle heap lock poisoned");
-    if !heap.object_set.contains(&(object as usize)) {
-        return None;
-    }
-    match &unsafe { &*object }.payload {
-        ObjectPayload::Instance { fields, .. } => fields.get(index).copied(),
-        ObjectPayload::String(_)
-        | ObjectPayload::Type { .. }
-        | ObjectPayload::Boxed { .. }
-        | ObjectPayload::List { .. }
-        | ObjectPayload::ListIterator { .. }
-        | ObjectPayload::StringIterator { .. }
-        | ObjectPayload::Generator(_)
-        | ObjectPayload::Stream(_)
-        | ObjectPayload::Future(_)
-        | ObjectPayload::Set { .. }
-        | ObjectPayload::Map { .. }
-        | ObjectPayload::Closure { .. }
-        | ObjectPayload::Cell { .. }
-        | ObjectPayload::HttpResponse { .. }
-        | ObjectPayload::FileHandle { .. }
-        | ObjectPayload::AtomicInt { .. }
-        | ObjectPayload::NativeResource(_) | ObjectPayload::NativeBytes(_) | ObjectPayload::Array(_) => None,
-    }
+// Each worker remembers a bounded number of validated field slices. Owning
+// the slice keeps cached storage valid across shutdown. Epoch checks prevent
+// stale hits after GC, including allocator reuse of an object's address.
+// Cached slices store only words. They are never GC roots.
+static FIELD_EPOCH: AtomicUsize = AtomicUsize::new(1);
+struct FieldEntry {
+    epoch: usize,
+    address: usize,
+    slots: InstanceFields,
+}
+thread_local! {
+    static FIELD_CACHE: std::cell::RefCell<[Option<FieldEntry>; 32]> =
+        const { std::cell::RefCell::new([const { None }; 32]) };
 }
 
-fn set_instance_field(object: *mut CandleObject, index: usize, value: u64) {
-    if object.is_null() {
-        return;
-    }
-    let heap = heap().lock().expect("Candle heap lock poisoned");
-    if !heap.object_set.contains(&(object as usize)) {
-        return;
-    }
-    match &mut unsafe { &mut *object }.payload {
-        ObjectPayload::Instance { fields, .. } => {
-            if let Some(field) = fields.get_mut(index) {
-                *field = value;
+#[inline(always)]
+fn with_field<T>(object: *mut CandleObject, index: usize, op: impl FnOnce(&FieldWord) -> T) -> Option<T> {
+    if object.is_null() { return None; }
+    let address = object as usize;
+    FIELD_CACHE.with(|cache| {
+        let mut entries = cache.borrow_mut();
+        let slot = &mut entries[((address >> 4) ^ (address >> 10)) & 31];
+        let epoch = FIELD_EPOCH.load(Ordering::Acquire);
+        if let Some(hit) = slot.as_ref() {
+            if hit.address == address && hit.epoch == epoch {
+                return hit.slots.get(index).map(op);
             }
         }
-        ObjectPayload::String(_)
-        | ObjectPayload::Type { .. }
-        | ObjectPayload::Boxed { .. }
-        | ObjectPayload::List { .. }
-        | ObjectPayload::ListIterator { .. }
-        | ObjectPayload::StringIterator { .. }
-        | ObjectPayload::Generator(_)
-        | ObjectPayload::Stream(_)
-        | ObjectPayload::Future(_)
-        | ObjectPayload::Set { .. }
-        | ObjectPayload::Map { .. }
-        | ObjectPayload::Closure { .. }
-        | ObjectPayload::Cell { .. }
-        | ObjectPayload::HttpResponse { .. }
-        | ObjectPayload::FileHandle { .. }
-        | ObjectPayload::AtomicInt { .. }
-        | ObjectPayload::NativeResource(_) | ObjectPayload::NativeBytes(_) | ObjectPayload::Array(_) => {}
-    }
+        let guard = heap().lock().expect("Candle heap lock poisoned");
+        if !guard.object_set.contains(&address) { return None; }
+        // SAFETY: membership and object lifetime are protected by guard.
+        let ObjectPayload::Instance { fields, .. } = &unsafe { &*object }.payload else { return None };
+        if fields.len() <= 256 {
+            *slot = Some(FieldEntry {
+                epoch: FIELD_EPOCH.load(Ordering::Acquire),
+                address,
+                slots: fields.clone(),
+            });
+        }
+        fields.get(index).map(op)
+    })
+}
+
+#[inline]
+fn instance_field(object: *mut CandleObject, index: usize) -> Option<u64> {
+    with_field(object, index, |field| field.load(Ordering::Acquire))
+}
+
+#[inline]
+fn set_instance_field(object: *mut CandleObject, index: usize, value: u64) {
+    with_field(object, index, |field| field.store(value, Ordering::Release));
 }
 
 #[unsafe(no_mangle)]
@@ -1002,12 +991,7 @@ pub extern "C" fn candle_rt_ord(value: u32) -> i64 {
     value as i64
 }
 
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn candle_rt_gc_add_root(slot: *mut *mut CandleObject) {
-    if slot.is_null() {
-        return;
-    }
-    let address = slot as usize;
+fn with_registration_roots(action: impl FnOnce(&mut Vec<usize>)) {
     if IN_WORKER.get() {
         WORKER_ROOTS.with(|local| {
             let mut local = local.borrow_mut();
@@ -1016,17 +1000,57 @@ pub unsafe extern "C" fn candle_rt_gc_add_root(slot: *mut *mut CandleObject) {
                 heap().lock().unwrap().worker_roots.push(Arc::clone(&stack));
                 stack
             });
-            let mut slots = stack.lock().unwrap();
+            action(&mut stack.lock().unwrap());
+        });
+    } else {
+        action(&mut heap().lock().expect("Candle heap lock poisoned").roots);
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn candle_rt_gc_add_root(slot: *mut *mut CandleObject) {
+    if !slot.is_null() {
+        let address = slot as usize;
+        with_registration_roots(|slots| {
             if !slots.contains(&address) {
                 slots.push(address);
             }
         });
+    }
+}
+
+/// Publish a fresh alloca containing `count` null-initialized root slots.
+/// Only the compiler may use this entry point: each live frame is disjoint,
+/// so unlike arbitrary roots its slots never need linear duplicate searches.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn candle_rt_gc_add_frame(base: *mut *mut CandleObject, count: usize) {
+    if base.is_null() || count == 0 {
         return;
     }
-    let mut heap = heap().lock().expect("Candle heap lock poisoned");
-    if !heap.roots.contains(&address) {
-        heap.roots.push(address);
+    with_registration_roots(|slots| {
+        slots.extend((0..count).map(|i| base.wrapping_add(i) as usize));
+    });
+}
+
+/// Retire exactly this invocation's slots, including on exceptional returns.
+/// A newly registered TLS exception root or a swap-remove may have disturbed
+/// the expected suffix. In that case preserve all unrelated registrations.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn candle_rt_gc_remove_frame(base: *mut *mut CandleObject, count: usize) {
+    if base.is_null() || count == 0 {
+        return;
     }
+    with_registration_roots(|slots| {
+        if slots.len() >= count {
+            let start = slots.len() - count;
+            if slots[start..].iter().enumerate().all(|(i, &address)| address == base.wrapping_add(i) as usize) {
+                slots.truncate(start);
+                return;
+            }
+        }
+        let range = (base as usize)..(base.wrapping_add(count) as usize);
+        slots.retain(|address| !range.contains(address));
+    });
 }
 
 #[unsafe(no_mangle)]

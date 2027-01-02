@@ -1,0 +1,52 @@
+import http.headers;
+
+/// Server cookie. Opt into Secure when serving through HTTPS; use maxAge=0 to expire.
+final class HttpCookie {
+    String name;
+    String value;
+    String path = "/";
+    String domain = "";
+    int maxAge = -1;
+    bool httpOnly = true;
+    bool secure = false;
+    String sameSite = "Lax";
+
+    HttpCookie(this.name, this.value);
+
+    String serialize() {
+        if (!HttpSyntax.token(this.name)) { throw HttpProtocolError(500, "Invalid cookie name"); }
+        for (int i = 0; i < this.value.length; i++) {
+            int b = ord(this.value[i]);
+            if (b < 33 || b > 126 || b == 34 || b == 44 || b == 59 || b == 92) {
+                throw HttpProtocolError(500, "Invalid cookie octet");
+            }
+        }
+        if (!HttpSyntax.fieldValue(this.path) || !HttpSyntax.fieldValue(this.domain) ||
+            this.path.contains(";") || this.domain.contains(";") ||
+            (this.sameSite != "Lax" && this.sameSite != "Strict" && this.sameSite != "None") ||
+            (this.sameSite == "None" && !this.secure)) {
+            throw HttpProtocolError(500, "Invalid cookie attributes");
+        }
+        String line = this.name + "=" + this.value;
+        if (!this.path.isEmpty) { line = line + "; Path=" + this.path; }
+        if (!this.domain.isEmpty) { line = line + "; Domain=" + this.domain; }
+        if (this.maxAge >= 0) { line = line + "; Max-Age=" + this.maxAge.toString(); }
+        if (this.httpOnly) { line = line + "; HttpOnly"; }
+        if (this.secure) { line = line + "; Secure"; }
+        return line + "; SameSite=" + this.sameSite;
+    }
+
+    static HttpFields parse(HttpHeaders headers) {
+        HttpFields out = HttpFields();
+        List<String> rows = headers.all("cookie");
+        for (int i = 0; i < rows.length; i++) {
+            List<String> pairs = rows[i].split(';');
+            for (int j = 0; j < pairs.length; j++) {
+                String pair = pairs[j].trim();
+                int at = pair.indexOf("=");
+                if (at > 0) { out.add(pair.substring(0, at), pair.substring(at + 1, pair.length)); }
+            }
+        }
+        return out;
+    }
+}

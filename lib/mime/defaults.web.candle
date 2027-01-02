@@ -1,0 +1,12 @@
+import mime.catalog;
+
+/// Each WebAssembly instance has its own cache. Keep all extension data out
+/// of applications that import web but never perform a MIME lookup.
+final class MimeDefaults {
+    private static MimeCatalog? shared = null;
+
+    static MimeCatalog catalog() {
+        if (MimeDefaults.shared == null) { MimeDefaults.shared = MimeCatalog(); }
+        return MimeDefaults.shared!;
+    }
+}

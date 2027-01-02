@@ -1,0 +1,134 @@
+import path.names;
+
+/// A lexical path error. None of the path functions reads a file.
+final class PathError {
+    final String message;
+    PathError(this.message);
+    String toString() => this.message;
+}
+
+/// Internally root and body always use '/'. POSIX backslashes stay literal.
+final class PathParts {
+    String root = "";
+    String body = "";
+    String suffix = "";
+    bool absolute = false;
+    bool rooted = false;
+    private bool url = false;
+
+    private static int slash(String s, int pos) {
+        when (pos < s.length && ord(s[pos]) != 47) { pos++; }
+        return pos;
+    }
+
+    /// Return the scheme delimiter for hierarchical URLs. A colon inside
+    /// another component is data, not the start of an authority.
+    static int scheme(String s) {
+        if (s.isEmpty || !PathNames.letter(ord(s[0]))) { return -1; }
+        for (int i = 1; i < s.length; i++) {
+            int c = ord(s[i]);
+            if (c == 58) { return i; }
+            if (!PathNames.letter(c) && !(c >= 48 && c <= 57) &&
+                c != 43 && c != 45 && c != 46) { break; }
+        }
+        return -1;
+    }
+
+    static PathParts parse(String value, String style) {
+        PathParts p = PathParts();
+        String s = value;
+        if (style == "windows") { s = s.replaceAll("\\", "/"); }
+        int start = 0;
+        if (style == "url") {
+            p.url = true;
+            int end = PathNames.suffixAt(s);
+            p.suffix = s.substring(end, s.length);
+            s = s.substring(0, end);
+            int at = PathParts.scheme(s);
+            int authority = at + 1;
+            if (s.length >= authority + 2 && s.substring(authority, authority + 2) == "//") {
+                start = PathParts.slash(s, authority + 2);
+                p.root = s.substring(0, start) + "/";
+            } else if (at >= 0) {
+                if (s.length <= authority || ord(s[authority]) != 47) {
+                    throw PathError("Expected a hierarchical URL");
+                }
+                p.root = s.substring(0, authority) + "/";
+                start = authority;
+            }
+        } else if (style == "windows") {
+            int drive = 0;
+            int server = 2;
+            if (s.startsWith("//?/") || s.startsWith("//./")) { drive = 4; }
+            if (drive == 4 && s.length >= 8 && s.substring(4, 8).toLowerCase() == "unc/") {
+                server = 8;
+            }
+            if (PathNames.hasDrive(s.substring(drive, s.length))) {
+                start = drive + 2;
+                p.root = s.substring(0, start);
+                if (start < s.length && ord(s[start]) == 47) { p.root = p.root + "/"; start++; }
+            } else if (s.startsWith("//") && !s.startsWith("///")) {
+                int hostEnd = PathParts.slash(s, server);
+                int shareStart = hostEnd;
+                when (shareStart < s.length && ord(s[shareStart]) == 47) { shareStart++; }
+                int shareEnd = PathParts.slash(s, shareStart);
+                if (hostEnd > server && shareEnd > shareStart) {
+                    p.root = s.substring(0, hostEnd) + "/" + s.substring(shareStart, shareEnd) + "/";
+                    start = shareEnd;
+                }
+            }
+        }
+        if (p.root.isEmpty && s.startsWith("/")) { p.root = "/"; }
+        if (p.root.endsWith("/")) {
+            p.rooted = true;
+            p.absolute = style != "windows" || p.root != "/";
+            when (start < s.length && ord(s[start]) == 47) {
+                start++;
+                if (p.url) { break; }
+            }
+        }
+        p.body = s.substring(start, s.length);
+        return p;
+    }
+
+    /// Only replace escapes that form a complete URL dot segment. Encoded
+    /// separators and the spelling of all other segments are left untouched.
+    private String dot(String word) {
+        if (this.url && word.length >= 3 && word.length <= 6 && word.contains("%")) {
+            String decoded = word.toLowerCase().replaceAll("%2e", ".");
+            if (decoded == "." || decoded == "..") { return decoded; }
+        }
+        return word;
+    }
+
+    bool directoryEnd() {
+        if (this.body.isEmpty) { return false; }
+        if (this.body.endsWith("/")) { return true; }
+        int slash = this.body.lastIndexOf("/");
+        String tail = this.dot(this.body.substring(slash + 1, this.body.length));
+        return tail == "." || tail == "..";
+    }
+
+    /// Resolve dot segments with a stack. Absolute paths cannot walk above their root.
+    List<String> segments(bool clean) {
+        List<String> stack = [];
+        int used = 0;
+        List<String> words = this.body.split('/');
+        for (int i = 0; i < words.length; i++) {
+            String word = clean ? this.dot(words[i]) : words[i];
+            // A URL's internal empty path segments are significant. A final
+            // slash is handled by the renderer and is not a separate segment.
+            if (word.isEmpty && (!this.url || i == words.length - 1)) { continue; }
+            if (clean && word == ".") { continue; }
+            if (clean && word == "..") {
+                if (used > 0 && stack[used - 1] != "..") { used--; continue; }
+                if (this.rooted) { continue; }
+            }
+            if (used == stack.length) { stack.add(word); }
+            else { stack[used] = word; }
+            used++;
+        }
+        if (used == stack.length) { return stack; }
+        return stack.sliceText(0, used);
+    }
+}

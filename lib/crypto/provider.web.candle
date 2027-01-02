@@ -1,0 +1,45 @@
+import typed_data;
+import web.native;
+import crypto.browser;
+import crypto.error;
+
+/// The browser provider snapshots each view before submitting it to SubtleCrypto.
+/// Only an operation handle crosses the asynchronous string bridge.
+final class CryptoProvider {
+    static bool isWeb() => true;
+
+    private static void prepare() {
+        if (ccw_ready()) { return; }
+        Uint8List sample = Uint8List(128);
+        for (int i = 0; i < 24; i++) { sample[i] = 29 + i * 7; }
+        if (!ccw_layout(sample.buffer.storage)) { throw CryptoError("Unsupported Web byte layout"); }
+    }
+
+    static Uint8List random(int length) {
+        CryptoProvider.prepare();
+        Uint8List output = Uint8List(length);
+        if (!ccw_random(output.buffer.storage, length)) { throw CryptoError("Browser randomness unavailable"); }
+        return output;
+    }
+
+    static Future<Uint8List> hash(String name, Uint8List bytes) {
+        Uint8List empty = Uint8List(0);
+        return CryptoProvider.apply(name, bytes, empty, empty, empty, 0, 0, 0);
+    }
+
+    static Future<Uint8List> apply(String op, Uint8List data, Uint8List key, Uint8List param,
+            Uint8List extra, int length, int rounds, int memory) async {
+        CryptoProvider.prepare();
+        String ticket = ccw_start(op, data.buffer.storage, data.offsetInBytes, data.length,
+            key.buffer.storage, key.offsetInBytes, key.length, param.buffer.storage, param.offsetInBytes, param.length,
+            extra.buffer.storage, extra.offsetInBytes, extra.length, length, rounds);
+        if (ticket.isEmpty) { throw CryptoError("Could not submit Web Crypto operation"); }
+        String reply = await cweb_invoke("candle.crypto.result", ticket);
+        if (reply.startsWith("!")) { throw CryptoError(reply.substring(1, reply.length)); }
+        int count = reply.toIntOr(-1);
+        if (count < 0 || count > 536870912) { throw CryptoError("Invalid Web Crypto result"); }
+        Uint8List output = Uint8List(count);
+        if (!ccw_take(ticket, output.buffer.storage, output.length)) { throw CryptoError("Missing Web Crypto result"); }
+        return output;
+    }
+}

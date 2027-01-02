@@ -1,0 +1,44 @@
+; A list's element allocation is disjoint from its GC header and from
+; locals and TLS slots. TBAA does NOT claim distinct lists cannot alias.
+; Unknown calls (including resize and remove) invalidate header queries.
+!0 = !{!"Candle storage"}
+!1 = !{!"metadata and roots", !0}
+!2 = !{!"list elements", !0}
+!3 = !{!"branch_weights", i32 4096, i32 1}
+!4 = !{!1, !1, i64 0}
+!5 = !{!2, !2, i64 0}
+; A Vec<u64> is limited to isize::MAX bytes.
+!6 = !{i64 0, i64 1152921504606846976}
+
+declare ptr @candle_rt_exception_slot()
+declare i1 @candle_rt_exception_has()
+
+define internal i64 @__candle_list_get(ptr %list, i64 %index) alwaysinline {
+entry:
+  %len = call i64 @candle_rt_list_length(ptr %list), !tbaa !4, !range !6
+  %valid = icmp ult i64 %index, %len
+  br i1 %valid, label %read, label %fail, !prof !3
+read:
+  %base = call ptr @candle_rt_list_data(ptr %list), !tbaa !4
+  %slot = getelementptr i64, ptr %base, i64 %index
+  %element = load i64, ptr %slot, align 8, !tbaa !5
+  ret i64 %element
+fail:
+  %error = call i64 @candle_rt_list_get(ptr %list, i64 %index)
+  ret i64 %error
+}
+
+define internal i1 @__candle_list_set(ptr %list, i64 %index, i64 %value) alwaysinline {
+entry:
+  %len = call i64 @candle_rt_list_length(ptr %list), !tbaa !4, !range !6
+  %valid = icmp ult i64 %index, %len
+  br i1 %valid, label %write, label %fail, !prof !3
+write:
+  %base = call ptr @candle_rt_list_data_mut(ptr %list), !tbaa !4
+  %slot = getelementptr i64, ptr %base, i64 %index
+  store i64 %value, ptr %slot, align 8, !tbaa !5
+  ret i1 true
+fail:
+  ; Native list_set returns false without raising on an invalid index.
+  ret i1 false
+}

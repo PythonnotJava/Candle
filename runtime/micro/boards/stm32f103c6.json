@@ -1,0 +1,29 @@
+{
+  "irqs": 60, "gpio_ports": 3, "emulator": "unicorn","emulator_registers":{"data":"0x40013804","status":"0x40013800"}, "arch": "arm",
+  "platform": "cortex-m",
+  "target": "stm32f1",
+  "os": "baremetal",
+  "triple": "thumbv7m-none-unknown-eabi",
+  "flags": [
+    "-mcpu=cortex-m3",
+    "-mthumb",
+    "-mfloat-abi=soft"
+  ],
+  "flash": 32768,
+  "ram": 10240,
+  "pool": 4096,
+  "roots": 128,
+  "stack": 3072,
+  "flash_base": "0x08000000",
+  "ram_base": "0x20000000",
+  "clock": 8000000,
+  "baud": 115200,
+  "peripherals": [
+    "clock",
+    "gpio",
+    "uart"
+  ],
+  "openocd": "stm32f1x"
+}
+
+

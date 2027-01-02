@@ -1,0 +1,161 @@
+import mime.signatures;
+
+/// Portable checks: synthetic container headers and short reads, no I/O.
+void verifySignature(bool condition, String name) {
+    if (!condition) { throw StateError("MIME signature check failed: " + name); }
+}
+
+void expectMime(List<int> prefix, String expected) {
+    String actual = MimeSignatures.detect(prefix);
+    verifySignature(actual == expected, expected + " got " + actual);
+    // Short prefixes can narrow to a less specific container but must not throw.
+    for (int i = 0; i < prefix.length && i < 96; i++) {
+        MimeSignatures.detect(prefix.slice(0, i));
+    }
+}
+
+void imageHeaders() {
+    expectMime([137,80,78,71,13,10,26,10], "image/png");
+    expectMime([255,216,255,224], "image/jpeg");
+    expectMime(Utf8.encode("GIF87a"), "image/gif");
+    expectMime(Utf8.encode("GIF89a"), "image/gif");
+    expectMime([66,77,106,1,0,0,0,0,0,0,54,0,0,0], "image/bmp");
+    expectMime([0,0,1,0,2,0], "image/x-icon");
+    expectMime([73,73,42,0], "image/tiff");
+    expectMime([77,77,0,42], "image/tiff");
+    expectMime(Utf8.encode("RIFFxxxxWEBP"), "image/webp");
+    expectMime([56,66,80,83,0,1], "image/vnd.adobe.photoshop");
+    expectMime([0,0,0,12,74,88,76,32,13,10,135,10], "image/jxl");
+    expectMime([137,80,78,71,13,10,26], "");
+    expectMime([255,216], "");
+    expectMime(Utf8.encode("GIF123"), "");
+    expectMime(Utf8.encode("BM cannot be guessed from two letters"), "");
+}
+
+List<int> brand(String name) {
+    List<int> out = Bytes.zeros(16);
+    out[3] = 16;
+    Bytes.put(out, 4, Utf8.encode("ftyp" + name));
+    return out;
+}
+
+void mediaHeaders() {
+    expectMime(Utf8.encode("RIFFxxxxWAVE"), "audio/wav");
+    expectMime(Utf8.encode("FORMxxxxAIFF"), "audio/aiff");
+    expectMime(Utf8.encode("RIFFxxxxAVI "), "video/x-msvideo");
+    expectMime(Utf8.encode("RIFFxxxxFAIL"), "");
+    expectMime(Utf8.encode("fLaC"), "audio/flac");
+    expectMime([77,84,104,100,0,0,0,6], "audio/midi");
+    expectMime([73,68,51,4], "audio/mpeg");
+    expectMime([255,251,144,100], "audio/mpeg");
+    expectMime([255,241,80,0,0,0,0], "audio/aac");
+    expectMime([255,255,255,255,255,255,255], "");
+    expectMime(brand("isom"), "video/mp4");
+    expectMime(brand("M4A "), "audio/mp4");
+    expectMime(brand("qt  "), "video/quicktime");
+    expectMime(brand("heic"), "image/heic");
+    expectMime(brand("mif1"), "image/heif");
+    List<int> avif = brand("mif1");
+    Bytes.put(avif, 16, Utf8.encode("avif"));
+    expectMime(avif, "image/heif");
+    avif[3] = 20;
+    expectMime(avif, "image/avif");
+    expectMime(brand("zzzz"), "");
+    expectMime(Utf8.encode("textftypisom"), "");
+    expectMime([26,69,223,163,135,66,130,132,119,101,98,109], "video/webm");
+    expectMime([26,69,223,163,139,66,130,136,109,97,116,114,111,115,107,97], "video/x-matroska");
+    expectMime([26,69,223,163,-1,66,130,132], "");
+    List<int> ogg = Bytes.zeros(28);
+    Bytes.put(ogg, 0, Utf8.encode("OggS"));
+    expectMime(ogg, "application/ogg");
+    ogg[26] = 1;
+    ogg[27] = 8;
+    Bytes.put(ogg, 28, Utf8.encode("OpusHead"));
+    expectMime(ogg, "audio/ogg");
+    ogg[28] = 128;
+    Bytes.put(ogg, 29, Utf8.encode("theora"));
+    expectMime(ogg, "video/ogg");
+}
+
+void archiveHeaders() {
+    expectMime([31,139,8], "application/gzip");
+    expectMime([55,122,188,175,39,28], "application/x-7z-compressed");
+    expectMime([82,97,114,33,26,7,1,0], "application/vnd.rar");
+    expectMime([40,181,47,253], "application/zstd");
+    expectMime([253,55,122,88,90,0], "application/x-xz");
+    expectMime(Utf8.encode("BZh9"), "application/x-bzip2");
+    List<int> tar = Bytes.zeros(263);
+    Bytes.put(tar, 257, Utf8.encode("ustar"));
+    expectMime(tar, "application/x-tar");
+    expectMime([80,75,5,6], "application/zip");
+}
+
+void appendPart(List<int> zip, String name, String payload) {
+    List<int> header = Bytes.zeros(30);
+    Bytes.put(header, 0, [80,75,3,4]);
+    Bytes.writeLE(header, 18, payload.length, 4);
+    Bytes.writeLE(header, 22, payload.length, 4);
+    Bytes.writeLE(header, 26, name.length, 2);
+    Bytes.put(zip, zip.length, header);
+    Bytes.put(zip, zip.length, Utf8.encode(name + payload));
+}
+
+void officeHeaders() {
+    List<int> doc = [];
+    appendPart(doc, "[Content_Types].xml", "word/document.xml");
+    expectMime(doc, "application/zip");
+    appendPart(doc, "word/document.xml", "");
+    expectMime(doc, "application/vnd.openxmlformats-officedocument.wordprocessingml.document");
+    appendPart(doc, "word/vbaProject.bin", "");
+    expectMime(doc, "application/vnd.ms-word.document.macroenabled.12");
+    appendPart(doc, "xl/workbook.xml", "");
+    expectMime(doc, "application/zip");
+    doc[6] = 8;
+    expectMime(doc, "application/zip");
+    doc[6] = 0;
+    Bytes.writeLE(doc, 18, 4294967295, 4);
+    expectMime(doc, "application/zip");
+    List<int> sheet = [];
+    appendPart(sheet, "xl/workbook.xml", "");
+    appendPart(sheet, "[Content_Types].xml", "");
+    expectMime(sheet, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+    List<int> slides = [];
+    appendPart(slides, "ppt/presentation.xml", "");
+    appendPart(slides, "[Content_Types].xml", "");
+    expectMime(slides, "application/vnd.openxmlformats-officedocument.presentationml.presentation");
+    List<int> epub = [];
+    appendPart(epub, "mimetype", "application/epub+zip");
+    expectMime(epub, "application/epub+zip");
+    List<int> odt = [];
+    appendPart(odt, "mimetype", "application/vnd.oasis.opendocument.text");
+    expectMime(odt, "application/vnd.oasis.opendocument.text");
+    List<int> longZip = [];
+    appendPart(longZip, "[Content_Types].xml", "");
+    Bytes.writeLE(longZip, 18, MimeSignatures.maxBytes - longZip.length, 4);
+    Bytes.growTo(longZip, MimeSignatures.maxBytes);
+    appendPart(longZip, "word/document.xml", "");
+    verifySignature(MimeSignatures.detect(longZip) == "application/zip", "bounded ZIP scan");
+}
+
+int main() {
+    verifySignature(MimeSignatures.prefixLength(80, 75) == MimeSignatures.maxBytes, "zip prefix");
+    verifySignature(MimeSignatures.prefixLength(137, 80) == 512, "other prefix");
+    imageHeaders();
+    mediaHeaders();
+    archiveHeaders();
+    officeHeaders();
+    expectMime(Utf8.encode("%PDF-1.7"), "application/pdf");
+    expectMime(Utf8.encode("{\\rtf1"), "application/rtf");
+    expectMime([0,97,115,109,1,0,0,0], "application/wasm");
+    expectMime([103,108,84,70,2,0,0,0,28,0,0,0], "model/gltf-binary");
+    expectMime(Utf8.encode("wOFF"), "font/woff");
+    expectMime(Utf8.encode("wOF2"), "font/woff2");
+    expectMime([0,1,0,0,0,10,0,128,0,3,0,0], "font/ttf");
+    expectMime([79,84,84,79,0,9,0,128,0,3,0,0], "font/otf");
+    expectMime(Utf8.encode("SQLite format 3" + chr(0)), "application/vnd.sqlite3");
+    expectMime([], "");
+    expectMime(Utf8.encode("<html><script>text</script></html>"), "");
+    expectMime(Utf8.encode("abc%PDF-1.7"), "");
+    print("mime-signatures-ok");
+    return 0;
+}

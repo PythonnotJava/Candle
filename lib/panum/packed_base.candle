@@ -1,0 +1,249 @@
+import typed_data.scalars;
+import typed_data.native;
+import typed_data.fixed_ops;
+import panum.packed_lanes;
+import panum.packed_kernel;
+
+/// Every tensor owns its dimensions. A byte view is the only way to opt in
+/// to shared mutable payloads. The shape getter always returns a copy.
+class TensorRecord {
+    final int kind;
+    final int dtype;
+    final int ndim;
+    final int size;
+    final int lengthInBytes;
+    final int elementSizeInBytes;
+    final Uint8List storage;
+    private final List<int> dimensions;
+    TensorRecord(this.kind, this.dtype, this.ndim, this.size, this.lengthInBytes,
+        this.elementSizeInBytes, this.storage, this.dimensions);
+
+    List<int> shapeCopy() => this.dimensions.slice(0, this.ndim);
+    int dimension(int axis) {
+        if (axis < 0 || axis >= this.ndim) { throw MathRangeError("Invalid tensor axis"); }
+        return this.dimensions[axis];
+    }
+    int _flat_index(List<int> indices) {
+        if (indices.length != this.ndim) { throw MathRangeError("Wrong number of indices"); }
+        int flat = 0;
+        for (int i = 0; i < this.ndim; i++) {
+            int sub = indices[i];
+            int count = this.dimensions[i];
+            if (sub < 0 || sub >= count) { throw MathRangeError("Tensor index out of range"); }
+            flat = flat * count + sub;
+        }
+        return flat;
+    }
+    void checkIndex(int i) {
+        if (i < 0 || i >= this.size) { throw MathRangeError("Tensor index out of range"); }
+    }
+    Uint8List asBytes() => this.storage;
+    Uint8List toBytes() => this.storage.sublist(0, this.lengthInBytes);
+    List<int> matrixShape(TensorRecord other) {
+        if (this.kind != other.kind || this.ndim != 2 || other.ndim != 2 || this.dimension(1) != other.dimension(0)) {
+            throw MathRangeError("Matrix multiplication requires compatible rank-2 operands");
+        }
+        return [this.dimension(0), other.dimension(1)];
+    }
+    List<int> transposedShape() {
+        if (this.ndim != 2) { throw MathRangeError("Transpose requires a matrix"); }
+        return [this.dimension(1), this.dimension(0)];
+    }
+    private void checkSameShape(TensorRecord other) {
+        if (this.kind != other.kind || this.ndim != other.ndim) { throw MathRangeError("Tensor type or rank mismatch"); }
+        for (int i = 0; i < this.ndim; i++) {
+            if (this.dimension(i) != other.dimension(i)) { throw MathRangeError("Tensor shape mismatch"); }
+        }
+    }
+    /// Keep elementwise calls separate from matrix dispatch. The Web linker
+    /// can then omit matrix kernels and workers in vector-only applications.
+    Uint8List binaryData(TensorRecord other, int op) {
+        if (op < 0 || op > 3) { throw MathRangeError("Invalid binary tensor operation"); }
+        this.checkSameShape(other);
+        return PackedKernel.binary(this.storage, other.storage, this.kind, op, this.size);
+    }
+    Uint8List operation(TensorRecord other, int op) {
+        if (op == 6 || op == 7) {
+            List<int> dims = this.matrixShape(other);
+            TensorLayout.count(dims, PackedLanes.productKind(this.kind));
+            return PackedKernel.run(this.storage, other.storage, this.kind, op,
+                dims[0], this.dimension(1), dims[1]);
+        }
+        if (op == 8) {
+            this.transposedShape();
+            return PackedKernel.run(this.storage, this.storage, this.kind, op,
+                this.dimension(0), 1, this.dimension(1));
+        }
+        this.checkSameShape(other);
+        return PackedKernel.run(this.storage, other.storage, this.kind, op, 1, this.size, 1);
+    }
+}
+
+class TensorLayout inherit TensorRecord {
+    /// Invoke a callback after the worker has unpacked its captures.
+    static int applyInt(int Function(int) fn, int value) => fn(value);
+    static double applyReal(double Function(double) fn, double value) => fn(value);
+
+    TensorLayout(int code, List<int> dims, Uint8List bytes) : super(code, code+4,
+        dims.length, TensorLayout.count(dims, code), bytes.length, PackedLanes.width(code),
+        bytes, dims.slice(0, dims.length)) {
+        if (this.size * this.elementSizeInBytes != this.lengthInBytes ||
+            bytes.offsetInBytes % this.elementSizeInBytes != 0) {
+            throw MathRangeError("Tensor storage size or alignment mismatch");
+        }
+    }
+
+    /// Validate every dimension even if another axis is empty.
+    static int count(List<int> dims, int code) {
+        int limit = 536870912 ~/ PackedLanes.width(code);
+        bool empty = false;
+        for (int i = 0; i < dims.length; i++) {
+            if (dims[i] < 0 || dims[i] > 536870912) { throw MathRangeError("Invalid tensor dimension"); }
+            if (dims[i] == 0) { empty = true; }
+        }
+        if (empty) { return 0; }
+        int count = 1;
+        for (int i = 0; i < dims.length; i++) {
+            if (count > limit ~/ dims[i]) { throw MathRangeError("Tensor exceeds the byte allocation limit"); }
+            count *= dims[i];
+        }
+        return count;
+    }
+
+    static Uint8List allocate(List<int> dims, int code) {
+        return Uint8List(TensorLayout.count(dims, code) * PackedLanes.width(code));
+    }
+
+    static List<int> resolveShape(int size, List<int>? requested, int code) {
+        if (requested == null) { return [size]; }
+        if (TensorLayout.count(requested!, code) != size) { throw MathRangeError("Data length does not match shape"); }
+        return requested!;
+    }
+}
+
+/// Common integer scalar accessors, independent of the element width.
+class IntegerTensor inherit TensorLayout {
+    IntegerTensor(int code, List<int> dims, Uint8List bytes) : super(code, dims, bytes);
+
+    int getFlat(int i) {
+        this.checkIndex(i);
+        return PackedLanes.integer(this.storage, this.kind, i);
+    }
+    void setFlat(int i, int value) {
+        this.checkIndex(i);
+        PackedLanes.writeInt(this.storage, this.kind, i, value);
+    }
+    int _get_flat(int i) => this.getFlat(i);
+    void _set_flat(int i, int value) { this.setFlat(i, value); }
+    int get(List<int> indices) => this.getFlat(this._flat_index(indices));
+    void set(List<int> indices, int value) { this.setFlat(this._flat_index(indices), value); }
+    List<int> toList() {
+        List<int> out = [];
+        for (int i = 0; i < this.size; i++) { out.add(this.getFlat(i)); }
+        return out;
+    }
+    int sum() => PackedKernel.sumInt(this.storage, this.kind, this.size);
+    double mean() {
+        if (this.size == 0) { throw MathRangeError("Mean of empty tensor"); }
+        return FixedOps.toDouble(this.sum(), PackedLanes.sumKind(this.kind)) / this.size;
+    }
+    int extreme(bool high) {
+        if (this.size == 0) { throw MathRangeError("Extremum of empty tensor"); }
+        int best = 0;
+        int value = this.getFlat(0);
+        for (int i = 1; i < this.size; i++) {
+            int x = this.getFlat(i);
+            int order = FixedOps.compare(x, value, this.kind);
+            if ((high && order > 0) || (!high && order < 0)) {
+                best = i;
+                value = x;
+            }
+        }
+        return best;
+    }
+    int argmax() => this.extreme(true);
+    int argmin() => this.extreme(false);
+    int min() => this.getFlat(this.argmin());
+    int max() => this.getFlat(this.argmax());
+
+    void mapInto(IntegerTensor out, int Function(int) fn) {
+        Uint8List src = this.storage;
+        Uint8List dest = out.storage;
+        int format = this.kind;
+        if (out.kind != format || out.size != this.size) { throw MathRangeError("Invalid map destination"); }
+        Parallel.forRange(0, this.size, lambda (int i) {
+            int x = PackedLanes.integer(src, format, i);
+            PackedLanes.writeInt(dest, format, i, TensorLayout.applyInt(fn, x));
+        }, grainSize: 8192);
+    }
+
+    int parallelReduce(int Function(int, int) fn, int initial) {
+        Uint8List src = this.storage;
+        int format = this.kind;
+        return Parallel.reduceInt(0, this.size, lambda (int i) => PackedLanes.integer(src, format, i),
+            fn, initial, grainSize: 8192);
+    }
+}
+
+/// Common floating-point scalar accessors, independent of the element width.
+class RealTensor inherit TensorLayout {
+    RealTensor(int code, List<int> dims, Uint8List bytes) : super(code, dims, bytes);
+
+    double getFlat(int i) {
+        this.checkIndex(i);
+        return PackedLanes.real(this.storage, this.kind, i);
+    }
+    void setFlat(int i, double value) {
+        this.checkIndex(i);
+        PackedLanes.writeReal(this.storage, this.kind, i, value);
+    }
+    double _get_flat(int i) => this.getFlat(i);
+    void _set_flat(int i, double value) { this.setFlat(i, value); }
+    double get(List<int> indices) => this.getFlat(this._flat_index(indices));
+    void set(List<int> indices, double value) { this.setFlat(this._flat_index(indices), value); }
+    List<double> toList() {
+        List<double> out = [];
+        for (int i = 0; i < this.size; i++) { out.add(this.getFlat(i)); }
+        return out;
+    }
+    double sum() => PackedKernel.sumReal(this.storage, this.kind, this.size);
+    double mean() {
+        if (this.size == 0) { throw MathRangeError("Mean of empty tensor"); }
+        return this.sum() / this.size;
+    }
+    int extreme(bool high) {
+        if (this.size == 0) { throw MathRangeError("Extremum of empty tensor"); }
+        int best = 0;
+        double value = this.getFlat(0);
+        for (int i = 1; i < this.size; i++) {
+            double x = this.getFlat(i);
+            if ((high && x > value) || (!high && x < value)) {
+                best = i;
+                value = x;
+            }
+        }
+        return best;
+    }
+    int argmax() => this.extreme(true);
+    int argmin() => this.extreme(false);
+    double min() => this.getFlat(this.argmin());
+    double max() => this.getFlat(this.argmax());
+
+    void mapInto(RealTensor out, double Function(double) fn) {
+        Uint8List src = this.storage;
+        Uint8List dest = out.storage;
+        int format = this.kind;
+        if (out.kind != format || out.size != this.size) { throw MathRangeError("Invalid map destination"); }
+        Parallel.forRange(0, this.size, lambda (int i) {
+            double x = PackedLanes.real(src, format, i);
+            PackedLanes.writeReal(dest, format, i, TensorLayout.applyReal(fn, x));
+        }, grainSize: 8192);
+    }
+
+    double parallelReduce(double Function(double, double) fn, double initial) {
+        Uint8List src = this.storage;
+        int format = this.kind;
+        return Parallel.reduceDouble(0, this.size, lambda (int i) => PackedLanes.real(src, format, i),
+            fn, initial, grainSize: 8192);
+    }
+}

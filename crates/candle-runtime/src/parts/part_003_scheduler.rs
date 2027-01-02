@@ -94,6 +94,73 @@ impl<const N: usize> std::ops::DerefMut for Slots<N> {
     }
 }
 
+// Instance slots never resize. Atomic words allow independent workers to
+// use the same instance without serializing all instances on the heap lock.
+type FieldWord = std::sync::atomic::AtomicU64;
+type InstanceFields = std::sync::Arc<[FieldWord]>;
+
+// Disjoint-index writes must not borrow the entire Vec header mutably.
+// Capture its writable allocation pointer under exclusive access at each
+// structural change. The LLVM fast path then only reads the header. Resizing
+// still requires exclusive access, as does writing any individual element.
+// The native release backend reads only this explicitly laid out prefix,
+// never Vec's unspecified representation. Keep mutations behind these methods.
+#[repr(C)]
+struct ListWords {
+    len: usize,
+    base: *mut u64,
+    items: Vec<u64>,
+}
+impl From<Vec<u64>> for ListWords {
+    fn from(mut items: Vec<u64>) -> Self {
+        let base = items.as_mut_ptr();
+        Self { len: items.len(), base, items }
+    }
+}
+impl FromIterator<u64> for ListWords {
+    fn from_iter<T: IntoIterator<Item = u64>>(it: T) -> Self {
+        Self::from(Vec::from_iter(it))
+    }
+}
+impl std::ops::Deref for ListWords {
+    type Target = Vec<u64>;
+    fn deref(&self) -> &Self::Target { &self.items }
+}
+impl ListWords {
+    fn refresh(&mut self) {
+        self.len = self.items.len();
+        self.base = self.items.as_mut_ptr();
+    }
+    fn push(&mut self, word: u64) {
+        // Keep amortized O(1) growth, but cap unused space for large buffers.
+        // Do not penalize small lists with extra allocation requests.
+        let len = self.items.len();
+        if len == self.items.capacity() && len >= 4096 {
+            // Insert one intermediate step between powers of two. A buffer
+            // grown from empty never reserves more than ordinary doubling.
+            let step = if len.is_power_of_two() {
+                len / 2
+            } else {
+                (len / 2).min(len.next_power_of_two() - len)
+            };
+            self.items.reserve_exact(step);
+        }
+        self.items.push(word);
+        self.refresh();
+    }
+    fn extend_from_slice(&mut self, words: &[u64]) {
+        self.items.extend_from_slice(words);
+        self.refresh();
+    }
+    fn remove(&mut self, index: usize) {
+        self.items.remove(index);
+        self.refresh();
+    }
+}
+
+// Primitive repr makes the List variant a C-layout struct prefixed by its
+// u8 discriminant. See native_list_header.ll.in for the native x64 reader.
+#[repr(u8)]
 enum ObjectPayload {
     /// Packed package storage contains no references into the managed heap.
     NativeBytes(Box<candle_typed_data::Buffer>),
@@ -109,13 +176,13 @@ enum ObjectPayload {
         bits: u64,
     },
     Instance {
-        fields: Slots<4>,
+        fields: InstanceFields,
         reference_mask: u64,
     },
     List {
-        elements: Vec<u64>,
+        elements: ListWords,
         elements_are_references: bool,
-    },
+    } = 6,
     ListIterator {
         list: *mut CandleObject,
         index: i64,
@@ -155,9 +222,11 @@ enum ObjectPayload {
         body: Vec<u8>,
     },
     FileHandle {
+        // Validated FileMode values 1..=7 fit beside the discriminant,
+        // keeping the entire managed object within 64 bytes on Windows.
+        mode: u8,
         file: Option<std::fs::File>,
         path: Box<str>,
-        mode: i64,
         content_type: i64,
         encoding: i64,
     },
@@ -167,6 +236,20 @@ enum ObjectPayload {
     // Panum Array 支持
     Array(Box<ArrayData>),
 }
+
+#[cfg(target_pointer_width = "64")]
+const _: () = {
+    assert!(std::mem::offset_of!(CandleObject, payload) == 8);
+    assert!(std::mem::align_of::<ListWords>() == 8);
+    assert!(std::mem::offset_of!(ListWords, len) == 0);
+    assert!(std::mem::offset_of!(ListWords, base) == 8);
+};
+
+// New object files must fail to link, rather than read an incompatible layout,
+// with an older runtime. Existing callers still use the unchanged C functions.
+#[cfg(target_pointer_width = "64")]
+#[unsafe(no_mangle)]
+pub extern "C" fn candle_rt_list_header_v1() {}
 
 impl ObjectPayload {
     fn as_generator(&self) -> Option<&GeneratorData> {

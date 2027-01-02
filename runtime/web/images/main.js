@@ -27,6 +27,9 @@ Module["cwInstance"] = function() {
 Module["cwHeap"] = function() {
   return HEAPU8;
 };
+Module["cwMemory"] = function() {
+  return wasmMemory;
+};
 var moduleOverrides = Object.assign({}, Module);
 var arguments_ = [];
 var thisProgram = "./this.program";
@@ -252,17 +255,17 @@ function createWasm() {
   return {};
 }
 var ASM_CONSTS = {
-  17524: () => {
+  17588: () => {
     Module["candlePending"] = true;
   },
-  17558: $0 => {
+  17622: $0 => {
     Module["candleComplete"]($0);
   },
-  17592: $0 => {
+  17656: $0 => {
     const api = Module["cwWeb"];
     api.guard(() => api.get($0).cancel());
   },
-  17664: ($0, $1) => {
+  17728: ($0, $1) => {
     const jobs = Module["cwComputeJobs"];
     const cancel = jobs && jobs.get($1);
     if (cancel) {
@@ -270,37 +273,37 @@ var ASM_CONSTS = {
       jobs.set($0, cancel);
     }
   },
-  17800: $0 => {
+  17864: $0 => {
     if (Module["cwPool"]) Module["cwPool"].resize($0);
   },
-  17855: () => {
+  17919: () => {
     const data = Module["cwInput"];
     Module["cwInput"] = null;
     return Module["cwWeb"].store(data);
   },
-  17953: ($0, $1) => {
+  18017: ($0, $1) => {
     Module["cwResult"] = HEAPU8.slice($0, $0 + $1);
   },
-  18005: $0 => {
+  18069: $0 => {
     if (!Module["cwProgress"]) return 0;
     Module["cwProgress"]($0);
     return 1;
   },
-  18082: () => (Module["candleArgs"] || []).length,
-  18130: $0 => Module["cwWeb"].string($0 ? Module["candleArgs"][$0 - 1] : "candle"),
-  18209: $0 => Module["cwWeb"].get($0).byteLength,
-  18256: $0 => {
+  18146: () => (Module["candleArgs"] || []).length,
+  18194: $0 => Module["cwWeb"].string($0 ? Module["candleArgs"][$0 - 1] : "candle"),
+  18273: $0 => Module["cwWeb"].get($0).byteLength,
+  18320: $0 => {
     Module["cwWeb"].drop($0);
   },
-  18286: ($0, $1) => {
+  18350: ($0, $1) => {
     const api = Module["cwWeb"];
     HEAPU8.set(api.get($0), $1);
     api.drop($0);
   },
-  18362: $0 => {
+  18426: $0 => {
     Module["cwWeb"].drop($0);
   },
-  18392: $0 => {
+  18456: $0 => {
     const api = Module["cwWeb"];
     const result = api.get($0);
     const body = result.body;
@@ -1552,7 +1555,7 @@ var _cw_json_bytes = Module["_cw_json_bytes"] = a0 => (_cw_json_bytes = Module["
 var __emscripten_stack_restore = a0 => (__emscripten_stack_restore = wasmExports["_emscripten_stack_restore"])(a0);
 var __emscripten_stack_alloc = a0 => (__emscripten_stack_alloc = wasmExports["_emscripten_stack_alloc"])(a0);
 var _emscripten_stack_get_current = () => (_emscripten_stack_get_current = wasmExports["emscripten_stack_get_current"])();
-var ___stack_pointer = Module["___stack_pointer"] = 4241312;
+var ___stack_pointer = Module["___stack_pointer"] = 4241376;
 var calledRun;
 dependenciesFulfilled = function runCaller() {
   if (!calledRun) run();

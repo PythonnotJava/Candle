@@ -1,4 +1,4 @@
-/// Panum 多维数组。当前运行时使用 double 连续存储。
+/// Panum 多维数组。传统 Array<double> 路径保持不变。
 /// 数据类型枚举
 /// dtype 常量。Candle 没有 enum 关键字（已冻结不引入）：
 /// 用 final class + static final 常量表达，写法参考 spec/FROZEN_DECISIONS.md。
@@ -8,6 +8,19 @@ final class DType {
     static final int Double = 2;
     static final int Bool = 3;
     static final int Complex = 4;
+    /// Packed numeric types have distinct IDs. Preserve the original 0–4 ABI.
+    static final int Int8 = 5;
+    static final int Uint8 = 6;
+    static final int Int16 = 7;
+    static final int Uint16 = 8;
+    static final int Int32 = 9;
+    static final int Uint32 = 10;
+    static final int Int64 = 11;
+    static final int Uint64 = 12;
+    static final int Float16 = 13;
+    static final int BFloat16 = 14;
+    static final int Float32 = 15;
+    static final int Float64 = 16;
 }
 
 /// 切片对象（用于索引）

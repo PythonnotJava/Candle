@@ -117,6 +117,9 @@ pub struct Function {
     /// `ellipsis T f(...);` declaration: no body here, the symbol comes from a
     /// linked library. Codegen emits `declare` rather than `define`.
     pub is_external: bool,
+    /// Fixed-width native ABI kinds, starting with the result. Empty for
+    /// ordinary calls. Local SSA values still use the regular CIR carriers.
+    pub native_abi: Vec<u8>,
     /// Native async resume functions keep locals in their Future frame.
     pub async_resume: bool,
     /// Native sync-generator resume functions keep locals in a managed frame.

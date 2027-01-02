@@ -1,0 +1,18 @@
+import crypto;
+import typed_data;
+
+/// No credential file is touched by this test. It exercises only DPAPI buffers.
+Future<int> main() async {
+    Uint8List bytes = Crypto.generateKey();
+    Uint8List protectedKey = await Crypto.protectKey(bytes);
+    Uint8List restored = await Crypto.unprotectKey(protectedKey);
+    if (restored.length != bytes.length) { return 1; }
+    for (int i = 0; i < bytes.length; i++) {
+        if (restored[i] != bytes[i]) { return 1; }
+    }
+    bool rejected = false;
+    try { await Crypto.unprotectKey(Uint8List(7)); } catch (CryptoError e) { rejected = true; }
+    if (!rejected) { return 1; }
+    print("crypto-windows-ok");
+    return 0;
+}

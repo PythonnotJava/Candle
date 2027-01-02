@@ -5,4 +5,5 @@ import panum.linalg;
 import panum.fft;
 import panum.random;
 
-export { Array, DType, Slice, Stats, TimeSeries, Normalize, SparseBuilder, SparseMatrix, Tridiagonal, Mat, LinAlg, LuResult, QrResult, EighResult, SvdResult, EigResult, FFT, Convolve, Filter, Spectrum, SignalGen, Random };
+export { Array, DType, Slice, Stats, TimeSeries, Normalize, SparseBuilder, SparseMatrix, SparseCOO, SparseCSC, SparseBSR, SparseLU, SparseLDLT, SparseCholesky, SparseQR, Tridiagonal, Mat, LinAlg, LuResult, QrResult, EighResult, SvdResult, EigResult, FFT, Convolve, Filter, Spectrum, SignalGen, Random,
+    Int8Tensor, Uint8Tensor, Int16Tensor, Uint16Tensor, Int32Tensor, Uint32Tensor, Int64Tensor, Uint64Tensor, Float16Tensor, BFloat16Tensor, Float32Tensor, Float64Tensor };

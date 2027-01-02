@@ -1,0 +1,130 @@
+import http.headers;
+import http.request;
+import http.response;
+import mime;
+
+/// Mount only trusted public trees without symlinks or junctions.
+/// The standard Fs API exposes lexical normalization but no realpath / no-follow open.
+final class HttpStatic {
+    String prefix;
+    String directory;
+    int maxFileBytes;
+
+    HttpStatic(this.prefix, this.directory, this.maxFileBytes) {
+        if (!this.prefix.startsWith("/") || this.directory.isEmpty || this.maxFileBytes < 1 ||
+            !Fs.isDir(this.directory)) { throw HttpProtocolError(500, "Invalid static directory"); }
+        when (this.prefix.length > 1 && this.prefix.endsWith("/")) {
+            this.prefix = this.prefix.substring(0, this.prefix.length - 1);
+        }
+    }
+
+    bool matches(String path) {
+        return this.prefix == "/" || path == this.prefix || path.startsWith(this.prefix + "/");
+    }
+
+    /// Optional per-mount application mappings, configured before serving.
+    MimeRegistry? registry = null;
+
+    private static String responseType(String value) {
+        if (value.startsWith("text/")) { return value + "; charset=utf-8"; }
+        return value;
+    }
+
+    /// Keep the static HTTP helper for callers using the default mapping.
+    static String mime(String path) => HttpStatic.responseType(Mime.lookup(path, literal: true));
+
+    private bool safe(String part) {
+        if (part.isEmpty || part.startsWith(".") || part.endsWith(".") || part.endsWith(" ") ||
+            part.contains(":") || part.contains("\\") || part.contains("*") || part.contains("?") ||
+            part.contains("<") || part.contains(">") || part.contains("|") || part.contains("\"")) {
+            return false;
+        }
+        String base = part.split('.')[0].trim().toUpperCase();
+        if (base == "CON" || base == "PRN" || base == "AUX" || base == "NUL" ||
+            base == "CONIN$" || base == "CONOUT$") { return false; }
+        if (base.length == 4 && (base.startsWith("COM") || base.startsWith("LPT")) &&
+            "0123456789¹²³".contains(base.charAt(3))) { return false; }
+        return true;
+    }
+
+    private String resolve(String path) {
+        String relative = path.substring(this.prefix.length, path.length);
+        if (this.prefix != "/" && relative.startsWith("/")) {
+            relative = relative.substring(1, relative.length);
+        }
+        if (relative.isEmpty || relative.endsWith("/")) { relative = relative + "index.html"; }
+        List<String> parts = relative.split('/');
+        String result = this.directory;
+        for (int i = 0; i < parts.length; i++) {
+            if (!this.safe(parts[i])) { throw HttpProtocolError(403, "Invalid file path"); }
+            result = Fs.join(result, parts[i]);
+        }
+        return result;
+    }
+
+    /// Return a half-open interval for a single byte range, or an empty list for 416.
+    private List<int> interval(String spec, int size) {
+        int dash = spec.indexOf("-");
+        if (dash < 0 || size < 1) { return []; }
+        String left = spec.substring(0, dash);
+        String right = spec.substring(dash + 1, spec.length);
+        int start = 0;
+        int end = size;
+        try {
+            if (left.isEmpty) {
+                start = (size - HttpSyntax.number(right, 10, 9223372036854775806)).clamp(0, size);
+            } else {
+                start = HttpSyntax.number(left, 10, size);
+                if (!right.isEmpty) {
+                    end = (HttpSyntax.number(right, 10, 9223372036854775806) + 1).clamp(0, size);
+                }
+            }
+        } catch (HttpProtocolError invalid) { return []; }
+        if (start >= end) { return []; }
+        return [start, end];
+    }
+
+    void send(HttpServerRequest req, HttpServerResponse res) {
+        String file = this.resolve(req.path);
+        int size = Fs.size(file);
+        if (size < 0 || !Fs.exists(file) || Fs.isDir(file)) {
+            res.statusCode = 404;
+            res.text("Not Found");
+            return;
+        }
+        if (size > this.maxFileBytes) { throw HttpProtocolError(413, "Static file exceeds limit"); }
+        String tag = "W/\"" + Fs.modified(file).toString() + "-" + size.toString() + "\"";
+        res.headers.set("X-Content-Type-Options", "nosniff");
+        res.headers.set("Accept-Ranges", "bytes");
+        res.headers.set("ETag", tag);
+        if (req.headers.hasToken("if-none-match", tag) || req.headers.hasToken("if-none-match", "*")) {
+            res.statusCode = 304;
+            res.empty();
+            return;
+        }
+        MimeRegistry? types = this.registry;
+        String mime = types == null ? HttpStatic.mime(file) :
+            HttpStatic.responseType(types!.lookup(file, literal: true));
+        if (req.method == "HEAD") { res.headOnlyFile(size, mime); return; }
+        int start = 0;
+        int end = size;
+        String range = req.header("range");
+        if (range.startsWith("bytes=") && !range.contains(",") && !req.headers.has("if-range")) {
+            List<int> span = this.interval(range.substring(6, range.length).trim(), size);
+            if (span.length == 0) {
+                res.statusCode = 416;
+                res.headers.set("Content-Range", "bytes */" + size.toString());
+                res.empty();
+                return;
+            }
+            start = span[0];
+            end = span[1];
+            res.statusCode = 206;
+            res.headers.set("Content-Range", "bytes " + start.toString() + "-" + (end - 1).toString() + "/" + size.toString());
+        }
+        String data = Fs.readBytes(file);
+        if (data.length != size) { throw HttpProtocolError(500, "File read failed or size changed"); }
+        if (start != 0 || end != size) { data = data.substring(start, end); }
+        res.raw(data, contentType: mime);
+    }
+}

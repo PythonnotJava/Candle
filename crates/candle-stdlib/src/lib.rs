@@ -3,7 +3,7 @@
 //! Every function here is a plain Rust `String`/`i64`/`bool` boundary so the
 //! same implementation can be called from the native runtime (via `extern "C"`
 //! wrappers in `candle-runtime`) and from the interpreter (which links this
-//! crate directly). No unsafe, no globals: callers own all state.
+//! crate directly). OS resources and platform calls are isolated behind that boundary.
 
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 pub mod agent;
@@ -41,6 +41,10 @@ pub mod secret;
 pub mod socket;
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 pub mod streamx;
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+pub mod system;
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+pub mod system_process;
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 pub mod text;
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]

@@ -1,0 +1,142 @@
+/// Pure in-memory regression suite for the interpreter, native and WebAssembly backends.
+import collection.algorithms;
+
+void verify(bool valid, String label) {
+    if (!valid) { throw StateError("collection.algorithms: " + label); }
+}
+
+void same(List<int> actual, List<int> expected, String label) {
+    verify(actual.length == expected.length, label + " length");
+    for (int i = 0; i < actual.length; i++) { verify(actual[i] == expected[i], label); }
+}
+
+void integerOrder() {
+    int max = 9223372036854775807;
+    int min = -max - 1;
+    int Function(int, int) compare = ListOrder.integers;
+    verify(compare(min, max) < 0 && compare(max, min) > 0 && compare(min, min) == 0, "comparator value");
+    List<int> original = [max, 3, -7, 3, 2, min, 3, max];
+    List<int> values = ListOps<int>.sorted(original, ListOrder.integers);
+    same(values, [min, -7, 2, 3, 3, 3, max, max], "integer order");
+    verify(original[0] == max && original[5] == min, "preserve original");
+    verify(ListOps<int>.isSorted(values, ListOrder.integers), "ordered");
+    verify(!ListOps<int>.isSorted(original, ListOrder.integers), "unsorted");
+    verify(ListOps<int>.lowerBound(values, 3, ListOrder.integers) == 3, "first duplicate");
+    verify(ListOps<int>.upperBound(values, 3, ListOrder.integers) == 6, "past duplicates");
+    verify(ListOps<int>.binarySearch(values, 3, ListOrder.integers) == 3, "first match");
+    verify(ListOps<int>.binarySearch(values, 4, ListOrder.integers) == -1, "missing");
+    verify(ListOps<int>.upperBound(values, max, ListOrder.integers) == values.length, "last key");
+    List<int> empty = [];
+    verify(ListOps<int>.lowerBound(empty, 0, ListOrder.integers) == 0, "empty bound");
+    verify(ListOps<int>.binarySearch(empty, 0, ListOrder.integers) == -1, "empty search");
+    same(ListOps<int>.sortedDistinct(original, ListOrder.integers), [min, -7, 2, 3, max], "distinct");
+    List<int> clone = ListOps<int>.sorted(values, ListOrder.integers);
+    clone[1] = 8;
+    verify(values[1] == -7, "ordered copy");
+    // Compare the generic algorithm with the built-in integer methods across odd merge widths.
+    for (int length = 0; length <= 41; length++) {
+        List<int> sample = [];
+        for (int j = 0; j < length; j++) { sample.add((j * 13 + j * j + length) % 11 - 5); }
+        List<int> ordered = ListOps<int>.sorted(sample, ListOrder.integers);
+        same(ordered, sample.sortedAscending(), "comparator sort");
+        for (int key = -6; key <= 6; key++) {
+            verify(ListOps<int>.lowerBound(ordered, key, ListOrder.integers) == ordered.lowerBound(key), "lower parity");
+            verify(ListOps<int>.upperBound(ordered, key, ListOrder.integers) == ordered.upperBound(key), "upper parity");
+        }
+    }
+}
+
+void stringsAndNumbers() {
+    List<String> words = ["🌍", "a", "a", "", "中", "áb", "aa"];
+    List<String> ordered = ListOps<String>.sorted(words, ListOrder.text);
+    verify(ordered.joinWith("/") == "/a/a/aa/áb/中/🌍", "Unicode order");
+    verify(ListOps<String>.binarySearch(ordered, "a", ListOrder.text) == 1, "text search");
+    verify(ListOps<String>.upperBound(ordered, "a", ListOrder.text) == 3, "text upper bound");
+    verify(ListOps<String>.sortedDistinct(words, ListOrder.text).length == 6, "text distinct");
+    Map<String, int> counts = ListOps<String>.frequencies(words);
+    verify(counts.length == 6 && counts["a"] == 2 && counts[""] == 1, "text frequencies");
+    double nan = (-1.0).sqrt();
+    List<double> numbers = [nan, 0.0, -5.0, nan, 3.5, -0.0];
+    List<double> sorted = ListOps<double>.sortedDistinct(numbers, ListOrder.doubles);
+    verify(sorted.length == 4 && sorted[0] == -5.0 && sorted[2] == 3.5 && sorted[3].isNaN, "NaNs last");
+    verify(ListOps<double>.binarySearch(sorted, nan, ListOrder.doubles) == 3, "NaN search");
+}
+
+final class Item {
+    int key;
+    String id;
+    Item(this.key, this.id);
+}
+
+int byKey(Item a, Item b) { return a.key - b.key; }
+int decreasing(int a, int b) { return b - a; }
+bool positive(int n) { return n > 0; }
+
+void customOrder() {
+    List<Item> rows = [Item(2, "a"), Item(1, "b"), Item(2, "c"), Item(1, "d"), Item(2, "e")];
+    List<Item> sorted = ListOps<Item>.sorted(rows, byKey);
+    verify(sorted[0].id == "b" && sorted[1].id == "d" && sorted[2].id == "a" &&
+        sorted[3].id == "c" && sorted[4].id == "e", "stable sort");
+    List<Item> unique = ListOps<Item>.sortedDistinct(rows, byKey);
+    verify(unique.length == 2 && unique[0].id == "b" && unique[1].id == "a", "first representative");
+    List<int> numbers = [5, 4, 4, 0];
+    verify(ListOps<int>.lowerBound(numbers, 4, decreasing) == 1, "descending lower bound");
+    verify(ListOps<int>.upperBound(numbers, 4, decreasing) == 3, "descending upper bound");
+}
+
+void sortedSets() {
+    List<int> left = [1, 1, 2, 4, 6, 6];
+    List<int> right = [2, 2, 3, 4, 5];
+    List<int> empty = [];
+    same(ListOps<int>.mergeSorted(left, right, ListOrder.integers), [1, 1, 2, 2, 2, 3, 4, 4, 5, 6, 6], "merge");
+    same(ListOps<int>.unionSorted(left, right, ListOrder.integers), [1, 2, 3, 4, 5, 6], "union");
+    same(ListOps<int>.intersectionSorted(left, right, ListOrder.integers), [2, 4], "intersection");
+    same(ListOps<int>.differenceSorted(left, right, ListOrder.integers), [1, 6], "difference");
+    same(ListOps<int>.symmetricDifferenceSorted(left, right, ListOrder.integers), [1, 3, 5, 6], "xor");
+    same(ListOps<int>.unionSorted(empty, right, ListOrder.integers), [2, 3, 4, 5], "empty left");
+    same(ListOps<int>.differenceSorted(empty, right, ListOrder.integers), empty, "empty difference");
+    same(ListOps<int>.intersectionSorted(left, empty, ListOrder.integers), empty, "empty right");
+    same(ListOps<int>.mergeSorted(empty, empty, ListOrder.integers), empty, "both empty");
+}
+
+void groups() {
+    List<int> values = [5, 2, -1, 0, 2];
+    List<List<int>> rows = ListOps<int>.chunked(values, 2);
+    verify(rows.length == 3 && rows[2].length == 1, "short last chunk");
+    same(ListOps<int>.flatten(rows), values, "flatten chunks");
+    List<List<int>> windows = ListOps<int>.windows(values, 3);
+    verify(windows.length == 3, "sliding window count");
+    same(windows[1], [2, -1, 0], "sliding window");
+    windows[0][1] = 19;
+    verify(windows[1][0] == 2 && values[1] == 2, "independent windows");
+    rows = ListOps<int>.windows(values, 4, step: 2, partial: true);
+    verify(rows.length == 3 && rows[2].length == 1, "trailing windows");
+    verify(ListOps<int>.windows(values, 9).length == 0, "oversized window");
+    rows = ListOps<int>.windows(values, 9223372036854775807, step: 9223372036854775807, partial: true);
+    verify(rows.length == 1 && rows[0].length == 5, "large window arithmetic");
+    List<int> empty = [];
+    verify(ListOps<int>.chunked(empty, 8).length == 0, "empty chunks");
+    rows = ListOps<int>.partition(values, positive);
+    same(rows[0], [5, 2, 2], "matches");
+    same(rows[1], [-1, 0], "non-matches");
+    verify(ListOps<int>.frequencies(values)[2] == 2, "integer counts");
+    int errors = 0;
+    try { ListOps<int>.chunked(values, 0); } catch (RangeError error) { errors++; }
+    try { ListOps<int>.windows(values, 1, step: -1); } catch (RangeError error) { errors++; }
+    verify(errors == 2, "reject invalid size and step");
+}
+
+int main() {
+    try {
+        integerOrder();
+        stringsAndNumbers();
+        customOrder();
+        sortedSets();
+        groups();
+    } catch (StateError failure) {
+        print(failure.message);
+        return 1;
+    }
+    print("collection-algorithms-ok");
+    return 0;
+}

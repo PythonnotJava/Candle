@@ -1,6 +1,47 @@
 # Candle ZIP
 
-Candle 标准库。通过 `import zip;` 读取经典 ZIP 与 ZIP64 中央目录、列出条目元数据、按需解压 stored 和 deflate 条目。归档结构由 Candle 解析，原始 DEFLATE 和 CRC-32 校验由 [zlib 标准库](../zlib/README.md) 提供。
+通过 `import zip;` 创建、编辑和读取经典 ZIP 与 ZIP64。归档结构由 Candle 处理，原始 DEFLATE 和 CRC-32 校验由 [zlib 标准库](../zlib/README.md) 提供。原生程序、解释器和 WebAssembly 均支持内存中的读写操作。
+
+## 创建和编辑
+
+```candle
+import zip;
+
+int main() {
+    ZipWriter writer = Zip.create();
+    writer.comment = "Candle";
+    writer.addDirectory("docs");
+    writer.addText("docs/hello.txt", "你好，烛光！", level: 6);
+    writer.addBytes("data.bin", [0, 1, 255], compress: false);
+    ZipArchive source = Zip.openBytes(writer.build());
+
+    ZipWriter edit = Zip.edit(source, verify: true);
+    edit.replaceText("docs/hello.txt", "Hello, Candle!");
+    edit.rename("data.bin", "sample.bin");
+    ZipArchive updated = Zip.openPacked(edit.buildPacked(forceZip64: true));
+    print(updated.text("docs/hello.txt"));
+    return 0;
+}
+```
+
+| 接口 | 用法 |
+|---|---|
+| `Zip.create()`、`ZipWriter()` | 创建空写入器。新增条目默认使用 1980 年 1 月 1 日的 DOS 时间，便于重现结果 |
+| `Zip.edit(archive, verify: false)`、`ZipWriter.fromArchive(archive, verify: false)` | 复制已有归档，校验本地头和范围。启用 `verify` 会额外解压并校验每项 CRC。源归档随后可关闭 |
+| `addText(name, text)`、`addBytes(name, bytes)`、`addPacked(name, view)` | 分别添加 UTF-8 文本、`List<int>`、`Uint8List` 可见字节。默认使用方法 8，`level` 接受 -1 或 0 到 9，`compress: false` 使用方法 0 |
+| `addFile(name, path)`、`addDirectory(name)` | 从本地文件添加成员，或添加显式目录标记。目录会补齐尾部斜线 |
+| `replaceText`、`replaceBytes`、`replacePacked` | 参数同对应的添加方法。只替换已有文件，保留目录顺序和条目注释 |
+| `rename(name, newName)`、`remove(name)` | 单个文件可直接改名。`remove` 返回是否实际删除。删除目录标记不会删除子项 |
+| `comment`、`setComment(name, text)` | 修改归档或指定成员的注释，最多 65,535 个 UTF-8 字节 |
+| `len()`、`has(name)`、`names()` | 查看条目数量、检查名称、获取按写入顺序排列的名称副本 |
+| `build()`、`buildPacked()` | 返回新的 `List<int>` 或 `Uint8List`，可多次调用。浏览器可将 `buildPacked()` 交给 `WebFiles.download` |
+| `save(path, overwrite: false)` | 写入本地文件。默认拒绝覆盖已有路径 |
+
+三种输出接口都接受 `forceZip64: true`。当条目数达到 65,535 或大小、偏移达到经典格式的保留值时，自动启用 ZIP64。每次输出均重新计算头部和目录偏移。未替换成员的压缩字节按原样复制，保留原始时间和文件属性。名称、注释统一写成 UTF-8，使用完整本地头，移除旧的 ZIP64、Unicode 名称及注释扩展。自解压前缀、原数据描述符和目录数字签名不随编辑结果输出。
+
+写入器把反斜线转成正斜线，拒绝重复名称、绝对路径、冒号、NUL、空段、`.` 和 `..` 段。已有归档包含这些名称、加密项或不支持的压缩方式时，`Zip.edit` 抛出 `ZipError`。编辑是内存快照，ZIP64 也受可用内存和单块字节视图容量限制。
+
+## 读取
 
 ```candle
 import zip;
@@ -21,7 +62,7 @@ int main() {
 }
 ```
 
-完整可运行示例见[演示](../../examples/zip_demo.candle)，接口与错误路径回归见[回归测试](../../examples/zip_regression.candle)。测试归档由[生成脚本](tests/make_fixtures.py)产生。
+完整示例见[写入及修改测试](tests/writer.candle)和[读取回归测试](tests/regression.candle)。测试归档由[生成脚本](tests/make_fixtures.py)产生。
 
 ## 门面 API
 
@@ -30,6 +71,7 @@ int main() {
 | `Zip.openFile(path, maxEntries: ..., maxOutput: ...)` | 读取本地文件并解析；文件缺失、是目录或无法读取时抛出 `ZipError` |
 | `Zip.open(path, ...)`、`Zip.parseFile(path, ...)` | `openFile` 的别名 |
 | `Zip.openBytes(bytes, ...)`、`Zip.parseBytes(bytes, ...)`、`Zip.parse(bytes, ...)` | 解析 `List<int>`，每项必须是 0 到 255 |
+| `Zip.openPacked(view, ...)` | 读取 `Uint8List` 的可见字节区间 |
 | `Zip.tryOpenFile(path, ...)`、`Zip.tryOpenBytes(bytes, ...)` | 不抛异常，返回 `ZipOpenResult`：`valid()`、`archive`、`error` |
 | `Zip.crc32(bytes)` | 计算 IEEE 802.3 / ZIP CRC-32，结果为 0 到 4294967295 |
 | `Zip.inflate(compressed, maxOutput: ...)` | 解压不带 gzip/ZIP 头的原始 DEFLATE（RFC 1951）字节 |
@@ -57,6 +99,7 @@ int main() {
 | `read(name)`、`bytes(name)`、`extract(name)` | 查找、解压、校验并返回字节副本；失败抛 `ZipError` |
 | `readPacked(name)`、`readPackedEntry(entry)` | 直接返回校验后的 [Uint8List](../typed_data/README.md)，无需将输出展开为普通列表 |
 | `readEntry(entry)`、`extractEntry(entry)` | 直接读取指定 `ZipEntry`，校验实际长度与 CRC-32 |
+| `compressedEntry(entry)`、`localExtra(entry)` | 复制原始压缩字节或本地扩展字段，校验头部和边界，不解压或复算内容 CRC |
 | `text(name, strict: false)`、`readText(name, strict: false)`、`textEntry(entry, strict: false)` | 解码为 UTF-8 文本；`strict: true` 时非法 UTF-8 报错，否则用 U+FFFD 替换 |
 | `extractAll(includeDirectories: false)` | 返回 `Map<String, List<int>>`；默认跳过目录，同名条目后者覆盖前者 |
 | `close()` | 释放归档字节和条目列表 |
@@ -103,7 +146,7 @@ int main() {
 
 ### 不支持与限制
 
-- 不创建、压缩或修改 ZIP，也不写磁盘解压目录。
+- 不自动把归档解压到文件系统。读取和编辑均在内存中完成。
 - 不支持加密（ZipCrypto、AES 等强加密）、Deflate64、bzip2、LZMA、Zstandard 等非 0/8 方法；这些条目仍可列出元数据，读取会抛出 `ZipError`。
 - 不支持多磁盘/分卷归档（EOCD/ZIP64 的磁盘号必须为 0，条目数一致）。
 - 不解码 NTFS Extra 的 100ns 时间戳、Unix Extra 的 atime/ctime，也不解释注释中的扩展属性。
@@ -121,7 +164,10 @@ lib/zip/
 ├── zip_crc.candle      # CRC-32 列表接口
 ├── zip_inflate.candle  # 原始 DEFLATE 适配与错误转换
 ├── zip_archive.candle  # EOCD、ZIP64、中央目录、Extra 与条目读取
+├── zip_writer.candle   # 新建、编辑、压缩与 ZIP64 输出
 └── tests/
+    ├── writer.candle       # 跨后端写入、修改和回读
+    ├── regression.candle   # 读取与错误诊断
     ├── make_fixtures.py    # 可复现的 ZIP / DEFLATE 夹具生成脚本
     └── fixtures/           # basic / ZIP64 / CP437 / descriptor / prefix 等
 ```
@@ -129,9 +175,9 @@ lib/zip/
 从仓库根目录运行：
 
 ```powershell
-bin/candlec.exe run examples/zip_demo.candle
-bin/candlec.exe run examples/zip_regression.candle
-bin/candlec.exe run examples/zip_regression.candle --backend native
+bin/candle.exe run lib/zip/tests/writer.candle
+bin/candle.exe run lib/zip/tests/regression.candle --backend interpreter
+bin/candle.exe build lib/zip/tests/writer.candle --target web -o build/zip-web
 ```
 
 回归测试覆盖：stored 与 deflate 文本/二进制、长重复数据和空 deflate、目录/符号链接/Unix 模式、UTF-8 与 CP437 名称、Unicode Path Extra、Extended Timestamp、数据描述符、ZIP64 目录与条目扩展、自解压前缀、stored/fixed/dynamic 三种 DEFLATE 块、CRC 标准向量、加密/未知方法/CRC 错误、截断与坏签名、`maxEntries`/`maxOutput` 限制、内存解压与释放。夹具可用 `python lib/zip/tests/make_fixtures.py` 重新生成（仅依赖 Python 标准库）。

@@ -1,0 +1,8 @@
+/// Browser applications cannot enumerate or control local OS processes.
+int process_id() => -1;
+
+/// The error code distinguishes a sandbox from a successful empty list.
+String process_snapshot(int pid, int details) => "[-1,[]]";
+
+/// Never forward process control to a remote endpoint.
+int process_control(int pid, int created, int op, int value) => -1;

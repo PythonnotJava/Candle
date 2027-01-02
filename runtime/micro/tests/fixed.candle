@@ -1,0 +1,11 @@
+import typed_data.fixed_ops;
+int main(){
+    if (FixedOps.calc(255,1,2,0,1)!=0){return 1;}
+    if (FixedOps.calc(127,1,1,0,2)!=127){return 2;}
+    if (FixedOps.calc(-127,3,1,2,2)!=-128){return 3;}
+    if (FixedOps.calc(-10,3,3,11,0)!=-4){return 4;}
+    if (FixedOps.cast(-1,7,2,2)!=0){return 5;}
+    if (FixedOps.roundFloat(1.5,9)!=1.5 || FixedOps.floatBits(1.5,9)!=15872){return 6;}
+    print("fixed-ok");
+    return 0;
+}

@@ -22,6 +22,7 @@ members = [
     "crates/candle-xml",
     "crates/candle-typed-data",
     "crates/candle-zlib",
+    "crates/candle-crypto",
     "crates/candle-wasm",
     "crates/candle-runtime-wasm",
 ]
@@ -29,7 +30,7 @@ exclude = ["pkgs", "extensions"]
 resolver = "2"
 
 [workspace.package]
-version = "0.1.2"
+version = "0.1.3"
 edition = "2024"
 license = "MIT"
 rust-version = "1.85"
@@ -56,3 +57,4 @@ candle-xml = { path = "crates/candle-xml" }
 candle-wasm = { path = "crates/candle-wasm" }
 candle-typed-data = { path = "crates/candle-typed-data" }
 candle-zlib = { path = "crates/candle-zlib" }
+candle-crypto = { path = "crates/candle-crypto" }

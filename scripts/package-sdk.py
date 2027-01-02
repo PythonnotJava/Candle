@@ -18,16 +18,31 @@ DOCS = {
 }
 
 def standard_library():
-    files = subprocess.check_output(["git", "ls-files", "-z", "--", "lib"], cwd=ROOT)
+    files = subprocess.check_output(["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", "lib"], cwd=ROOT)
     for item in files.decode("utf-8").split("\0"):
         path = Path(item)
         if not item or set(path.parts) & {"tests", "examples", "benchmarks", "build", "target"}:
             continue
-        if path.suffix in {".candle", ".js"} or path.name in {"README.md", "CONSOLE.md", "WEBSOCKET.md"}:
+        if path.suffix in {".candle", ".js"} or path.name in {"README.md", "CONSOLE.md", "WEBSOCKET.md", "SPARSE.md"}:
             yield path.as_posix()
 
+def embedded():
+    """Include the installed Micro driver, platform sources and static web IDE."""
+    base = ROOT / "runtime/micro"
+    for name in ("bin/candlem.exe", "README.md", "driver.py", "bridge.py", "studio.py",
+                 "lower.py", "setup.py", "browser/README.md"):
+        yield (base / name).relative_to(ROOT).as_posix()
+    for folder in ("adapters", "boards", "examples", "lib", "platforms", "runtime", "web", "browser/site"):
+        for path in (base / folder).rglob("*"):
+            if not path.is_file() or path.is_symlink() or set(path.parts) & {"__pycache__", "target", "build", ".local", ".git"}:
+                continue
+            if path.name in {"CMakeLists.txt", "defaults", ".nojekyll", "NOTICE.txt", "SKILL.md"} or path.suffix in {
+                ".py", ".candle", ".json", ".c", ".h", ".ld", ".html", ".css", ".js", ".svg", ".rom", ".wasm"
+            }:
+                yield path.relative_to(ROOT).as_posix()
+
 def package():
-    files = TOOLS | DOCS | set(standard_library())
+    files = TOOLS | DOCS | set(standard_library()) | set(embedded())
     for file in files:
         if not (ROOT/file).is_file():
             raise FileNotFoundError(file)

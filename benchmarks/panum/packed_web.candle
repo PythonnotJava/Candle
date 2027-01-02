@@ -1,0 +1,49 @@
+// From benchmarks/panum:
+//   candle build packed_web.candle --target web --release --threads 1 -o web1
+//   candle build packed_web.candle --target web --release --threads 4 -o web4
+// Serve both directories locally with COOP same-origin and COEP require-corp.
+// Compare the same browser and check that Candle.threads is 1 and 4 respectively.
+// For each label, discard the first batch and compare the median of the next
+// five. Each line reports label, elapsed milliseconds, and a sample checksum.
+// The 256-square batches include 8 products, the 64-square batch includes 128.
+// Int8, Float32 and Float64 call matmul, Float16 calls matmulFast. On Web both
+// preserve k order and round the product before adding to the accumulator.
+import panum;
+import typed_data;
+
+void timeCase(String task, int start, double check) {
+    print(task + " " + (now()-start).toString() + " " + check.toString());
+}
+
+int main() {
+    int n = 256;
+    int loops = 8;
+    Array<Int8> a = Array<Int8>.full([n,n], 2);
+    Array<Float32> f = Array<Float32>.full([n,n], 4.0);
+    Array<Float16> h = Array<Float16>.full([n,n], 3.0);
+    Array<Float64> d = Array<Float64>.full([n,n], 5.0);
+    Array<Float32> small = Array<Float32>.full([64,64],4.0);
+    for (int round = 0; round < 6; round++) {
+        double x = 0.0;
+        int t = now();
+        for (int i = 0; i < loops; i++) { x += a.matmul(a).getFlat(1).toDouble(); }
+        timeCase("I8", t, x);
+        x=0.0;
+        t=now();
+        for (int i = 0; i < loops; i++) { x += f.matmul(f).getFlat(1); }
+        timeCase("F32", t, x);
+        x=0.0;
+        t=now();
+        for (int i = 0; i < loops; i++) { x += h.matmulFast(h).getFlat(1); }
+        timeCase("F16", t, x);
+        x=0.0;
+        t=now();
+        for (int i = 0; i < loops; i++) { x += d.matmul(d).getFlat(1); }
+        timeCase("F64", t, x);
+        x=0.0;
+        t=now();
+        for (int i = 0; i < 128; i++) { x += small.matmul(small).getFlat(1); }
+        timeCase("tinyF32",t,x);
+    }
+    return 0;
+}

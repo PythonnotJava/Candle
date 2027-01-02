@@ -203,12 +203,55 @@ static double convolution(const Transform *f, size_t i) {
     return result;
 }
 
+// The legacy Array<double> owns atomic slots. Reuse each atomic input load
+// across neighbouring entries and publish each output exactly once. Each
+// lane owns a disjoint set of 2 x 64 tiles. Keep the original k order.
+static void multiply_tiles(const Transform *f, unsigned rank, unsigned count) {
+    const Array *a = f->a, *b = f->b;
+    size_t m = a->shape[0], k = a->shape[1], n = b->shape[1];
+    size_t stripes = (n + 63) / 64, tiles = ((m + 1) / 2) * stripes;
+    size_t end = cw_split(tiles, rank + 1, count);
+    for (size_t tile = cw_split(tiles, rank, count); tile < end; ++tile) {
+        candle_rt_gc_poll();
+        size_t r = tile / stripes * 2;
+        size_t c = tile % stripes * 64, limit = c + 64 < n ? c + 64 : n;
+        if (r + 1 < m) {
+            for (; c + 4 <= limit; c += 4) {
+                double x0=0, x1=0, x2=0, x3=0, y0=0, y1=0, y2=0, y3=0;
+                for (size_t t=0; t<k; ++t) {
+                    size_t offset = t*n + c;
+                    double u = sample(a, r*k+t), v = sample(a, (r+1)*k+t);
+                    double s = sample(b, offset), q = sample(b, offset+1);
+                    double z = sample(b, offset+2), w = sample(b, offset+3);
+                    x0 += u*s; x1 += u*q; x2 += u*z; x3 += u*w;
+                    y0 += v*s; y1 += v*q; y2 += v*z; y3 += v*w;
+                }
+                size_t i = r*n + c;
+                put(f->out,i,x0); put(f->out,i+1,x1); put(f->out,i+2,x2); put(f->out,i+3,x3);
+                put(f->out,i+n,y0); put(f->out,i+n+1,y1); put(f->out,i+n+2,y2); put(f->out,i+n+3,y3);
+            }
+        }
+        for (size_t row=r; row<r+2 && row<m; ++row) {
+            for (size_t col=c; col<limit; ++col) {
+                double value = 0;
+                for (size_t t=0; t<k; ++t)
+                    value += sample(a, row*k+t) * sample(b, t*n+col);
+                put(f->out, row*n+col, value);
+            }
+        }
+    }
+}
+
 static void transform_part(void *context, unsigned rank, unsigned count) {
     Transform *f = context;
     Array *a = f->a, *b = f->b, *out = f->out;
     size_t first = (size_t)cw_split(out->length, rank, count);
     size_t end = (size_t)cw_split(out->length, rank + 1, count);
     cw_team_work();
+    if (f->op == MATMUL) {
+        multiply_tiles(f, rank, count);
+        return;
+    }
     for (size_t i = first; i < end; ++i) {
         if ((i & 1023) == 0) candle_rt_gc_poll();
         double value = 0;
@@ -241,13 +284,7 @@ static void transform_part(void *context, unsigned rank, unsigned count) {
             value = sample(a, (i % rows) * cols + i / rows);
             break;
         }
-        case MATMUL: {
-            size_t inner = (size_t)a->shape[1], columns = (size_t)b->shape[1];
-            size_t base = (i / columns) * inner, column = i % columns;
-            for (size_t k = 0; k < inner; ++k)
-                value += sample(a, base + k) * sample(b, k * columns + column);
-            break;
-        }
+        case MATMUL: return; // Handled per tile above.
         case CONVOLVE:
             value = convolution(f, i);
             break;
@@ -261,7 +298,10 @@ static Array *transform(Transform f, uint64_t work, size_t threshold) {
     // Unlike the arguments, the newly allocated output has no Candle stack
     // slot until this helper returns. Even a nested transform can rendezvous.
     cw_retain(f.out);
-    cw_team_run(work >= threshold ? f.out->length : 1, transform_part, &f);
+    size_t jobs = f.out->length;
+    if (f.op == MATMUL)
+        jobs = ((f.out->shape[0] + 1) / 2) * ((f.out->shape[1] + 63) / 64);
+    cw_team_run(work >= threshold ? jobs : 1, transform_part, &f);
     cw_release(f.out);
     return candle_rt_exception_has() ? NULL : f.out;
 }

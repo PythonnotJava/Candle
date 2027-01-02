@@ -234,6 +234,27 @@ fn collect_signatures(
             methods.entry(method.into()).or_default().push(key.clone());
         }
     }
+    // A reflect target is already specialized (e.g. List__Item). Register
+    // extensions only for this exact receiver, after building the fallback
+    // index. Otherwise an unrelated object's method can acquire defaults from
+    // a reflect declaration with the same name. Real members take precedence.
+    for declaration in &unit.declarations {
+        let Declaration::Extension(extension) = declaration else { continue };
+        let owner = &extension.target.name.text;
+        for field in &extension.fields {
+            field_types
+                .entry(format!("{owner}::{}", field.name.text))
+                .or_insert_with(|| field.ty.name.text.clone());
+        }
+        for method in &extension.methods {
+            let func = &method.function;
+            let key = format!("{owner}::{}", func.name.text);
+            returns.entry(key.clone()).or_insert_with(|| func.return_type.name.text.clone());
+            if docs.is_none() {
+                result.entry(key).or_insert_with(|| func.parameters.clone());
+            }
+        }
+    }
     if !callables.is_empty() {
         // Stop at the first declaration, including an unannotated override.
         for &class in parents.keys() {
@@ -317,9 +338,7 @@ fn rewrite_declaration(
             Ok(())
         }
         Declaration::Extension(extension) => {
-            if signatures.docs.is_some() {
-                signatures.owner = Some(extension.target.name.text.clone());
-            }
+            signatures.owner = Some(extension.target.name.text.clone());
             for field in &mut extension.fields {
                 if let Some(value) = &mut field.initializer {
                     rewrite_expression(value, signatures)?;

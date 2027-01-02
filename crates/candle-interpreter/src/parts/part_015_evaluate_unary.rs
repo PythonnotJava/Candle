@@ -211,11 +211,17 @@ impl<'a> Interpreter<'a, '_> {
         Ok(())
     }
 
-    fn extension_matches(&self, extension: &ExtensionDeclaration, value: &Value) -> bool {
-        // Monomorphization rewrites `reflect List<int>` into the concrete
-        // class name `List__int`, so compare the base name before the
-        // `__` mangling separator.
+    fn extension_matches(&self, extension: &ExtensionDeclaration, value: &Value, object: &Expression) -> bool {
+        // Containers erase their element type at runtime. When a declaration is
+        // available, select the same specialization used by the call binder.
         let raw = extension.target.name.text.as_str();
+        if raw.contains("__") && matches!(value, Value::List(_) | Value::Map(_) | Value::Set(_)) {
+            if let Some(owner) = self.operand_class(self.operand_hint(object)) {
+                if owner.contains("__") {
+                    return raw == owner;
+                }
+            }
+        }
         let target = raw.split("__").next().unwrap_or(raw);
         match (target, value) {
             ("int", Value::Int(_))
@@ -237,32 +243,34 @@ impl<'a> Interpreter<'a, '_> {
         }
     }
 
-    fn find_extension_getter(&self, value: &Value, name: &str) -> Option<&'a FieldDeclaration> {
+    fn find_extension_getter(&self, object: &Expression, value: &Value, name: &str) -> Option<(&'a str, &'a FieldDeclaration)> {
         // Several `reflect T { ... }` blocks may target the same type (the
         // prelude ships one for `String#toString`, the stdlib another for
         // `String#split`), so scan every matching extension.
         self.decls.extensions
             .iter()
             .copied()
-            .filter(|extension| self.extension_matches(extension, value))
+            .filter(|extension| self.extension_matches(extension, value, object))
             .find_map(|extension| {
                 extension
                     .fields
                     .iter()
                     .find(|field| field.is_getter && field.name.text == name)
+                    .map(|field| (extension.target.name.text.as_str(), field))
             })
     }
 
-    fn find_extension_method(&self, value: &Value, name: &str) -> Option<&'a MethodDeclaration> {
+    fn find_extension_method(&self, object: &Expression, value: &Value, name: &str) -> Option<ResolvedMethod<'a>> {
         self.decls.extensions
             .iter()
             .copied()
-            .filter(|extension| self.extension_matches(extension, value))
+            .filter(|extension| self.extension_matches(extension, value, object))
             .find_map(|extension| {
                 extension
                     .methods
                     .iter()
                     .find(|method| method.function.name.text == name)
+                    .map(|method| (extension.target.name.text.as_str(), method))
             })
     }
 
@@ -292,7 +300,7 @@ impl<'a> Interpreter<'a, '_> {
 
     fn call_extension_method(
         &mut self,
-        method: &'a MethodDeclaration,
+        (owner, method): ResolvedMethod<'a>,
         receiver: Value,
         arguments: Vec<Value>,
     ) -> Result<Value, RuntimeError> {
@@ -301,7 +309,7 @@ impl<'a> Interpreter<'a, '_> {
         }
         if method.function.mode != FunctionMode::Sync {
             return Ok(self.defer_call(
-                &method.function, arguments, Some(receiver), None, Vec::new(), None,
+                &method.function, arguments, Some(receiver), Some(owner.to_owned()), Vec::new(), None,
             ));
         }
         self.push_scope();
@@ -309,7 +317,9 @@ impl<'a> Interpreter<'a, '_> {
         for (parameter, value) in method.function.parameters.iter().zip(arguments) {
             self.define_typed(&parameter.name.text, value, true, &parameter.ty)?;
         }
+        self.current_class.push(Some(owner.to_owned()));
         let flow = self.execute_block_contents(&method.function.body);
+        self.current_class.pop();
         self.pop_scope();
         Ok(match flow? {
             Flow::Return(value) => value,

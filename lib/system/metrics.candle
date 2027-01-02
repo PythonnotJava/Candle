@@ -1,0 +1,169 @@
+/// CPU utilization is the fraction of non-idle processor time over a sample
+/// interval. A negative value indicates a missing or newly created baseline.
+final class CpuInfo {
+    String name = "";
+    int physicalCores = 0;
+    int logicalCores = 0;
+    int frequencyMHz = 0;
+    int maxFrequencyMHz = 0;
+    double usage = -1.0;
+    List<double> coreUsage;
+
+    CpuInfo(JsonValue data) {
+        this.name = data.str("name");
+        this.physicalCores = data.number("physicalCores");
+        this.logicalCores = data.number("logicalCores");
+        this.frequencyMHz = data.number("frequencyMHz");
+        this.maxFrequencyMHz = data.number("maxFrequencyMHz");
+        this.usage = data.get("usage").asDouble();
+        this.coreUsage = [];
+        JsonValue cores = data.get("coreUsage");
+        int count = cores.len();
+        for (int i = 0; i < count; i++) {
+            this.coreUsage.add(cores.at(i).asDouble());
+        }
+    }
+}
+
+/// Physical and committed memory, in bytes. Cache overlaps other categories.
+final class MemoryInfo {
+    int total = -1;
+    int available = -1;
+    int used = -1;
+    double usage = -1.0;
+    int cached = -1;
+    int committed = -1;
+    int commitLimit = -1;
+    int commitPeak = -1;
+    int kernelPaged = -1;
+    int kernelNonpaged = -1;
+    int pageSize = -1;
+    int processCount = -1;
+    int threadCount = -1;
+    int handleCount = -1;
+
+    MemoryInfo(JsonValue data) {
+        if (!data.isNull()) {
+            this.total = data.number("total");
+            this.available = data.number("available");
+            this.used = this.total - this.available;
+            if (this.total > 0) { this.usage = this.used * 100.0 / this.total; }
+            this.cached = data.number("cached");
+            this.committed = data.number("committed");
+            this.commitLimit = data.number("commitLimit");
+            this.commitPeak = data.number("commitPeak");
+            this.kernelPaged = data.number("kernelPaged");
+            this.kernelNonpaged = data.number("kernelNonpaged");
+            this.pageSize = data.number("pageSize");
+            this.processCount = data.number("processCount");
+            this.threadCount = data.number("threadCount");
+            this.handleCount = data.number("handleCount");
+        }
+    }
+}
+
+/// A mounted local volume. Rates are bytes per second and responseMs
+/// is mean completed I/O time. Unavailable counters have negative values.
+final class Disk {
+    String name = "";
+    String label = "";
+    String fileSystem = "";
+    int total = -1;
+    int free = -1;
+    int available = -1;
+    int readBytes = -1;
+    int writeBytes = -1;
+    double readSpeed = -1.0;
+    double writeSpeed = -1.0;
+    double activePercent = -1.0;
+    double responseMs = -1.0;
+    int queueDepth = -1;
+
+    Disk(JsonValue data) {
+        this.name = data.str("name");
+        this.label = data.str("label");
+        this.fileSystem = data.str("fileSystem");
+        this.total = data.number("total");
+        this.free = data.number("free");
+        this.available = data.number("available");
+        this.readBytes = data.number("readBytes");
+        this.writeBytes = data.number("writeBytes");
+        this.readSpeed = data.get("readSpeed").asDouble();
+        this.writeSpeed = data.get("writeSpeed").asDouble();
+        this.activePercent = data.get("activePercent").asDouble();
+        this.responseMs = data.get("responseMs").asDouble();
+        this.queueDepth = data.number("queueDepth");
+    }
+}
+
+/// Link capacity uses bits per second. Sampled throughput uses bytes per second.
+final class NetworkInterface {
+    int index = 0;
+    String name = "";
+    String description = "";
+    bool up = false;
+    bool loopback = false;
+    int mtu = 0;
+    int received = -1;
+    int sent = -1;
+    double receiveSpeed = -1.0;
+    double sendSpeed = -1.0;
+    int receiveLinkBps = -1;
+    int sendLinkBps = -1;
+
+    NetworkInterface(JsonValue data) {
+        this.index = data.number("index");
+        this.name = data.str("name");
+        this.description = data.str("description");
+        this.up = data.get("up").asBool();
+        this.loopback = data.get("loopback").asBool();
+        this.mtu = data.number("mtu");
+        this.received = data.number("received");
+        this.sent = data.number("sent");
+        this.receiveSpeed = data.get("receiveSpeed").asDouble();
+        this.sendSpeed = data.get("sendSpeed").asDouble();
+        this.receiveLinkBps = data.number("receiveLinkBps");
+        this.sendLinkBps = data.number("sendLinkBps");
+    }
+}
+
+/// A single observation. All data is copied out before releasing the JSON document.
+final class SystemSnapshot {
+    int uptime = -1;
+    int sequence = 0;
+    double intervalMs = 0.0;
+    CpuInfo cpu;
+    MemoryInfo memory;
+    List<Disk> disks;
+    List<NetworkInterface> interfaces;
+    List<String> errors;
+
+    SystemSnapshot(String raw) {
+        JsonDoc doc = Json.parse(raw);
+        if (!doc.valid()) { throw StateError("System counters unavailable"); }
+        this.uptime = doc.number("uptime");
+        this.sequence = doc.number("sequence");
+        this.intervalMs = doc.get("intervalMs").asDouble();
+        this.cpu = CpuInfo(doc.get("cpu"));
+        this.memory = MemoryInfo(doc.get("memory"));
+        this.disks = [];
+        this.interfaces = [];
+        this.errors = [];
+        JsonValue volumes = doc.get("disks");
+        JsonValue adapters = doc.get("interfaces");
+        JsonValue errors = doc.get("errors");
+        int count = volumes.len();
+        for (int i = 0; i < count; i++) {
+            this.disks.add(Disk(volumes.at(i)));
+        }
+        count = adapters.len();
+        for (int n = 0; n < count; n++) {
+            this.interfaces.add(NetworkInterface(adapters.at(n)));
+        }
+        count = errors.len();
+        for (int j = 0; j < count; j++) {
+            this.errors.add(errors.at(j).asString());
+        }
+        doc.release();
+    }
+}

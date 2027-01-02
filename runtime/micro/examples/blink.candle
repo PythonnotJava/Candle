@@ -1,0 +1,17 @@
+import embedded;
+/// Call with a pin chosen from your board schematic. No implicit LED pin.
+int blink(int pin, int cycles) {
+    int status = Gpio.mode(pin, Gpio.output);
+    if (status != 0) { return status; }
+    for (int i = 0; i < cycles; i++) {
+        if (Gpio.write(pin, true) != 0) { return 1; }
+        delayMs(250);
+        if (Gpio.write(pin, false) != 0) { return 2; }
+        delayMs(250);
+    }
+    return 0;
+}
+int main() {
+    print("Set a verified pin in blink.candle to enable GPIO.");
+    return 0;
+}

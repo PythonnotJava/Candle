@@ -1,0 +1,46 @@
+import typed_data.fixed_ops;
+
+/// Fixed-width scalar declarations. The compiler resolves the identity of each
+/// declaration in this SDK module before generic specialization. These final
+/// classes have value semantics and never allocate an instance per scalar.
+/// A signed 8-bit integer with checked arithmetic.
+final class Int8 {}
+
+/// An unsigned 8-bit integer with checked arithmetic.
+final class Uint8 {}
+
+/// A signed 16-bit integer with checked arithmetic.
+final class Int16 {}
+
+/// An unsigned 16-bit integer with checked arithmetic.
+final class Uint16 {}
+
+/// A signed 32-bit integer with checked arithmetic.
+final class Int32 {}
+
+/// An unsigned 32-bit integer with checked arithmetic.
+final class Uint32 {}
+
+/// A signed 64-bit integer with checked arithmetic.
+final class Int64 {}
+
+/// An unsigned 64-bit integer with checked arithmetic.
+final class Uint64 {}
+
+/// Float16 floating point. Results round to the destination precision.
+final class Float16 {}
+
+/// BFloat16 floating point. Results round to the destination precision.
+final class BFloat16 {}
+
+/// Float32 floating point. Results round to the destination precision.
+final class Float32 {}
+
+/// Float64 floating point. Results round to the destination precision.
+final class Float64 {}
+
+/// An integer as wide as a pointer on the selected target.
+final class IntPtr {}
+
+/// An integer as wide as a pointer on the selected target.
+final class UintPtr {}

@@ -23,3 +23,18 @@ base64 = "0.22"
 candle-zlib.workspace = true
 tungstenite = { version = "0.30.0", features = ["rustls-tls-webpki-roots"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+
+[target.'cfg(windows)'.dependencies]
+candle-crypto.workspace = true
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem",
+    "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis",
+    "Win32_System_Diagnostics_ToolHelp", "Win32_System_IO", "Win32_System_Ioctl",
+    "Win32_System_LibraryLoader", "Win32_System_Power", "Win32_System_ProcessStatus",
+    "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_System_Threading",
+    "Win32_System_RemoteDesktop",
+    "Win32_System_WindowsProgramming", "Wdk_System_SystemInformation", "Wdk_System_SystemServices",
+] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"

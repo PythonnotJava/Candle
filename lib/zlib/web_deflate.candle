@@ -1,0 +1,345 @@
+import zlib.types;
+export { WebDeflate };
+
+/// Raw RFC 1951 block codec used by browsers without native zlib bindings.
+final class WebDeflate {
+    private static final List<int> lengths = [3,4,5,6,7,8,9,10,11,13,15,17,19,23,27,31,35,43,51,59,67,83,99,115,131,163,195,227,258];
+    private static final List<int> distances = [1,2,3,4,5,7,9,13,17,25,33,49,65,97,129,193,257,385,513,769,1025,1537,2049,3073,4097,6145,8193,12289,16385,24577];
+    private static final List<int> checks = WebDeflate.crcTable();
+
+    private static List<int> crcTable() {
+        List<int> table = [];
+        for (int i = 0; i < 256; i++) {
+            int value = i;
+            for (int j = 0; j < 8; j++) {
+                value = (value >>> 1) ^ ((value & 1) == 0 ? 0 : 3988292384);
+            }
+            table.add(value);
+        }
+        return table;
+    }
+
+    /// Continue a finalized CRC over the half-open interval [start, end).
+    static int crc32(List<int> data, int start, int end, int initial) {
+        int crc = initial ^ 4294967295;
+        for (int i = start; i < end; i++) {
+            crc = (crc >>> 8) ^ WebDeflate.checks[(crc ^ data[i]) & 255];
+        }
+        return crc ^ 4294967295;
+    }
+
+    static int adler32(List<int> data, int initial) {
+        int a = initial & 65535;
+        int b = initial >>> 16;
+        for (int i = 0; i < data.length; i++) {
+            a = (a + data[i]) % 65521;
+            b = (b + a) % 65521;
+        }
+        return (b << 16) | a;
+    }
+
+    private static int lengthBits(int index) {
+        if (index < 8 || index == 28) { return 0; }
+        return (index >>> 2) - 1;
+    }
+
+    private static int distanceBits(int index) {
+        return index < 4 ? 0 : (index >>> 1) - 1;
+    }
+
+    private static List<DeflateTree> fixed() {
+        List<int> literal = [];
+        List<int> distance = [];
+        for (int i = 0; i < 288; i++) {
+            literal.add(i < 144 ? 8 : (i < 256 ? 9 : (i < 280 ? 7 : 8)));
+        }
+        for (int i = 0; i < 32; i++) { distance.add(5); }
+        return [DeflateTree(literal, 15, false), DeflateTree(distance, 15, false)];
+    }
+
+    private static List<DeflateTree> dynamic(DeflateInput bits) {
+        int literals = bits.read(5) + 257;
+        int distances = bits.read(5) + 1;
+        int count = bits.read(4) + 4;
+        if (literals > 286 || distances > 30) { throw ZlibError("Invalid DEFLATE tree sizes"); }
+        List<int> order = [16,17,18,0,8,7,9,6,10,5,11,4,12,3,13,2,14,1,15];
+        List<int> code = Bytes.zeros(19);
+        for (int i = 0; i < count; i++) { code[order[i]] = bits.read(3); }
+        DeflateTree codes = DeflateTree(code, 7, false);
+        List<int> sizes = [];
+        int total = literals + distances;
+        when (sizes.length < total) {
+            int symbol = codes.read(bits);
+            int value = symbol;
+            int repeat = 1;
+            if (symbol == 16) {
+                if (sizes.length == 0) { throw ZlibError("Missing previous DEFLATE length"); }
+                value = sizes[sizes.length - 1];
+                repeat = bits.read(2) + 3;
+            } else if (symbol > 16) {
+                value = 0;
+                repeat = symbol == 17 ? bits.read(3) + 3 : bits.read(7) + 11;
+            }
+            if (repeat > total - sizes.length) { throw ZlibError("DEFLATE length repeat overflow"); }
+            for (int i = 0; i < repeat; i++) { sizes.add(value); }
+        }
+        if (sizes[256] == 0) { throw ZlibError("Missing DEFLATE block terminator"); }
+        return [DeflateTree(Bytes.slice(sizes, 0, literals), 15, false),
+                DeflateTree(Bytes.slice(sizes, literals, total), 15, true)];
+    }
+
+    /// Append just one member and return the offset of its first trailer byte.
+    /// Bytes already present in out never count as history for this member.
+    static int decode(List<int> data, int start, List<int> out, int maxOutput,
+            {List<int>? dictionary = null, bool allowSync = false, int window = 32768}) {
+        DeflateInput bits = DeflateInput(data, start);
+        int base = out.length;
+        List<int> prefix = [];
+        if (dictionary != null) { prefix = dictionary!; }
+        int last = 0;
+        List<DeflateTree> fixed = [];
+        when (last == 0) {
+            last = bits.read(1);
+            int kind = bits.read(2);
+            if (kind == 3) { throw ZlibError("Invalid DEFLATE block type"); }
+            if (kind == 0) {
+                bits.align();
+                int len = bits.read(16);
+                if (bits.read(16) + len != 65535) { throw ZlibError("Invalid DEFLATE stored length"); }
+                if (len > maxOutput - out.length) { throw ZlibError("DEFLATE exceeds maxOutputBytes"); }
+                int end = bits.position + len;
+                if (end > data.length) { throw ZlibError("Truncated DEFLATE block"); }
+                for (int i = bits.position; i < end; i++) { out.add(data[i]); }
+                bits.position = end;
+                if (allowSync && last == 0 && len == 0 && end == data.length) { return end; }
+                continue;
+            }
+            if (kind == 1 && fixed.length == 0) { fixed = WebDeflate.fixed(); }
+            List<DeflateTree> trees = kind == 1 ? fixed : WebDeflate.dynamic(bits);
+            DeflateTree literal = trees[0];
+            DeflateTree distance = trees[1];
+            when (true) {
+                int symbol = literal.read(bits);
+                if (symbol == 256) { break; }
+                if (symbol < 256) {
+                    if (out.length >= maxOutput) { throw ZlibError("DEFLATE exceeds maxOutputBytes"); }
+                    out.add(symbol);
+                    continue;
+                }
+                int n = symbol - 257;
+                if (n >= 29) { throw ZlibError("Reserved DEFLATE length"); }
+                int len = WebDeflate.lengths[n] + bits.read(WebDeflate.lengthBits(n));
+                int d = distance.read(bits);
+                if (d >= 30) { throw ZlibError("Reserved DEFLATE distance"); }
+                int back = WebDeflate.distances[d] + bits.read(WebDeflate.distanceBits(d));
+                if (back > window || back > out.length - base + prefix.length) { throw ZlibError("Invalid DEFLATE distance"); }
+                if (len > maxOutput - out.length) { throw ZlibError("DEFLATE exceeds maxOutputBytes"); }
+                for (int i = 0; i < len; i++) {
+                    int from = out.length - back;
+                    int byte = from < base ? prefix[prefix.length + from - base] : out[from];
+                    out.add(byte);
+                }
+            }
+        }
+        if (allowSync) { throw ZlibError("Not a DEFLATE synchronization point"); }
+        return bits.position;
+    }
+
+    /// Use byte-aligned stored blocks for level zero and for incompressible inputs.
+    private static List<int> store(List<int> data, bool last) {
+        List<int> out = [];
+        int start = 0;
+        when (true) {
+            int len = (data.length - start).clamp(0, 65535);
+            int end = start + len;
+            out.add(last && end == data.length ? 1 : 0);
+            out.add(len & 255);
+            out.add(len >>> 8);
+            out.add(255 - (len & 255));
+            out.add(255 - (len >>> 8));
+            for (int i = start; i < end; i++) { out.add(data[i]); }
+            if (end == data.length) { break; }
+            start = end;
+        }
+        if (!last && !data.isEmpty) {
+            out.add(0); out.add(0); out.add(0); out.add(255); out.add(255);
+        }
+        return out;
+    }
+
+    private static int key(List<int> data, int at, int capacity) {
+        return ((data[at] * 251 + data[at + 1]) * 251 + data[at + 2]) & (capacity - 1);
+    }
+
+    /// Find bounded LZ77 matches and write fixed canonical Huffman codes.
+    static List<int> encode(List<int> data, int level, int strategy,
+            {List<int>? dictionary = null, bool last = true}) {
+        if (level == 0) { return WebDeflate.store(data, last); }
+        DeflateOutput bits = DeflateOutput();
+        bits.send(last ? 3 : 2, 3);
+        List<int> original = data;
+        int start = 0;
+        if (dictionary != null && dictionary!.length > 0 && strategy != 2) {
+            List<int> history = dictionary!;
+            start = history.length.clamp(0, 32768);
+            data = Bytes.slice(history, history.length - start, history.length);
+            for (int k = 0; k < original.length; k++) { data.add(original[k]); }
+        }
+        int work = level < 0 ? 6 : level;
+        int capacity = 64;
+        when (capacity < 32768 && capacity < data.length * 2) { capacity = capacity * 2; }
+        List<int> heads = Bytes.zeros(capacity);
+        List<int> prev = Bytes.zeros(data.length.clamp(0, 32768));
+        int depth = 1 << (work >>> 1);
+        // A preset dictionary seeds the same bounded search as an earlier block.
+        for (int k = 0; k < start && k + 2 < data.length; k++) {
+            int hash = WebDeflate.key(data, k, capacity);
+            prev[k & 32767] = heads[hash];
+            heads[hash] = k + 1;
+        }
+        int i = start;
+        when (i < data.length) {
+            int best = 2;
+            int back = 0;
+            if (strategy != 2 && i + 2 < data.length) {
+                int key = WebDeflate.key(data, i, capacity);
+                int pos = strategy == 3 ? i - 1 : heads[key] - 1;
+                prev[i & 32767] = heads[key];
+                heads[key] = i + 1;
+                int limit = (data.length - i).clamp(0, 258);
+                int attempts = 0;
+                when (pos >= 0 && i - pos <= 32768 && attempts < depth) {
+                    int length = 0;
+                    when (length < limit && data[pos + length] == data[i + length]) { length++; }
+                    if (length > best) { best = length; back = i - pos; }
+                    if (length == limit || strategy == 3 || i - pos == 32768) { break; }
+                    pos = prev[pos & 32767] - 1;
+                    attempts++;
+                }
+            }
+            if (best < 3 || (strategy == 1 && best < 6)) {
+                bits.literal(data[i]);
+                i++;
+            } else {
+                int n = 28;
+                when (WebDeflate.lengths[n] > best) { n--; }
+                bits.literal(n + 257);
+                bits.send(best - WebDeflate.lengths[n], WebDeflate.lengthBits(n));
+                int d = 29;
+                when (WebDeflate.distances[d] > back) { d--; }
+                bits.code(d, 5);
+                bits.send(back - WebDeflate.distances[d], WebDeflate.distanceBits(d));
+                i += best;
+            }
+        }
+        bits.literal(256);
+        if (!last) { bits.send(0, 3); }
+        bits.align();
+        if (!last) { bits.send(0, 16); bits.send(65535, 16); }
+        if (bits.out.length > original.length + 5) { return WebDeflate.store(original, last); }
+        return bits.out;
+    }
+}
+
+/// Read only enough bytes for each field, leaving gzip trailers and later members intact.
+final class DeflateInput {
+    List<int> data;
+    int position;
+    private int buffer = 0;
+    private int count = 0;
+
+    DeflateInput(this.data, this.position);
+
+    int read(int n) {
+        when (this.count < n) {
+            if (this.position >= this.data.length) { throw ZlibError("Truncated DEFLATE stream"); }
+            this.buffer = this.buffer | (this.data[this.position] << this.count);
+            this.position++;
+            this.count += 8;
+        }
+        int result = this.buffer & ((1 << n) - 1);
+        this.buffer = this.buffer >>> n;
+        this.count -= n;
+        return result;
+    }
+
+    void align() { this.count = 0; this.buffer = 0; }
+}
+
+/// Canonical code counts and symbols sorted by length avoid exponential lookup tables.
+final class DeflateTree {
+    private List<int> counts = [];
+    private List<int> symbols = [];
+    private int maxBits = 0;
+
+    DeflateTree(List<int> sizes, int maximum, bool allowEmpty) {
+        this.counts = Bytes.zeros(maximum + 1);
+        for (int i = 0; i < sizes.length; i++) {
+            int n = sizes[i];
+            if (n < 0 || n > maximum) { throw ZlibError("Invalid Huffman length"); }
+            if (n > this.maxBits) { this.maxBits = n; }
+            this.counts[n]++;
+        }
+        if (this.maxBits == 0) {
+            if (!allowEmpty) { throw ZlibError("Empty Huffman tree"); }
+        } else {
+            int free = 1;
+            for (int n = 1; n <= this.maxBits; n++) {
+                free = 2 * free - this.counts[n];
+                if (free < 0) { throw ZlibError("Oversubscribed Huffman tree"); }
+                for (int i = 0; i < sizes.length; i++) {
+                    if (sizes[i] == n) { this.symbols.add(i); }
+                }
+            }
+            if (free > 0 && (maximum == 7 || this.maxBits != 1)) { throw ZlibError("Incomplete Huffman tree"); }
+        }
+    }
+
+    int read(DeflateInput bits) {
+        int code = 0;
+        int offset = 0;
+        for (int n = 1; n <= this.maxBits; n++) {
+            code = (code << 1) | bits.read(1);
+            if (code < this.counts[n]) { return this.symbols[offset + code]; }
+            offset += this.counts[n];
+            code -= this.counts[n];
+        }
+        throw ZlibError("Invalid Huffman symbol");
+    }
+}
+
+/// LSB-first DEFLATE fields and MSB-first canonical codes.
+final class DeflateOutput {
+    List<int> out = [];
+    private int buffer = 0;
+    private int count = 0;
+
+    void send(int value, int width) {
+        this.buffer = this.buffer | (value << this.count);
+        this.count += width;
+        when (this.count >= 8) {
+            this.out.add(this.buffer & 255);
+            this.buffer = this.buffer >>> 8;
+            this.count -= 8;
+        }
+    }
+
+    void code(int value, int width) {
+        int reversed = 0;
+        for (int i = 0; i < width; i++) {
+            reversed = (reversed << 1) | ((value >>> i) & 1);
+        }
+        this.send(reversed, width);
+    }
+
+    void literal(int symbol) {
+        if (symbol <= 143) { this.code(48 + symbol, 8); }
+        else if (symbol <= 255) { this.code(256 + symbol, 9); }
+        else if (symbol <= 279) { this.code(symbol - 256, 7); }
+        else { this.code(192 + symbol - 280, 8); }
+    }
+
+    void align() {
+        if (this.count > 0) { this.send(0, 8 - this.count); }
+    }
+}

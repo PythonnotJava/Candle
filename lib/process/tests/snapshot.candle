@@ -1,0 +1,60 @@
+import process;
+
+void check(bool ok, String label) {
+    if (!ok) { throw StateError(label); }
+}
+
+int main() {
+    int id = Process.id();
+    ProcessSnapshot first = Process.snapshot();
+    if (!Process.supported()) {
+        check(id == -1 && first.error == ProcessError.unsupported, "sandbox status");
+        check(first.rows.length == 0 && Process.list().length == 0, "sandbox enumeration");
+        check(Process.find(1) == null, "sandbox lookup");
+        print("process sandbox passed");
+        return 0;
+    }
+    check(first.error == 0 && first.rows.length > 0, "enumeration");
+    check(id > 0 && Process.find(-1) == null, "pid validation");
+    check(Process.find(4294967296) == null, "pid overflow");
+    ProcessInfo? result = first.find(id);
+    check(result != null, "current process");
+    ProcessInfo row = result!;
+    check(row.pid == id && row.creationKey > 0 && row.queryError == 0, "identity");
+    check(row.startedMillis > 0 && row.name.length > 0, "start time and image");
+    check(row.threadCount > 0 && row.memoryUsage > 0, "live counters");
+    check(row.executable == "" && row.commandLine == "" && row.user == "", "opt-in details");
+    check(row.isAlive() && row.lastError == 0, "same kernel instance");
+    check(row.cpuUsage >= -1.0 && row.cpuUsage <= 100.0, "initial sample");
+    ProcessInfo? details = Process.find(id);
+    check(details != null && details!.sameInstance(row), "lookup by pid");
+    check(details!.executable.length > 0 && details!.user.length > 0, "details");
+    check(details!.userMicros >= row.userMicros && details!.kernelMicros >= row.kernelMicros, "cpu time");
+    ProcessInfo? light = Process.find(id, details: false);
+    check(light != null && light!.commandLine == "" && light!.executable == "", "light lookup");
+    check(light!.cpuUsage >= 0.0 && light!.cpuUsage <= 100.0, "lookup rate");
+    check(light!.readBytesPerSecond >= 0 && light!.writeBytesPerSecond >= 0, "io rates");
+    ProcessInfo? parent = first.parentOf(row);
+    if (parent != null) {
+        check(parent!.pid == row.parentPid, "parent");
+        List<ProcessInfo> siblings = first.childrenOf(parent!);
+        bool found = false;
+        for (int i = 0; i < siblings.length; i++) {
+            if (siblings[i].sameInstance(row)) { found = true; }
+        }
+        check(found, "child relationship");
+    }
+    List<ProcessInfo> rows = Process.list();
+    bool matched = false;
+    for (int i = 0; i < rows.length; i++) {
+        if (rows[i].pid == id) {
+            check(rows[i].sameInstance(row), "same process");
+            check(rows[i].cpuUsage >= 0.0 && rows[i].cpuUsage <= 100.0, "capacity rate");
+            matched = true;
+        }
+    }
+    check(matched, "repeated enumeration");
+    check(ProcessPriority.normal == 32, "priority constants");
+    print("process snapshot passed");
+    return 0;
+}

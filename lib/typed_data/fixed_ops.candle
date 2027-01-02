@@ -1,0 +1,78 @@
+import typed_data.native;
+
+export { FixedOps };
+
+/// Integer results are represented by their low 64 bits. Mode 3 tests
+/// representability; the ABI never uses a reserved integer as a sentinel.
+ellipsis int td_fx_calc(int a, int b, int kind, int op, int mode);
+ellipsis int td_fx_cast(int value, int src, int dst, int mode);
+ellipsis int td_fx_from_f(double value, int dst, int mode);
+ellipsis double td_fx_to_f(int value, int src);
+ellipsis int td_fx_compare(int a, int b, int kind);
+ellipsis double td_fx_round(double value, int kind);
+ellipsis int td_fx_bits(double value, int kind);
+ellipsis double td_fx_float(int value, int kind);
+
+/// Scalar operations shared by typed values and compact numeric storage.
+/// Integer type IDs alternate signed/unsigned at widths 8, 16, 32 and 64.
+/// Float IDs 9, 10, 11 and 12 denote binary16, bfloat16, binary32 and binary64.
+final class FixedOps {
+    /// Keep the exact previous value of x++ even when rounding made x+1 == x.
+    static double previousFloat(double before, double after) => before;
+    /// Mode 0 raises on overflow, 1 wraps and 2 saturates. Division by zero
+    /// and invalid shifts always fail, even under a non-throwing overflow mode.
+    static int calc(int a, int b, int kind, int op, int mode) {
+        if (kind < 1 || kind > 8 || mode < 0 || mode > 2 || op < 0 || op > 11 ||
+            (mode == 0 && td_fx_calc(a, b, kind, op, 3) == 0) ||
+            ((op == 3 || op == 4 || op == 11) && b == 0) ||
+            ((op == 5 || op == 6 || op == 10) && (b < 0 || b >= (8 << ((kind - 1) >> 1))))) {
+            throw RangeError("Invalid or overflowing fixed-width operation");
+        }
+        return td_fx_calc(a, b, kind, op, mode);
+    }
+
+    /// Return null for an invalid operation or overflowing result.
+    static int? checked(int a, int b, int kind, int op) {
+        if (td_fx_calc(a, b, kind, op, 3) == 0) { return null; }
+        return td_fx_calc(a, b, kind, op, 0);
+    }
+
+    /// Convert an integer preserving signedness and the full Uint64 range.
+    static int cast(int value, int src, int dst, int mode) {
+        if (src < 1 || src > 8 || dst < 1 || dst > 8 || mode < 0 || mode > 2 ||
+            (mode == 0 && td_fx_cast(value, src, dst, 3) == 0)) {
+            throw RangeError("Integer outside destination range");
+        }
+        return td_fx_cast(value, src, dst, mode);
+    }
+
+    /// Truncate a finite value towards zero before narrowing.
+    static int fromDouble(double value, int dst, int mode) {
+        if (dst < 1 || dst > 8 || mode < 0 || mode > 2 || !value.isFinite ||
+            (mode == 0 && td_fx_from_f(value, dst, 3) == 0)) {
+            throw RangeError("Invalid floating-point conversion");
+        }
+        return td_fx_from_f(value, dst, mode);
+    }
+
+    /// Widen a signed or unsigned integer to binary64.
+    static double toDouble(int value, int src) => td_fx_to_f(value, src);
+
+    /// Compare according to the type's signedness.
+    static int compare(int a, int b, int kind) => td_fx_compare(a, b, kind);
+
+    /// Render even the upper half of the unsigned 64-bit range exactly.
+    static String format(int value, int kind) {
+        if (kind == 8) { return td_unsigned(value); }
+        return value.toString();
+    }
+
+    /// Round once to the requested destination precision.
+    static double roundFloat(double value, int kind) => td_fx_round(value, kind);
+
+    /// Return the binary representation at the selected precision.
+    static int floatBits(double value, int kind) => td_fx_bits(value, kind);
+
+    /// Expand an encoded floating-point value into a double.
+    static double bitsFloat(int value, int kind) => td_fx_float(value, kind);
+}

@@ -1,0 +1,209 @@
+/// Recognize well-known binary signatures without consulting names or the filesystem.
+/// A successful match describes the header only. Unknown data yields an empty string.
+final class MimeSignatures {
+    /// Upper bound on bytes inspected, including ZIP local file headers.
+    static final int maxBytes = 65536;
+
+    /// Copy at most this many bytes from a stream or typed view before calling detect.
+    static int prefixLength(int first, int second) {
+        if (first == 80 && second == 75) { return MimeSignatures.maxBytes; }
+        return 512;
+    }
+
+    /// Match an ASCII field directly, without allocating or decoding the entire file.
+    private static bool at(List<int> b, int offset, String field) {
+        if (offset < 0 || offset + field.length > b.length) { return false; }
+        for (int i = 0; i < field.length; i++) {
+            if (b[offset + i] != ord(field[i])) { return false; }
+        }
+        return true;
+    }
+
+    /// ISO base media files share ftyp. Only trust known major brands or compatible
+    /// brands inside the first box, never a four-character sequence in the payload.
+    private static String iso(List<int> b) {
+        int size = Bytes.readBE(b, 0, 4);
+        if (size < 16 || size > MimeSignatures.maxBytes || size % 4 != 0) { return ""; }
+        int end = size.clamp(0, b.length.clamp(0, 512));
+        String fallback = "";
+        for (int i = 8; i + 4 <= end; i += 4) {
+            if (i == 12) { continue; } // minor version
+            if (MimeSignatures.at(b, i, "avif") || MimeSignatures.at(b, i, "avis")) { return "image/avif"; }
+            if (MimeSignatures.at(b, i, "heic") || MimeSignatures.at(b, i, "heix") ||
+                MimeSignatures.at(b, i, "hevc") || MimeSignatures.at(b, i, "hevx")) { return "image/heic"; }
+            if (MimeSignatures.at(b, i, "mif1") || MimeSignatures.at(b, i, "msf1")) { fallback = "image/heif"; }
+            if (MimeSignatures.at(b, i, "M4A ") || MimeSignatures.at(b, i, "M4B ")) { return "audio/mp4"; }
+            if (MimeSignatures.at(b, i, "qt  ")) { return "video/quicktime"; }
+            if (fallback.isEmpty && (MimeSignatures.at(b, i, "isom") || MimeSignatures.at(b, i, "mp41") ||
+                MimeSignatures.at(b, i, "mp42") || MimeSignatures.at(b, i, "M4V ") ||
+                MimeSignatures.at(b, i, "avc1") || (MimeSignatures.at(b, i, "iso") && b[i + 3] >= 48 && b[i + 3] <= 57))) {
+                fallback = "video/mp4";
+            }
+        }
+        return fallback;
+    }
+
+    /// The first Ogg packet begins immediately after the segment table.
+    private static String ogg(List<int> b) {
+        if (b[4] != 0) { return ""; }
+        if (b.length >= 28 && b[26] > 0 && b[26] <= 255) {
+            int start = 27 + b[26];
+            if (start < b.length) {
+                if (b[start] == 128 && MimeSignatures.at(b, start + 1, "theora")) { return "video/ogg"; }
+                if (MimeSignatures.at(b, start, "OpusHead") || MimeSignatures.at(b, start, "Speex   ") ||
+                    (b[start] == 1 && MimeSignatures.at(b, start + 1, "vorbis")) ||
+                    (b[start] == 127 && MimeSignatures.at(b, start + 1, "FLAC"))) { return "audio/ogg"; }
+            }
+        }
+        return "application/ogg";
+    }
+
+    /// Check the DocType element in the EBML header. The container may carry audio only.
+    private static String ebml(List<int> b) {
+        if (b.length < 8 || b[4] <= 0 || b[4] > 255) { return ""; }
+        int width = 1;
+        int marker = 128;
+        when (b[4] < marker) { width++; marker = marker ~/ 2; }
+        if (4 + width > b.length) { return ""; }
+        int size = b[4] - marker;
+        for (int j = 5; j < 4 + width; j++) { size = size * 256 + b[j]; }
+        int end = (4 + width + size).clamp(0, b.length.clamp(0, 512));
+        for (int i = 4 + width; i + 7 <= end; i++) {
+            if (b[i] != 66 || b[i + 1] != 130) { continue; }
+            if (b[i + 2] == 132 && MimeSignatures.at(b, i + 3, "webm")) { return "video/webm"; }
+            if (b[i + 2] == 136 && i + 11 <= end && MimeSignatures.at(b, i + 3, "matroska")) { return "video/x-matroska"; }
+        }
+        return "";
+    }
+
+    /// Read only a stored first entry named "mimetype". Never unpack an arbitrary ZIP.
+    private static String packageType(List<int> b, int pos, int length) {
+        if (length == 20 && MimeSignatures.at(b, pos, "application/epub+zip")) { return "application/epub+zip"; }
+        if (length == 39 && MimeSignatures.at(b, pos, "application/vnd.oasis.opendocument.text")) {
+            return "application/vnd.oasis.opendocument.text";
+        }
+        if (length == 46 && MimeSignatures.at(b, pos, "application/vnd.oasis.opendocument.spreadsheet")) {
+            return "application/vnd.oasis.opendocument.spreadsheet";
+        }
+        if (length == 47 && MimeSignatures.at(b, pos, "application/vnd.oasis.opendocument.presentation")) {
+            return "application/vnd.oasis.opendocument.presentation";
+        }
+        return "";
+    }
+
+    /// Follow declared local-header lengths. A ZIP descriptor, encryption, ZIP64
+    /// or a missing part in the bounded prefix leaves the generic ZIP result.
+    private static String zip(List<int> b) {
+        int end = b.length.clamp(0, MimeSignatures.maxBytes);
+        int pos = 0;
+        bool manifest = false;
+        int family = 0;
+        int macroFamily = 0;
+        when (pos + 30 <= end && MimeSignatures.at(b, pos, "PK") && b[pos + 2] == 3 && b[pos + 3] == 4) {
+            int flags = Bytes.readLE(b, pos + 6, 2);
+            int method = Bytes.readLE(b, pos + 8, 2);
+            int compressed = Bytes.readLE(b, pos + 18, 4);
+            int nameSize = Bytes.readLE(b, pos + 26, 2);
+            int extraSize = Bytes.readLE(b, pos + 28, 2);
+            int name = pos + 30;
+            int data = name + nameSize + extraSize;
+            if (nameSize == 0 || data > end || (flags & 1) != 0 || compressed == 4294967295) { break; }
+            if (pos == 0 && nameSize == 8 && MimeSignatures.at(b, name, "mimetype") && method == 0 && data + compressed <= end) {
+                String mime = MimeSignatures.packageType(b, data, compressed);
+                if (!mime.isEmpty) { return mime; }
+            }
+            if (nameSize == 19 && MimeSignatures.at(b, name, "[Content_Types].xml")) { manifest = true; }
+            int part = 0;
+            if (nameSize == 17 && MimeSignatures.at(b, name, "word/document.xml")) { part = 1; }
+            if (nameSize == 15 && MimeSignatures.at(b, name, "xl/workbook.xml")) { part = 2; }
+            if (nameSize == 20 && MimeSignatures.at(b, name, "ppt/presentation.xml")) { part = 3; }
+            if (part > 0) {
+                if (family != 0 && family != part) { return "application/zip"; }
+                family = part;
+            }
+            // A VBA project can follow the main document. Its absence in this
+            // prefix cannot be used to establish that the package is macro-free.
+            if (nameSize == 19 && MimeSignatures.at(b, name, "word/vbaProject.bin")) { macroFamily = 1; }
+            if (nameSize == 17 && MimeSignatures.at(b, name, "xl/vbaProject.bin")) { macroFamily = 2; }
+            if (nameSize == 18 && MimeSignatures.at(b, name, "ppt/vbaProject.bin")) { macroFamily = 3; }
+            if ((flags & 8) != 0) { break; }
+            pos = data + compressed;
+        }
+        if (!manifest || (macroFamily != 0 && family != macroFamily)) { return "application/zip"; }
+        if (macroFamily == 1) { return "application/vnd.ms-word.document.macroenabled.12"; }
+        if (macroFamily == 2) { return "application/vnd.ms-excel.sheet.macroenabled.12"; }
+        if (macroFamily == 3) { return "application/vnd.ms-powerpoint.presentation.macroenabled.12"; }
+        if (family == 1) { return "application/vnd.openxmlformats-officedocument.wordprocessingml.document"; }
+        if (family == 2) { return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"; }
+        if (family == 3) { return "application/vnd.openxmlformats-officedocument.presentationml.presentation"; }
+        return "application/zip";
+    }
+
+    /// Identify a binary prefix. A match is not a guarantee of validity, safety or codec support.
+    static String detect(List<int> b) {
+        int n = b.length;
+        if (n < 3) { return ""; }
+        int first = b[0];
+        if (first == 255) {
+            if (b[1] == 216 && b[2] == 255) { return "image/jpeg"; }
+            if (n >= 7 && (b[1] & 246) == 240 && (b[2] & 60) != 60) { return "audio/aac"; }
+            if (n >= 4 && (b[1] & 224) == 224 && (b[1] & 24) != 8 && (b[1] & 6) != 0 &&
+                (b[2] & 240) != 240 && (b[2] & 240) != 0 && (b[2] & 12) != 12) { return "audio/mpeg"; }
+            return "";
+        }
+        if (first == 31 && b[1] == 139 && b[2] == 8) { return "application/gzip"; }
+        if (n < 4) { return ""; }
+        if (first == 137 && MimeSignatures.at(b, 1, "PNG\r\n") && n >= 8 && b[6] == 26 && b[7] == 10) { return "image/png"; }
+        if (first == 71 && (MimeSignatures.at(b, 0, "GIF87a") || MimeSignatures.at(b, 0, "GIF89a"))) { return "image/gif"; }
+        if (first == 66 && b[1] == 77 && n >= 14 && Bytes.readLE(b, 6, 4) == 0 && Bytes.readLE(b, 10, 4) >= 14 &&
+            Bytes.readLE(b, 2, 4) >= Bytes.readLE(b, 10, 4)) { return "image/bmp"; }
+        if (first == 0 && b[1] == 0 && b[2] == 1 && b[3] == 0 && n >= 6 && (b[4] != 0 || b[5] != 0)) {
+            return "image/x-icon";
+        }
+        if ((first == 73 && b[1] == 73 && b[2] == 42 && b[3] == 0) ||
+            (first == 77 && b[1] == 77 && b[2] == 0 && b[3] == 42)) { return "image/tiff"; }
+
+        if (n >= 12 && first == 0 && Bytes.readBE(b, 0, 4) == 12 && MimeSignatures.at(b, 4, "JXL \r\n") &&
+            b[10] == 135 && b[11] == 10) { return "image/jxl"; }
+        if (n >= 6 && MimeSignatures.at(b, 0, "8BPS") && b[4] == 0 && b[5] == 1) { return "image/vnd.adobe.photoshop"; }
+        if (n >= 12 && MimeSignatures.at(b, 0, "FORM") &&
+            (MimeSignatures.at(b, 8, "AIFF") || MimeSignatures.at(b, 8, "AIFC"))) { return "audio/aiff"; }
+        if (n >= 12 && MimeSignatures.at(b, 0, "RIFF")) {
+            if (MimeSignatures.at(b, 8, "WEBP")) { return "image/webp"; }
+            if (MimeSignatures.at(b, 8, "WAVE")) { return "audio/wav"; }
+            if (MimeSignatures.at(b, 8, "AVI ")) { return "video/x-msvideo"; }
+        }
+        if (n >= 12 && MimeSignatures.at(b, 4, "ftyp")) { return MimeSignatures.iso(b); }
+        if (first == 26 && b[1] == 69 && b[2] == 223 && b[3] == 163) { return MimeSignatures.ebml(b); }
+        if (n >= 5 && MimeSignatures.at(b, 0, "OggS")) { return MimeSignatures.ogg(b); }
+        if (MimeSignatures.at(b, 0, "fLaC")) { return "audio/flac"; }
+        if (MimeSignatures.at(b, 0, "MThd") && n >= 8 && Bytes.readBE(b, 4, 4) == 6) { return "audio/midi"; }
+        if (MimeSignatures.at(b, 0, "ID3") && b[3] >= 2 && b[3] <= 4) { return "audio/mpeg"; }
+
+        if (first == 80 && b[1] == 75) {
+            if (b[2] == 3 && b[3] == 4) { return MimeSignatures.zip(b); }
+            if (b[2] == 5 && b[3] == 6) { return "application/zip"; }
+        }
+        if (MimeSignatures.at(b, 0, "BZh") && b[3] >= 49 && b[3] <= 57) { return "application/x-bzip2"; }
+        if (first == 40 && b[1] == 181 && b[2] == 47 && b[3] == 253) { return "application/zstd"; }
+        if (first == 253 && MimeSignatures.at(b, 1, "7zXZ") && n >= 6 && b[5] == 0) { return "application/x-xz"; }
+        if (n >= 6 && first == 55 && b[1] == 122 && b[2] == 188 && b[3] == 175 && b[4] == 39 && b[5] == 28) {
+            return "application/x-7z-compressed";
+        }
+        if (n >= 7 && MimeSignatures.at(b, 0, "Rar!") && b[4] == 26 && b[5] == 7 &&
+            (b[6] == 0 || (n >= 8 && b[6] == 1 && b[7] == 0))) { return "application/vnd.rar"; }
+        if (n >= 263 && MimeSignatures.at(b, 257, "ustar") && (b[262] == 0 || b[262] == 32)) { return "application/x-tar"; }
+
+        if (MimeSignatures.at(b, 0, "%PDF-")) { return "application/pdf"; }
+        if (MimeSignatures.at(b, 0, "{\\rtf")) { return "application/rtf"; }
+        if (n >= 16 && MimeSignatures.at(b, 0, "SQLite format 3") && b[15] == 0) { return "application/vnd.sqlite3"; }
+        if (first == 0 && MimeSignatures.at(b, 1, "asm")) { return "application/wasm"; }
+        if (n >= 12 && MimeSignatures.at(b, 0, "glTF") && Bytes.readLE(b, 4, 4) == 2 &&
+            Bytes.readLE(b, 8, 4) >= 12) { return "model/gltf-binary"; }
+        if (MimeSignatures.at(b, 0, "wOFF")) { return "font/woff"; }
+        if (MimeSignatures.at(b, 0, "wOF2")) { return "font/woff2"; }
+        if (n >= 12 && MimeSignatures.at(b, 0, "OTTO") && Bytes.readBE(b, 4, 2) > 0) { return "font/otf"; }
+        if (first == 0 && b[1] == 1 && b[2] == 0 && b[3] == 0 && n >= 12 && Bytes.readBE(b, 4, 2) > 0) { return "font/ttf"; }
+        return "";
+    }
+}

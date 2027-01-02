@@ -1,0 +1,11 @@
+/.local/
+/build/
+/target/
+/bin/*.exe
+__pycache__/
+*.pyc
+*.bin
+*.elf
+*.map
+*.hex
+

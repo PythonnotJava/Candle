@@ -1,0 +1,405 @@
+import typed_data;
+import zlib;
+import zip.zip_types;
+import zip.zip_archive;
+
+export { ZipWriter };
+
+/// An independent snapshot of an entry. Header lengths and offsets are generated per build.
+final class ZipMember {
+    String name;
+    List<int> encoded;
+    List<int> note = [];
+    List<int> data = [];
+    List<int> local = [];
+    List<int> central = [];
+    int method = 0;
+    int size = 0;
+    int crc = 0;
+    int date = 33;
+    int time = 0;
+    int creator = 788;
+    int internal = 0;
+    int external = 2175008768;
+    bool directory = false;
+    bool active = true;
+    int offset = 0;
+    int next = -1;
+
+    ZipMember(this.name) {
+        this.encoded = Utf8.encode(name);
+        if (this.encoded.length > 65535) { throw ZipError("ZIP name exceeds 65535 UTF-8 bytes"); }
+    }
+
+    /// Store an independent compressed representation and commit only on success.
+    void setData(Uint8List input, bool compress, int level) {
+        if (level < -1 || level > 9) { throw ZipError("ZIP level must be -1 or 0 through 9"); }
+        try {
+            int checksum = Zlib.crc32(input);
+            Uint8List payload = compress ? Zlib.deflate(input, level: level) : input;
+            this.data = payload.toList();
+            this.size = input.length;
+            this.method = compress ? 8 : 0;
+            this.crc = checksum;
+        } catch (ZlibError e) {
+            throw ZipError(e.message);
+        }
+    }
+
+    /// ZIP64 and legacy Unicode fields depend on old offsets or name bytes.
+    static List<int> retained(List<int> extra) {
+        List<int> result = [];
+        int i = 0;
+        when (i < extra.length) {
+            if (extra.length - i < 4) { throw ZipError("Truncated ZIP extra field header"); }
+            int tag = Bytes.readLE(extra, i, 2);
+            int end = i + 4 + Bytes.readLE(extra, i + 2, 2);
+            if (end > extra.length) { throw ZipError("Truncated ZIP extra field"); }
+            if (tag != 1 && tag != 28789 && tag != 25461) {
+                for (int k = i; k < end; k++) { result.add(extra[k]); }
+            }
+            i = end;
+        }
+        return result;
+    }
+
+    /// Append one local or central header using offsets from the new layout.
+    void write(ZipSink out, bool centralHeader, bool force) {
+        bool wideSize = force || this.size >= 4294967295 || this.data.length >= 4294967295;
+        bool wideOffset = force || this.offset >= 4294967295;
+        int version = (wideSize || wideOffset) ? 45 : 20;
+        List<int> extra = centralHeader ? this.central : this.local;
+        int wideLength = (wideSize ? 16 : 0) + ((centralHeader && wideOffset) ? 8 : 0);
+        int length = extra.length + (wideLength > 0 ? 4 + wideLength : 0);
+        if (length > 65535 || this.note.length > 65535) { throw ZipError("ZIP metadata exceeds 65535 bytes"); }
+        out.u32(centralHeader ? 33639248 : 67324752);
+        if (centralHeader) { out.u16((this.creator & 65280) | (this.creator & 255).clamp(version, 255)); }
+        out.u16(version);
+        out.u16(2048);
+        out.u16(this.method);
+        out.u16(this.time);
+        out.u16(this.date);
+        out.u32(this.crc);
+        out.u32(wideSize ? 4294967295 : this.data.length);
+        out.u32(wideSize ? 4294967295 : this.size);
+        out.u16(this.encoded.length);
+        out.u16(length);
+        if (centralHeader) {
+            out.u16(this.note.length);
+            out.u16(0);
+            out.u16(this.internal);
+            out.u32(this.external);
+            out.u32(wideOffset ? 4294967295 : this.offset);
+        }
+        out.append(this.encoded);
+        if (wideLength != 0) {
+            out.u16(1);
+            out.u16(wideLength);
+            if (wideSize) { out.u64(this.size); out.u64(this.data.length); }
+            if (centralHeader && wideOffset) { out.u64(this.offset); }
+        }
+        out.append(extra);
+        if (centralHeader) { out.append(this.note); } else { out.append(this.data); }
+    }
+}
+
+/// Little-endian output. ZIP64 sentinel values are selected by the caller before writing.
+final class ZipSink {
+    List<int> bytes = [];
+
+    void u16(int value) {
+        this.bytes.add(value & 255);
+        this.bytes.add((value >>> 8) & 255);
+    }
+
+    void u32(int value) {
+        this.u16(value);
+        this.u16(value >>> 16);
+    }
+
+    void u64(int value) {
+        this.u32(value);
+        this.u32(value >>> 32);
+    }
+
+    void append(List<int> bytes) {
+        for (int i = 0; i < bytes.length; i++) { this.bytes.add(bytes[i]); }
+    }
+
+    /// ZIP64 carries full sizes. Legacy readers see reserved sentinel values.
+    void finish(int count, int start, bool wide, List<int> note) {
+        int here = this.bytes.length;
+        int size = here - start;
+        if (count >= 65535 || start >= 4294967295 || size >= 4294967295) { wide = true; }
+        if (wide) {
+            this.u32(101075792);
+            this.u64(44);
+            this.u16(813);
+            this.u16(45);
+            this.u32(0);
+            this.u32(0);
+            this.u64(count);
+            this.u64(count);
+            this.u64(size);
+            this.u64(start);
+            this.u32(117853008);
+            this.u32(0);
+            this.u64(here);
+            this.u32(1);
+        }
+        this.u32(101010256);
+        this.u16(0);
+        this.u16(0);
+        this.u16(wide ? 65535 : count);
+        this.u16(wide ? 65535 : count);
+        this.u32(wide ? 4294967295 : size);
+        this.u32(wide ? 4294967295 : start);
+        this.u16(note.length);
+        this.append(note);
+    }
+}
+
+/// A single-disk in-memory writer. Supply relative member paths and explicit directory entries.
+/// Builds are repeatable and do not close the writer. New entries have a deterministic DOS epoch.
+final class ZipWriter {
+    /// Archive comment, encoded in UTF-8 at build time.
+    String comment = "";
+    private List<ZipMember> members = [];
+    private int count = 0;
+    // Grow a bucket index to keep insertion practical for ZIP64 entry counts.
+    private List<int> heads = [];
+
+    ZipWriter();
+
+    private static String name(String path) {
+        String value = path.replaceAll("\\", "/");
+        if (value.isEmpty || value.startsWith("/") || value.contains(":") || value.contains("" + chr(0)) ||
+            value.contains("//") || ("/" + value + "/").contains("/../") || ("/" + value + "/").contains("/./")) {
+            throw ZipError("Expected a relative ZIP name without empty or dot segments");
+        }
+        return value;
+    }
+
+    private int bucket(String name) {
+        int code = 0;
+        for (int i = 0; i < name.length; i++) { code = (code * 131 + ord(name[i])) & 4294967295; }
+        return code & (this.heads.length - 1);
+    }
+
+    private int locate(String name) {
+        if (this.heads.length == 0) { return -1; }
+        int i = this.heads[this.bucket(name)];
+        when (i != -1) {
+            ZipMember row = this.members[i];
+            if (row.active && row.name == name) { return i; }
+            i = row.next;
+        }
+        return -1;
+    }
+
+    private void index(ZipMember item, int position) {
+        int key = this.bucket(item.name);
+        item.next = this.heads[key];
+        this.heads[key] = position;
+    }
+
+    private void insert(ZipMember item) {
+        if (this.locate(item.name) >= 0) { throw ZipError("Duplicate ZIP entry: " + item.name); }
+        if (this.members.length >= this.heads.length) {
+            int capacity = this.heads.length == 0 ? 16 : this.heads.length * 2;
+            this.heads = [];
+            for (int i = 0; i < capacity; i++) { this.heads.add(-1); }
+            for (int i = 0; i < this.members.length; i++) {
+                if (this.members[i].active) { this.index(this.members[i], i); }
+            }
+        }
+        this.index(item, this.members.length);
+        this.members.add(item);
+        this.count++;
+    }
+
+    private ZipMember findMember(String name) {
+        int i = this.locate(ZipWriter.name(name));
+        if (i < 0) { throw ZipError("ZIP entry not found: " + name); }
+        return this.members[i];
+    }
+
+    private static Uint8List packed(List<int> bytes) {
+        if (bytes == null) { throw ZipError("ZIP data cannot be null"); }
+        for (int i = 0; i < bytes.length; i++) {
+            if (bytes[i] < 0 || bytes[i] > 255) { throw ZipError.at("Invalid ZIP input byte", i); }
+        }
+        return Uint8List.fromList(bytes);
+    }
+
+    /// Import members in directory order. Optional verification inflates and checks every CRC.
+    static ZipWriter fromArchive(ZipArchive archive, {bool verify = false}) {
+        if (archive == null) { throw ZipError("ZIP source cannot be null"); }
+        ZipWriter writer = ZipWriter();
+        writer.comment = archive.comment;
+        for (int i = 0; i < archive.entries.length; i++) {
+            ZipEntry e = archive.entries[i];
+            if (verify) { archive.readPackedEntry(e); }
+            ZipMember item = ZipMember(ZipWriter.name(e.name));
+            item.data = archive.compressedEntry(e);
+            item.local = ZipMember.retained(archive.localExtra(e));
+            item.central = ZipMember.retained(e.extra);
+            item.note = Utf8.encode(e.comment);
+            item.directory = e.isDirectory();
+            item.creator = e.versionMadeBy;
+            item.method = e.compressionMethod;
+            item.size = e.uncompressedSize;
+            item.crc = e.crc32;
+            item.internal = e.internalAttributes;
+            item.external = e.externalAttributes;
+            item.time = e.modifiedTime;
+            item.date = e.modifiedDate;
+            writer.insert(item);
+        }
+        return writer;
+    }
+
+    /// Number of active entries, including explicit directories.
+    int len() => this.count;
+
+    /// Test for an exact entry name, normalizing Windows separators.
+    bool has(String name) => this.locate(ZipWriter.name(name)) >= 0;
+
+    /// Return a fresh list of entry names in output order.
+    List<String> names() {
+        List<String> out = [];
+        for (int i = 0; i < this.members.length; i++) {
+            if (this.members[i].active) { out.add(this.members[i].name); }
+        }
+        return out;
+    }
+
+    /// Add a stored directory with a trailing slash and Unix and DOS directory markers.
+    void addDirectory(String name) {
+        String value = ZipWriter.name(name);
+        ZipMember item = ZipMember(value.endsWith("/") ? value : value + "/");
+        item.directory = true;
+        item.external = 1106051088;
+        this.insert(item);
+    }
+
+    /// Add the visible range of a packed byte view. Source bytes may be reused afterwards.
+    void addPacked(String name, Uint8List data, {bool compress = true, int level = -1}) {
+        ZipMember item = ZipMember(ZipWriter.name(name));
+        if (item.name.endsWith("/")) { throw ZipError("Use addDirectory for a ZIP directory"); }
+        item.setData(data, compress, level);
+        this.insert(item);
+    }
+
+    /// Add binary data using raw DEFLATE, or method 0 when compress is false.
+    void addBytes(String name, List<int> data, {bool compress = true, int level = -1}) {
+        this.addPacked(name, ZipWriter.packed(data), compress: compress, level: level);
+    }
+
+    /// Add UTF-8 text without a byte order mark.
+    void addText(String name, String text, {bool compress = true, int level = -1}) {
+        this.addPacked(name, Uint8List.fromUtf8(text), compress: compress, level: level);
+    }
+
+    /// Read one local file and place it at a caller-selected relative archive name.
+    void addFile(String name, String path, {bool compress = true, int level = -1}) {
+        if (path.isEmpty || !Fs.exists(path) || Fs.isDir(path)) { throw ZipError("Cannot read ZIP input: " + path); }
+        List<int> bytes = Bytes.fromRaw(Fs.readBytes(path));
+        if (bytes.length != Fs.size(path)) { throw ZipError("ZIP input changed or could not be read: " + path); }
+        this.addBytes(name, bytes, compress: compress, level: level);
+    }
+
+    /// Change one existing file without disturbing its position, timestamps or comment.
+    void replacePacked(String name, Uint8List data, {bool compress = true, int level = -1}) {
+        ZipMember item = this.findMember(name);
+        if (item.directory) { throw ZipError("Cannot replace ZIP directory: " + name); }
+        item.setData(data, compress, level);
+    }
+
+    /// Replace an existing file with validated bytes.
+    void replaceBytes(String name, List<int> data, {bool compress = true, int level = -1}) {
+        this.replacePacked(name, ZipWriter.packed(data), compress: compress, level: level);
+    }
+
+    /// Replace one file with UTF-8 text.
+    void replaceText(String name, String text, {bool compress = true, int level = -1}) {
+        this.replacePacked(name, Uint8List.fromUtf8(text), compress: compress, level: level);
+    }
+
+    /// Set the entry comment without rewriting its compressed data.
+    void setComment(String name, String text) {
+        ZipMember item = this.findMember(name);
+        List<int> note = Utf8.encode(text);
+        if (note.length > 65535) { throw ZipError("ZIP entry comment exceeds 65535 UTF-8 bytes"); }
+        item.note = note;
+    }
+
+    /// Rename a single file in place. No decompression or implicit subtree moves occur.
+    void rename(String name, String newName) {
+        ZipMember item = this.findMember(name);
+        String target = ZipWriter.name(newName);
+        if (item.directory || target.endsWith("/")) { throw ZipError("Expected ZIP file names"); }
+        if (item.name == target) { return; }
+        if (this.locate(target) >= 0) { throw ZipError("Duplicate ZIP entry: " + target); }
+        List<int> encoded = Utf8.encode(target);
+        if (encoded.length > 65535) { throw ZipError("ZIP name exceeds 65535 UTF-8 bytes"); }
+        int position = this.locate(item.name);
+        int old = this.bucket(item.name);
+        int previous = this.heads[old];
+        if (previous == position) {
+            this.heads[old] = item.next;
+        } else {
+            when (this.members[previous].next != position) { previous = this.members[previous].next; }
+            this.members[previous].next = item.next;
+        }
+        item.name = target;
+        item.encoded = encoded;
+        this.index(item, position);
+    }
+
+    /// Remove one exact name. Removing a directory marker leaves its children intact.
+    bool remove(String name) {
+        int i = this.locate(ZipWriter.name(name));
+        if (i < 0) { return false; }
+        ZipMember item = this.members[i];
+        item.data = [];
+        item.active = false;
+        this.count--;
+        return true;
+    }
+
+    /// Assemble a fresh ZIP. ZIP64 fields are also emitted automatically when required.
+    List<int> build({bool forceZip64 = false}) {
+        List<int> note = Utf8.encode(this.comment);
+        if (note.length > 65535) { throw ZipError("ZIP comment exceeds 65535 UTF-8 bytes"); }
+        ZipSink out = ZipSink();
+        for (int i = 0; i < this.members.length; i++) {
+            ZipMember item = this.members[i];
+            if (item.active) {
+                item.offset = out.bytes.length;
+                item.write(out, false, forceZip64);
+            }
+        }
+        int start = out.bytes.length;
+        for (int i = 0; i < this.members.length; i++) {
+            ZipMember item = this.members[i];
+            if (item.active) { item.write(out, true, forceZip64); }
+        }
+        out.finish(this.count, start, forceZip64, note);
+        return out.bytes;
+    }
+
+    /// Build a typed snapshot for binary APIs and browser downloads.
+    Uint8List buildPacked({bool forceZip64 = false}) {
+        return Uint8List.fromList(this.build(forceZip64: forceZip64));
+    }
+
+    /// Save to a local file. Existing files require explicit overwrite permission.
+    void save(String path, {bool overwrite = false, bool forceZip64 = false}) {
+        if (path.isEmpty || Fs.isDir(path) || (!overwrite && Fs.exists(path))) {
+            throw ZipError("Invalid or existing ZIP output: " + path);
+        }
+        List<int> bytes = this.build(forceZip64: forceZip64);
+        if (!Fs.writeBytes(path, Bytes.toRaw(bytes))) { throw ZipError("Cannot write ZIP output: " + path); }
+    }
+}

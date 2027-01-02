@@ -1,0 +1,72 @@
+import system.binding;
+import system.metrics;
+
+export { System, SystemMonitor, SystemSnapshot, CpuInfo, MemoryInfo, Disk, NetworkInterface };
+
+/// Identity queries do not start a sampler. Use snapshot() for a synchronous
+/// group read or SystemMonitor for independent, nonblocking UI updates.
+final class System {
+    /// Whether host counters are accessible to this target.
+    static bool supported() => csys_supported();
+    /// Runtime target such as windows or web.
+    static String os() => csys_info(0);
+    /// Architecture of this program.
+    static String architecture() => csys_info(1);
+    /// OS kernel version, or an empty string when unavailable.
+    static String version() => csys_info(2);
+    /// Local computer name, or an empty string when unavailable.
+    static String hostname() => csys_info(3);
+    /// Milliseconds since system boot. Returns -1 if unavailable.
+    static int uptime() => csys_uptime();
+
+    /// Collect CPU and memory together, optionally including disks and adapters.
+    static SystemSnapshot snapshot({bool disks = true, bool network = true}) {
+        int mask = 3;
+        if (disks) { mask = mask + 4; }
+        if (network) { mask = mask + 8; }
+        return SystemSnapshot(csys_snapshot(mask));
+    }
+
+    /// Read only CPU times, topology and clocks.
+    static CpuInfo cpu() => SystemSnapshot(csys_snapshot(1)).cpu;
+    /// Read only memory and kernel-wide counts.
+    static MemoryInfo memory() => SystemSnapshot(csys_snapshot(2)).memory;
+    /// Read fixed local volumes and their disk counters.
+    static List<Disk> disks() => SystemSnapshot(csys_snapshot(4)).disks;
+    /// Include offline, virtual and loopback interfaces.
+    static List<NetworkInterface> interfaces() => SystemSnapshot(csys_snapshot(8)).interfaces;
+}
+
+/// A bounded native sampler with one pending snapshot and independent baselines.
+/// Poll this from a UI timer and call close when its owner goes away.
+final class SystemMonitor {
+    private int handle = 0;
+
+    /// Start a background sampler. The first observation is captured immediately.
+    SystemMonitor({int intervalMs = 1000, bool disks = true, bool network = true}) {
+        if (intervalMs < 50 || intervalMs > 3600000) {
+            throw RangeError("SystemMonitor interval must be 50 to 3600000 ms");
+        }
+        int mask = 3;
+        if (disks) { mask = mask + 4; }
+        if (network) { mask = mask + 8; }
+        this.handle = csys_start(intervalMs, mask);
+        if (this.handle <= 0) { throw StateError("System sampler unavailable or full"); }
+    }
+
+    /// Consume the latest unread sample or return null immediately.
+    SystemSnapshot? poll() {
+        if (this.handle == 0) { return null; }
+        String raw = csys_poll(this.handle);
+        if (raw == "") { return null; }
+        return SystemSnapshot(raw);
+    }
+
+    /// Wake the sampler and wait for any in-flight OS query to finish. Idempotent.
+    void close() {
+        if (this.handle != 0) {
+            csys_close(this.handle);
+            this.handle = 0;
+        }
+    }
+}

@@ -1,0 +1,87 @@
+import http.headers;
+import mime.media_type;
+
+/// A multipart field. filename is untrusted metadata, never used as a local path.
+final class HttpPart {
+    HttpHeaders headers;
+    String name;
+    String filename;
+    String raw;
+    HttpPart(this.headers, this.name, this.filename, this.raw);
+    List<int> bytes() => Bytes.fromRaw(this.raw);
+    String text() => Utf8.decode(this.bytes());
+    String contentType() => this.headers.get("content-type");
+
+    /// Store verbatim bytes at an application-selected destination.
+    bool saveAs(String path) => Fs.writeBytes(path, this.raw);
+}
+
+/// Multipart/form-data reader. Delimiters count only at the beginning of a line.
+final class HttpMultipart {
+    /// Limit temporary substring copies even for many false delimiters in a large upload.
+    private static int findDelimiter(String raw, String marker, int start) {
+        int pos = start;
+        int window = 4096;
+        when (pos + marker.length <= raw.length) {
+            int end = (pos + window + marker.length - 1).clamp(pos, raw.length);
+            int relative = raw.substring(pos, end).indexOf(marker);
+            if (relative < 0) {
+                pos += window;
+                window = (window * 2).clamp(4096, 65536);
+                continue;
+            }
+            int at = pos + relative;
+            pos = at + marker.length;
+            if (pos + 2 > raw.length) { break; }
+            String tail = raw.substring(pos, pos + 2);
+            if (tail == "\r\n" || (tail == "--" && (pos + 2 == raw.length ||
+                (pos + 4 <= raw.length && raw.substring(pos + 2, pos + 4) == "\r\n")))) { return at; }
+            window = 256;
+        }
+        throw HttpProtocolError(400, "Truncated multipart data");
+    }
+
+    static List<HttpPart> parse(String contentType, String raw, {int maxParts = 128}) {
+        if (contentType.isEmpty) { throw HttpProtocolError(415, "Expected multipart/form-data"); }
+        MediaType? parsed = MediaType.tryParse(contentType);
+        if (parsed == null) { throw HttpProtocolError(400, "Invalid multipart Content-Type"); }
+        if (parsed!.mimeType != "multipart/form-data") { throw HttpProtocolError(415, "Expected multipart/form-data"); }
+        String boundary = parsed!.parameter("boundary");
+        if (boundary.isEmpty || boundary.length > 70 || boundary.endsWith(" ") ||
+            !HttpSyntax.fieldValue(boundary)) { throw HttpProtocolError(400, "Invalid multipart boundary"); }
+        String marker = "--" + boundary;
+        List<HttpPart> parts = [];
+        if (!raw.startsWith(marker)) { throw HttpProtocolError(400, "Missing initial delimiter"); }
+        int pos = marker.length;
+        when (pos + 2 <= raw.length) {
+            String suffix = raw.substring(pos, pos + 2);
+            if (suffix == "--") {
+                if (pos + 2 == raw.length || (pos + 4 <= raw.length && raw.substring(pos + 2, pos + 4) == "\r\n")) {
+                    return parts;
+                }
+                break;
+            }
+            if (suffix != "\r\n") { break; }
+            if (parts.length >= maxParts) { throw HttpProtocolError(413, "Too many parts"); }
+            pos += 2;
+            int headerSize = raw.substring(pos, (pos + 8196).clamp(pos, raw.length)).indexOf("\r\n\r\n");
+            if (headerSize < 0) { throw HttpProtocolError(400, "Invalid part headers"); }
+            int headEnd = pos + headerSize;
+            HttpHeaders headers = HttpHeaders();
+            List<String> lines = raw.substring(pos, headEnd).splitBy("\r\n");
+            for (int i = 0; i < lines.length; i++) { headers.parseLine(lines[i]); }
+            List<String> disposition = HttpSyntax.parameters(headers.get("content-disposition"));
+            String name = HttpSyntax.parameter(disposition, "name");
+            if (disposition[0].toLowerCase() != "form-data" || name.isEmpty) {
+                throw HttpProtocolError(400, "Missing field name");
+            }
+            String filename = HttpSyntax.parameter(disposition, "filename");
+            int start = headEnd + 4;
+            int end = HttpMultipart.findDelimiter(raw, "\r\n" + marker, start);
+            pos = end + 2 + marker.length;
+            parts.add(HttpPart(headers, Utf8.decode(Bytes.fromRaw(name)), Utf8.decode(Bytes.fromRaw(filename)),
+                raw.substring(start, end)));
+        }
+        throw HttpProtocolError(400, "Missing closing delimiter");
+    }
+}

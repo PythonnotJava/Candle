@@ -505,7 +505,7 @@ pub extern "C" fn candle_rt_file_open(
             ObjectPayload::FileHandle {
                 file: Some(file),
                 path: p.into_boxed_str(),
-                mode,
+                mode: mode as u8,
                 content_type,
                 encoding,
             },
@@ -841,7 +841,7 @@ pub extern "C" fn candle_rt_file_write_bytes(handle: *mut CandleObject, bytes: *
         ObjectPayload::List {
             elements,
             elements_are_references: false,
-        } => elements.clone(),
+        } => elements.to_vec(),
         _ => {
             set_typed_exception(21, "writeBytes requires List<int>");
             return;
@@ -1210,7 +1210,7 @@ pub unsafe extern "C" fn candle_rt_print_exception(value: *mut CandleObject) {
             fields,
             reference_mask,
         } if !fields.is_empty() && (reference_mask & 1) != 0 => unsafe {
-            candle_rt_print_string(fields[0] as usize as *mut CandleObject);
+            candle_rt_print_string(fields[0].load(Ordering::Acquire) as usize as *mut CandleObject);
         },
         _ => println!("<exception>"),
     }
@@ -1355,7 +1355,7 @@ pub unsafe extern "C" fn candle_rt_exception_to_string(value: *mut CandleObject)
                 fields,
                 reference_mask,
             } if !fields.is_empty() && (reference_mask & 1) != 0 => {
-                let message = fields[0] as usize as *mut CandleObject;
+                let message = fields[0].load(Ordering::Acquire) as usize as *mut CandleObject;
                 if message.is_null() {
                     "<exception>".to_string()
                 } else {

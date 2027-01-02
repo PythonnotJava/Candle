@@ -70,13 +70,77 @@ bool td_copy(Buffer *dst, int64_t to, Buffer *src, int64_t from, int64_t n) {
 }
 
 static uint64_t get(const uint8_t *p, int n, bool sign, bool little) {
-    uint64_t bits = 0;
-    for (int j = 0; j < n; ++j) bits = (bits << 8) | p[little ? n - 1 - j : j];
+    // Wasm is little-endian. Constant-width memcpy is an unaligned load,
+    // including when a ByteData view starts in the middle of a word.
+    uint64_t bits;
+    switch (n) {
+        case 1: bits = *p; break;
+        case 2: {
+            uint16_t x; memcpy(&x,p,2); bits = little ? x : __builtin_bswap16(x); break;
+        }
+        case 4: {
+            uint32_t x; memcpy(&x,p,4); bits = little ? x : __builtin_bswap32(x); break;
+        }
+        case 8:
+            memcpy(&bits,p,8);
+            return little ? bits : __builtin_bswap64(bits);
+        default: return 0;
+    }
     if (sign && n < 8 && (bits >> (8 * n - 1))) bits |= UINT64_MAX << (8 * n);
     return bits;
 }
 static void put(uint8_t *p, int n, uint64_t bits, bool little) {
-    for (int j = 0; j < n; ++j, bits >>= 8) p[little ? j : n - 1 - j] = (uint8_t)bits;
+    switch (n) {
+        case 1: *p = (uint8_t)bits; break;
+        case 2: {
+            uint16_t x = little ? (uint16_t)bits : __builtin_bswap16((uint16_t)bits);
+            memcpy(p,&x,2); break;
+        }
+        case 4: {
+            uint32_t x = little ? (uint32_t)bits : __builtin_bswap32((uint32_t)bits);
+            memcpy(p,&x,4); break;
+        }
+        case 8:
+            if (!little) bits = __builtin_bswap64(bits);
+            memcpy(p,&bits,8); break;
+    }
+}
+
+// Compute on a visible byte slice. The checksum owns no input copy and
+// needs neither a managed List<int> nor one mutex acquisition per byte.
+int64_t td_checksum(Buffer *b, int64_t at, int64_t count, int64_t initial, bool crc) {
+    if (!valid(b,at,count,1) || (uint64_t)initial > UINT32_MAX) return -1;
+    if (!count) return initial;
+    uint32_t result = (uint32_t)initial;
+    const uint8_t *p = b->bytes + at;
+    size_t left = (size_t)count;
+    lock(b);
+    if (crc) {
+        // Four reflected steps per lookup, with the ZIP polynomial.
+        static const uint32_t step[16] = {
+            0,0x1db71064,0x3b6e20c8,0x26d930ac,0x76dc4190,0x6b6b51f4,0x4db26158,0x5005713c,
+            0xedb88320,0xf00f9344,0xd6d6a3e8,0xcb61b38c,0x9b64c2b0,0x86d3d2d4,0xa00ae278,0xbdbdf21c
+        };
+        result = ~result;
+        for (size_t i=0; i<left; ++i) {
+            result ^= p[i];
+            result = (result >> 4) ^ step[result & 15];
+            result = (result >> 4) ^ step[result & 15];
+        }
+        result = ~result;
+    } else {
+        uint32_t a = result & 65535, sum = result >> 16;
+        while (left) {
+            // Even 4096 copies of 0xff and the largest seed fit in 32 bits.
+            size_t k = left < 4096 ? left : 4096;
+            left -= k;
+            for (size_t i=0; i<k; ++i) { a += *p++; sum += a; }
+            a %= 65521; sum %= 65521;
+        }
+        result = (sum << 16) | a;
+    }
+    unlock(b);
+    return result;
 }
 int64_t td_get_i(Buffer *b, int64_t at, int64_t kind, int64_t order) {
     int n = width(kind);
@@ -231,3 +295,5 @@ void *td_text(Buffer *b, int64_t at, int64_t n, bool strict) {
     unlock(b);
     return bad ? cw_string("") : s;
 }
+
+#include "typed_matrix.h"

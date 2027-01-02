@@ -1,0 +1,176 @@
+import typed_data.scalars;
+import typed_data.native;
+import typed_data.fixed_ops;
+import panum.packed_lanes;
+
+/// Compute a dot/matrix product from two visible little-endian regions. Returns
+/// 0 on success, 1 for the portable kernel, or a negative error code.
+ellipsis int td_matmul(Object a, int ao, Object b, int bo, Object out,
+    int kind, int rows, int inner, int cols);
+
+/// Copy a transposed matrix as raw lanes, preserving signed zero and NaN payloads.
+ellipsis int td_transpose(Object src, int at, Object out, int width, int rows, int cols);
+
+/// The browser uses the same visible regions and accumulator widths as native.
+/// All writes go to a fresh buffer. No operation mutates the input views.
+final class PackedKernel {
+    static Uint8List run(Uint8List a, Uint8List b, int kind, int op, int m, int k, int n) {
+        try { return PackedKernel.compute(a, b, kind, op, m, k, n); }
+        catch (RangeError error) { throw MathRangeError(error.message); }
+    }
+
+    static Uint8List compute(Uint8List a, Uint8List b, int kind, int op, int m, int k, int n) {
+        int width = PackedLanes.width(kind);
+        if (op == 8) {
+            Uint8List result = Uint8List(a.length);
+            if (m == 0 || n == 0) { return result; }
+            if (td_transpose(a.buffer.storage, a.offsetInBytes, result.buffer.storage, width, m, n) != 0) {
+                throw MathRangeError("Invalid packed transpose");
+            }
+            return result;
+        }
+        if (op < 4) { return PackedKernel.binary(a, b, kind, op, k); }
+        if (op == 4) {
+            int sumKind = PackedLanes.sumKind(kind);
+            Uint8List scalar = Uint8List(PackedLanes.width(sumKind));
+            if (kind <= 8) { PackedLanes.writeInt(scalar, sumKind, 0, PackedKernel.sumInt(a, kind, k)); }
+            else { PackedLanes.writeReal(scalar, sumKind, 0, PackedKernel.sumReal(a, kind, k)); }
+            return scalar;
+        }
+        int acc = PackedLanes.productKind(kind);
+        Uint8List result = Uint8List(m*n*PackedLanes.width(acc));
+        if (m == 0 || n == 0 || k == 0) { return result; }
+        int status = td_matmul(a.buffer.storage, a.offsetInBytes, b.buffer.storage, b.offsetInBytes,
+            result.buffer.storage, kind, m, k, n);
+        if (status == 0) { return result; }
+        if (status == -1) { throw MathRangeError("Integer matrix product overflow"); }
+        if (status != 1) { throw MathRangeError("Invalid packed matrix product"); }
+        PackedKernel.product(a, b, result, kind, acc, m, k, n);
+        return result;
+    }
+
+    /// Direct entry for elementwise operations. No worker pool is needed.
+    static Uint8List binary(Uint8List a, Uint8List b, int kind, int op, int count) {
+        Uint8List result = Uint8List(a.length);
+        if (count > 0) {
+            try {
+                PackedKernel.elementwise(a.buffer.storage, a.offsetInBytes, b.buffer.storage, b.offsetInBytes,
+                    result.buffer.storage, kind, op, count, PackedLanes.width(kind));
+            } catch (RangeError error) { throw MathRangeError(error.message); }
+        }
+        return result;
+    }
+
+    /// A 32-bit or smaller input cannot overflow a signed 64-bit sum under
+    /// the tensor byte limit. Wider inputs must check every intermediate.
+    static int sumInt(Uint8List src, int kind, int count) {
+        int width = PackedLanes.width(kind);
+        int stride = (kind & 1) == 1 ? -width : width;
+        Object a = src.buffer.storage;
+        int ao = src.offsetInBytes;
+        if (kind <= 6) { return td_sum_i(a, ao, count, stride); }
+        int total = 0;
+        try {
+            for (int i = 0; i < count; i++) {
+                total = FixedOps.calc(total, td_get_i(a, ao+i*8, stride, 1), kind, 0, 0);
+            }
+        } catch (RangeError error) { throw MathRangeError(error.message); }
+        return total;
+    }
+
+    /// Sum in storage order. Narrow inputs require f32 rounding after
+    /// every addition, so the ordinary reassociated td_sum_f is unsuitable.
+    static double sumReal(Uint8List src, int kind, int count) {
+        Object a = src.buffer.storage;
+        int ao = src.offsetInBytes;
+        double value = 0.0;
+        if (kind < 11) {
+            for (int i = 0; i < count; i++) {
+                value = td_f32(value + FixedOps.bitsFloat(td_get_i(a, ao+i*2, 2, 1), kind));
+            }
+        } else if (kind == 11) {
+            for (int i = 0; i < count; i++) {
+                value = td_f32(value + td_get_f(a, ao+i*4, 4, 1));
+            }
+        } else {
+            for (int i = 0; i < count; i++) {
+                value += td_get_f(a, ao+i*8, 8, 1);
+            }
+        }
+        return value;
+    }
+
+    /// Resolve addresses and signedness once per operation instead of looking
+    /// up each buffer, offset and width through the tensor object per lane.
+    private static void elementwise(Object a, int ao, Object b, int bo, Object out,
+            int kind, int op, int count, int width) {
+        if (kind <= 8) {
+            int stride = (kind & 1) == 1 ? -width : width;
+            int hi = -1 >>> (64 - width*8 + (kind & 1));
+            int lo = (kind & 1) == 1 ? ~hi : 0;
+            for (int i = 0; i < count; i++) {
+                int offset = i*width;
+                int x = td_get_i(a, ao+offset, stride, 1);
+                int y = td_get_i(b, bo+offset, stride, 1);
+                int z = 0;
+                if (kind > 6 || op == 3) {
+                    z = FixedOps.calc(x, y, kind, op, 0);
+                } else {
+                    if (kind == 6 && op == 2 && x != 0 && y > hi ~/ x) {
+                        throw MathRangeError("Packed integer overflow");
+                    }
+                    z = op == 0 ? x+y : (op == 1 ? x-y : x*y);
+                    if (z < lo || z > hi) { throw MathRangeError("Packed integer overflow"); }
+                }
+                td_put_i(out, offset, width, 1, z);
+            }
+            return;
+        }
+        if (kind < 11) {
+            for (int i = 0; i < count; i++) {
+                int offset = i*2;
+                double x = FixedOps.bitsFloat(td_get_i(a, ao+offset, 2, 1), kind);
+                double y = FixedOps.bitsFloat(td_get_i(b, bo+offset, 2, 1), kind);
+                double z = op == 0 ? x+y : (op == 1 ? x-y : (op == 2 ? x*y : x/y));
+                td_put_i(out, offset, 2, 1, FixedOps.floatBits(td_f32(z), kind));
+            }
+            return;
+        }
+        for (int i = 0; i < count; i++) {
+            int offset = i*width;
+            double x = td_get_f(a, ao+offset, width, 1);
+            double y = td_get_f(b, bo+offset, width, 1);
+            double z = op == 0 ? x+y : (op == 1 ? x-y : (op == 2 ? x*y : x/y));
+            td_put_f(out, offset, width, 1, z);
+        }
+    }
+
+    /// Portable fallback for a kernel that declines a given layout. Keep the
+    /// checked multiply and add separate and accumulate in strict lane order.
+    /// The bulk kernel owns Web Worker dispatch. Per-lane calls here serialize
+    /// through the shared-buffer lock and would slow down under contention.
+    private static void product(Uint8List a, Uint8List b, Uint8List out, int kind,
+            int acc, int m, int k, int n) {
+        for (int i = 0; i < m; i++) {
+            for (int j = 0; j < n; j++) {
+                if (kind <= 8) {
+                    int total = 0;
+                    for (int t = 0; t < k; t++) {
+                        int x = PackedLanes.integer(a, kind, i*k+t);
+                        int y = PackedLanes.integer(b, kind, t*n+j);
+                        int term = FixedOps.calc(x, y, acc, 2, 0);
+                        total = FixedOps.calc(total, term, acc, 0, 0);
+                    }
+                    PackedLanes.writeInt(out, acc, i*n+j, total);
+                } else {
+                    double value = 0.0;
+                    for (int t = 0; t < k; t++) {
+                        double term = PackedLanes.real(a, kind, i*k+t) * PackedLanes.real(b, kind, t*n+j);
+                        value = acc == 11 ? td_f32(value + td_f32(term)) : value + term;
+                    }
+                    PackedLanes.writeReal(out, acc, i*n+j, value);
+                }
+            }
+        }
+    }
+}

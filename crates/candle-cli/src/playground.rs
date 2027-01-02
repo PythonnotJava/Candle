@@ -5,6 +5,7 @@
 #![cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 
 mod mcp;
+mod fixed;
 
 use candle_diagnostics::{Diagnostic, Severity};
 use candle_modules::ModuleGraph;
@@ -62,9 +63,11 @@ fn compile(input: &[u8]) -> Result<Vec<u8>, String> {
     } else {
         mcp::prepare(&graph, &mut unit, false)?
     };
-    let unit = candle_generics::monomorphize(&unit).map_err(|e| e.message)?;
-    let unit = candle_lambda::lift_lambdas(&unit).map_err(|e| e.message)?;
-    let unit = candle_generics::monomorphize(&unit).map_err(|e| e.message)?;
+    let fixed = fixed::Plan::new(&graph, &unit, true);
+    let unit = fixed.specialize(&unit)?;
+    let unit = fixed.lift(&unit)?;
+    let mut unit = fixed.specialize(&unit)?;
+    fixed.lower(&graph, &mut unit)?;
     let mut unit = candle_bind::bind_calls(&unit).map_err(|e| e.message)?;
     let semantic = candle_semantic::check_module_and_lower(&mut unit, true);
     diagnostics(&graph, &semantic.diagnostics, adapter.as_ref())?;

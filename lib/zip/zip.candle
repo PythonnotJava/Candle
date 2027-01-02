@@ -1,4 +1,4 @@
-/// Read classic ZIP and ZIP64 archives with the standard zlib codec.
+/// Read, create and edit classic ZIP and ZIP64 archives with the standard zlib codec.
 /// Stored and deflated members are decoded on demand and checked against their CRC-32.
 /// ```candle
 /// import zip;
@@ -13,10 +13,12 @@
 ///     return 0;
 /// }
 /// ```
+import typed_data;
 import zip.zip_types;
 import zip.zip_crc;
 import zip.zip_inflate;
 import zip.zip_archive;
+import zip.zip_writer;
 
 /// Result of opening a ZIP archive without throwing.
 final class ZipOpenResult {
@@ -29,8 +31,20 @@ final class ZipOpenResult {
     bool valid() => this.archive != null;
 }
 
-/// Read ZIP and ZIP64 archives and decode raw DEFLATE streams.
+/// Read and write ZIP and ZIP64 archives and decode raw DEFLATE streams.
 final class Zip {
+    /// Start a new in-memory ZIP archive.
+    static ZipWriter create() => ZipWriter();
+
+    /// Copy a directory and its original compressed members into an editable snapshot.
+    static ZipWriter edit(ZipArchive archive, {bool verify = false}) =>
+        ZipWriter.fromArchive(archive, verify: verify);
+
+    /// Open only the visible byte range of a typed view.
+    static ZipArchive openPacked(Uint8List bytes, {int maxEntries = 1000000, int maxOutput = 268435456}) {
+        return ZipArchive.openBytes(bytes.toList(), maxEntries: maxEntries, maxOutput: maxOutput);
+    }
+
     /// Copy and validate archive bytes within the configured entry and output limits.
     /// @param bytes Input bytes in the range 0 through 255.
     /// @param maxEntries Limit on central directory entries.
@@ -104,5 +118,5 @@ final class Zip {
     static String version() => "0.1.0";
 }
 
-export { Zip, ZipArchive, ZipEntry, ZipError, ZipOpenResult,
+export { Zip, ZipArchive, ZipEntry, ZipError, ZipOpenResult, ZipWriter,
          ZipCrc32, ZipInflater, ZipHuffman, ZipBitReader };

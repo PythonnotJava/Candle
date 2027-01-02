@@ -1,0 +1,71 @@
+import mime.media_type;
+import mime.registry;
+import mime.signatures;
+import typed_data.scalars;
+
+export { Mime, MimeRegistry, MediaType, MimeFormatError };
+
+/// File name lookup, signature detection and media type predicates.
+/// File name lookup never opens a file. Detection never guesses executable text.
+final class Mime {
+    static final String binary = "application/octet-stream";
+    private static final MimeRegistry standard = MimeRegistry();
+
+    static String lookup(String path, {String fallback = "application/octet-stream", bool literal = false}) =>
+        Mime.standard.lookup(path, fallback: fallback, literal: literal);
+
+    static String fromExtension(String extension, {String fallback = "application/octet-stream"}) =>
+        Mime.standard.fromExtension(extension, fallback: fallback);
+
+    static String extension(String mediaType) => Mime.standard.extension(mediaType);
+    static List<String> extensions(String mediaType) => Mime.standard.extensions(mediaType);
+
+    /// A positive signature takes precedence over the optional file name hint.
+    static String detect(List<int> bytes, {String filename = ""}) {
+        String result = MimeSignatures.detect(bytes);
+        if (!result.isEmpty) { return result; }
+        return filename.isEmpty ? Mime.binary : Mime.lookup(filename);
+    }
+
+    /// Copy only the signature prefix of a typed view, respecting its byte offset.
+    static String detectTyped(Uint8List bytes, {String filename = ""}) {
+        int size = bytes.length;
+        if (size > 1) { size = MimeSignatures.prefixLength(bytes[0], bytes[1]).clamp(0, size); }
+        List<int> header = [];
+        for (int i = 0; i < size; i++) { header.add(bytes[i]); }
+        return Mime.detect(header, filename: filename);
+    }
+
+    /// Compare the type/subtype, ignoring parameters. This is not an Accept parser.
+    static bool matches(String mediaType, String pattern) {
+        MediaType? parsed = MediaType.tryParse(mediaType);
+        if (parsed == null) { return false; }
+        String rule = pattern.trim().toLowerCase();
+        if (rule == "*/*") { return true; }
+        MediaType actual = parsed!;
+        int slash = rule.indexOf("/");
+        if (slash < 1 || rule.substring(0, slash) != actual.type) { return false; }
+        String sub = rule.substring(slash + 1, rule.length);
+        if (sub == "*") { return true; }
+        if (sub.startsWith("*+") && sub.length > 2) {
+            return actual.subtype.length > sub.length - 1 && actual.subtype.endsWith(sub.substring(1, sub.length));
+        }
+        return sub == actual.subtype;
+    }
+
+    static bool isImage(String mediaType) => Mime.matches(mediaType, "image/*");
+    static bool isAudio(String mediaType) => Mime.matches(mediaType, "audio/*");
+    static bool isVideo(String mediaType) => Mime.matches(mediaType, "video/*");
+
+    /// Includes common non-text/* structured formats such as SVG and JSON.
+    static bool isText(String mediaType) {
+        MediaType? parsed = MediaType.tryParse(mediaType);
+        if (parsed == null) { return false; }
+        MediaType value = parsed!;
+        if (value.type == "text" || value.subtype.endsWith("+json") || value.subtype.endsWith("+xml")) { return true; }
+        if (value.type != "application") { return false; }
+        String name = value.subtype;
+        return name == "json" || name == "xml" || name == "javascript" || name == "yaml" ||
+            name == "toml" || name == "x-ndjson" || name == "sql" || name == "x-www-form-urlencoded";
+    }
+}

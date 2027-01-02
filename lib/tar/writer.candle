@@ -1,0 +1,129 @@
+import typed_data;
+import zlib;
+import tar.types;
+import tar.header;
+
+/// Build an archive in order, with predictable default permissions and timestamps.
+/// The byte budget covers all headers, padding and both terminal blocks.
+final class TarWriter {
+    private String format;
+    private int maximum;
+    private int total = 1024;
+    private int count = 0;
+    private List<Uint8List> blocks = [];
+
+    TarWriter({String format = "pax", int maxOutputBytes = 67108864}) {
+        if (format != "pax" && format != "ustar" && format != "v7") { throw TarError("Unknown tar format"); }
+        TarChecks.budget(maxOutputBytes);
+        this.format = format;
+        this.maximum = maxOutputBytes;
+    }
+
+    int length() => this.count;
+
+    /// Size of the uncompressed archive if finalized now.
+    int size() => this.total;
+
+    private void checkLength(int length) {
+        if (length > this.maximum - this.total - 512) { throw TarError("Tar exceeds maxOutputBytes"); }
+    }
+
+    /// Validate every component before appending either an extension or a member.
+    private void add(String path, int flag, String link, int mode, TarMetadata? supplied, Uint8List data) {
+        this.checkLength(data.length);
+        String name = TarChecks.path(path, flag == 53);
+        if (flag == 49 || flag == 50) { link = TarChecks.link(name, link, flag == 50); }
+        TarMetadata info = supplied == null ? TarMetadata() : supplied!;
+        TarHeader header = TarHeader(this.format);
+        Uint8List block = header.build(name, flag, link, mode, data.length, info);
+        Uint8List extra = header.extensions();
+        int needed = 512 + TarChecks.padded(data.length);
+        if (extra.length > 0) { needed += 512 + TarChecks.padded(extra.length); }
+        if (needed > this.maximum - this.total) { throw TarError("Tar exceeds maxOutputBytes"); }
+        if (extra.length > 0) {
+            TarHeader extended = TarHeader("ustar");
+            this.blocks.add(extended.build("PaxHeaders/entry", 120, "", 420, extra.length, TarMetadata()));
+            this.blocks.add(extra);
+        }
+        this.blocks.add(block);
+        if (data.length > 0) { this.blocks.add(data); }
+        this.total += needed;
+        this.count++;
+    }
+
+    /// Convert a validated list of integers in 0..255.
+    void addBytes(String name, List<int> bytes, {int mode = 420, TarMetadata? metadata = null}) {
+        this.checkLength(bytes.length);
+        this.add(name, 48, "", mode, metadata, TarChecks.pack(bytes));
+    }
+
+    /// Snapshot only the specified byte view.
+    void addPacked(String name, Uint8List bytes, {int mode = 420, TarMetadata? metadata = null}) {
+        this.checkLength(bytes.length);
+        this.add(name, 48, "", mode, metadata, bytes.sublist(0, bytes.length));
+    }
+
+    /// Add UTF-8 text without a byte order mark.
+    void addText(String name, String text, {int mode = 420, TarMetadata? metadata = null}) {
+        this.checkLength(Utf8.byteLength(text));
+        this.add(name, 48, "", mode, metadata, Uint8List.fromUtf8(text));
+    }
+
+    /// Read a local file using a caller-selected archive name.
+    void addFile(String name, String path, {int mode = 420, TarMetadata? metadata = null}) {
+        Uint8List bytes = TarChecks.file(path, this.maximum - this.total - 512);
+        this.add(name, 48, "", mode, metadata, bytes);
+    }
+
+    /// Add an explicit directory entry, without scanning the filesystem.
+    void addDirectory(String name, {int mode = 493, TarMetadata? metadata = null}) {
+        this.add(name, 53, "", mode, metadata, Uint8List(0));
+    }
+
+    /// Record a symlink as metadata. Its target is relative to its parent.
+    void addSymlink(String name, String target, {int mode = 511, TarMetadata? metadata = null}) {
+        this.add(name, 50, target, mode, metadata, Uint8List(0));
+    }
+
+    /// Record a hard link by archive member name.
+    void addHardlink(String name, String target, {int mode = 420, TarMetadata? metadata = null}) {
+        this.add(name, 49, target, mode, metadata, Uint8List(0));
+    }
+
+    /// Rebuild one logical member. Vendor extensions are not copied verbatim.
+    void addEntry(TarEntry item) {
+        int flag = 48;
+        if (item.isDirectory()) { flag = 53; }
+        if (item.isSymlink()) { flag = 50; }
+        if (item.isHardlink()) { flag = 49; }
+        this.add(item.name, flag, item.linkName, item.mode, item.metadata, item.readPacked());
+    }
+
+    /// Produce independent bytes. The writer can be reused after this call.
+    Uint8List buildPacked({bool gzip = false, int level = -1}) {
+        Uint8List out = Uint8List(this.total);
+        int at = 0;
+        for (Uint8List bytes in this.blocks) {
+            out.setRange(at, at + bytes.length, bytes);
+            at += TarChecks.padded(bytes.length);
+        }
+        if (!gzip) { return out; }
+        try { return Zlib.gzip(out, level: level); }
+        catch (ZlibError error) { throw TarError("Cannot encode gzip archive: " + error.message); }
+    }
+
+    /// Materialize an ordinary list. Packed output is preferable for large archives.
+    List<int> build({bool gzip = false, int level = -1}) {
+        return this.buildPacked(gzip: gzip, level: level).toList();
+    }
+
+    /// Write one archive to a local file. Compression is selected explicitly.
+    void save(String path, {bool gzip = false, int level = -1, bool overwrite = false}) {
+        if (path.isEmpty || Fs.isDir(path) || (!overwrite && Fs.exists(path))) {
+            throw TarError("Invalid or existing tar destination: " + path);
+        }
+        Uint8List bytes = this.buildPacked(gzip: gzip, level: level);
+        try { bytes.writeFile(path); }
+        catch (StateError error) { throw TarError("Cannot write archive: " + error.message); }
+    }
+}

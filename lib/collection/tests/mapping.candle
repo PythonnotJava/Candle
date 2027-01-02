@@ -1,0 +1,54 @@
+import collection;
+
+void verify(bool ok, String label) {
+    if (!ok) { throw StateError("mapping: " + label); }
+}
+
+final class FileRow {
+    String kind;
+    int id;
+    FileRow(this.kind, this.id);
+}
+
+String byKind(FileRow row) => row.kind;
+int byParity(int n) => n % 2;
+int sizeOf(String text) => text.length;
+int fail(String key) { throw StateError("unexpected factory"); }
+bool multiple(String key, int count) => key != "" && count > 1;
+
+int main() {
+    List<FileRow> rows = [FileRow("img", 1), FileRow("", 2), FileRow("img", 3), FileRow("txt", 4)];
+    Map<String, List<FileRow>> groups = MapOps<String, FileRow>.groupBy(rows, byKind);
+    verify(groups.length == 3 && groups["img"].length == 2, "group sizes");
+    List<FileRow> images = groups["img"];
+    verify(images[0].id == 1 && images[1].id == 3, "stable buckets");
+    images.add(FileRow("img", 5));
+    verify(groups["img"].length == 3 && groups["txt"].length == 1 && rows.length == 4, "bucket independence");
+    Map<String, FileRow> indexed = MapOps<String, FileRow>.indexBy(rows, byKind);
+    verify(indexed.length == 3 && indexed["img"].id == 3, "last wins");
+    List<FileRow> distinct = MapOps<String, FileRow>.distinctBy(rows, byKind);
+    verify(distinct.length == 3 && distinct[0].id == 1 && distinct[1].id == 2 && distinct[2].id == 4, "first wins");
+    Map<String, int> counts = MapOps<String, FileRow>.countBy(rows, byKind);
+    verify(counts[""] == 1 && counts["img"] == 2, "counts");
+    Map<String, int> selected = MapOps<String, int>.where(counts, multiple);
+    verify(selected.length == 1 && selected["img"] == 2, "filter");
+    verify(MapOps<String, int>.getOrDefault(counts, "missing", -1) == -1 && counts.length == 3, "fallback");
+    verify(MapOps<String, int>.getOrPut(counts, "img", fail) == 2, "existing");
+    verify(MapOps<String, int>.getOrPut(counts, "test", sizeOf) == 4 && counts["test"] == 4, "insert");
+    bool failed = false;
+    try { MapOps<String, int>.getOrPut(counts, "new", fail); } catch (StateError e) { failed = true; }
+    verify(failed && !counts.containsKey("new"), "failed factory");
+    selected["img"] = 0;
+    selected["new"] = 9;
+    Map<String, int> merged = MapOps<String, int>.merge(counts, selected);
+    verify(merged.length == 5 && merged["img"] == 0 && merged["new"] == 9 && counts["img"] == 2, "merge");
+    List<int> empty = [];
+    verify(MapOps<int, int>.groupBy(empty, byParity).length == 0, "empty");
+    List<int> first = MapOps<int, int>.distinctBy([8, 7, 2, 5], byParity);
+    verify(first.length == 2 && first[0] == 8 && first[1] == 7, "numeric keys");
+    Map<String, int?> optional = Map<String, int?>();
+    optional["empty"] = null;
+    verify(MapOps<String, int?>.getOrDefault(optional, "empty", 8) == null, "present null");
+    print("collection-mapping-ok");
+    return 0;
+}

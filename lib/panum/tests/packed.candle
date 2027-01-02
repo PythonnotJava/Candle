@@ -1,0 +1,74 @@
+import panum;
+import typed_data;
+
+void expect(bool ok, String caseName) {
+    if (!ok) { throw StateError(caseName); }
+}
+
+int main() {
+    Array<Int8> a = Array<Int8>.from_nested([[1, 2, 3], [-4, 5, -6]]);
+    expect(a.dtype == DType.Int8 && a.lengthInBytes == 6 && a.shape[1] == 3, "packed layout");
+    expect(a.get([1, 2]) == -6 && a.sum() == 1 && a.dot(a) == 91, "signed loads");
+    expect(a.argmin() == 5 && a.argmax() == 4 && a.min() == -6 && a.max() == 5, "extrema");
+    Array<Int32> gram = a.matmul(a.transpose());
+    expect(gram.dtype == DType.Int32 && gram.lengthInBytes == 16, "Int8 product type");
+    expect(gram.get([0, 1]) == -12 && gram.get([1, 1]) == 77, "matrix multiplication");
+    expect(a.parallelMap(lambda (int v) => v*2).getFlat(5) == -12, "integer parallel map");
+    expect(a.parallelReduce(lambda (int x, int y) => x + y, 0) == 1, "integer parallel reduction");
+
+    List<int> dims = a.shape;
+    dims[0] = 10;
+    Array<Int8> shared = a.reshapeView([3, 2]);
+    Array<Int8> owned = a.reshape([3, 2]);
+    shared.set([1, 1], 12);
+    expect(a.shape[0] == 2 && a.getFlat(3) == 12 && owned.getFlat(3) == -4, "copy and view");
+    Uint8List padded = Uint8List(12);
+    Array<Int16> offset = Array<Int16>.view(Uint8List.sublistView(padded, start: 2, end: 10), [2, 2]);
+    offset.setFlat(0, -1234);
+    offset.asTypedList()[3] = 42;
+    expect(offset.add(offset).getFlat(0) == -2468 && offset.getFlat(3) == 42, "nonzero byte offset");
+    expect(padded[0] == 0 && padded[2] == 46 && padded[8] == 42 && padded[10] == 0, "little endian");
+
+    Array<Uint8> u = Array<Uint8>.full([1, 2], 255);
+    expect(u.dot(u) == 130050 && u.matmulFast(u.transpose()).getFlat(0) == 130050, "widened Uint8");
+    expect(Array<Uint16>.full([2], 65535).sum() == 131070, "Uint16");
+    expect(Array<Uint32>.full([2], 4294967295).sum() == 8589934590, "Uint32");
+    expect(Array<Int64>.fromList([-1, 4294967296]).sum() == 4294967295, "Int64");
+    Array<Uint64> large = Array<Uint64>.fromList([0, -1]);
+    expect(large.lengthInBytes == 16 && large.argmax() == 1 && large.sum() == -1, "Uint64 bits");
+    expect(Array<IntPtr>.ones([5]).sum() == 5 && Array<UintPtr>.ones([2]).sum() == 2, "target pointer");
+
+    Array<Float16> h = Array<Float16>.fromList([1.0, 2.0, 3.0, 4.0], shape: [2, 2]);
+    Array<Float32> out = h.matmul(h);
+    expect(h.lengthInBytes == 8 && out.dtype == DType.Float32 && out.get([1, 1]) == 22.0, "half product");
+    expect(out.dot(out) == 858.0 && out.matmulFast(Array<Float32>.eye(2)).getFlat(2) == 15.0, "float fast");
+    expect(Array<Float16>.full([2], 4096.0).dot(Array<Float16>.ones([2])) == 8192.0, "half dot");
+    expect(Array<Float16>.full([1], 1.00048828125).sum() == 1.0, "binary16 ties");
+    Array<BFloat16> bf = Array<BFloat16>.full([2, 2], 1.00390625);
+    expect(bf.lengthInBytes == 8 && bf.sum() == 4.0 && bf.matmul(bf).getFlat(0) == 2.0, "bfloat16");
+    Array<Float64> x = Array<Float64>.fromList([1.0, 2.0, 3.0]);
+    expect(x.lengthInBytes == 24 && x.mean() == 2.0, "Float64");
+    expect(x.parallelMap(lambda (double v) => v/2.0).sum() == 3.0, "real parallel map");
+    expect(x.parallelReduce(lambda (double a, double b) => a+b, 0.0) == 6.0, "real parallel reduction");
+    expect(x.mul(x).add(x).sub(x).div(x).sum() == 6.0, "elementwise");
+    Array<double> legacy = Array<double>.from_list([2.0, 4.0]);
+    expect(legacy.dtype == 2 && legacy.sum() == 6.0, "legacy Array<double>");
+
+    Array<Int8> empty = Array<Int8>.zeros([2, 0]);
+    expect(empty.sum() == 0 && empty.matmul(empty.transpose()).size == 4, "empty product");
+    expect(Array<Int8>.ones([]).get([]) == 1, "zero rank");
+    int errors = 0;
+    try { a.get([2, 0]); } catch (MathRangeError error) { errors++; }
+    try { a.reshape([1]); } catch (MathRangeError error) { errors++; }
+    try { Array<Int8>.zeros([0, -1]); } catch (MathRangeError error) { errors++; }
+    try { Array<Float64>.zeros([10000000, 10000000]); } catch (MathRangeError error) { errors++; }
+    try { Array<Int16>.view(Uint8List.sublistView(padded, start: 1, end: 9), [4]); } catch (MathRangeError error) { errors++; }
+    int invalidByte = 256;
+    try { u.setFlat(0, Uint8(invalidByte)); } catch (RangeError error) { errors++; }
+    try { u.add(u); } catch (MathRangeError error) { errors++; }
+    try { a.matmul(a); } catch (MathRangeError error) { errors++; }
+    try { a.div(Array<Int8>.zeros([2, 3])); } catch (MathRangeError error) { errors++; }
+    expect(errors == 9 && u.sum() == 510, "errors and operand preservation");
+    print("Panum packed tensor checks passed");
+    return 0;
+}

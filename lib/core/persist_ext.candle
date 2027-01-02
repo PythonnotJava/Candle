@@ -123,7 +123,7 @@ class Secrets {
         return secretGet(name) != "";
     }
 
-    /// 写进用户目录的 secrets.json（会创建目录）。
+    /// Windows 新写入的值受当前用户的 DPAPI 保护，其他平台仍使用本地文件。
     static bool set(String name, String value) {
         return secretSet(name, value) != 0;
     }

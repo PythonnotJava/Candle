@@ -1,0 +1,109 @@
+import concurrent;
+
+void check(bool value, String label) {
+    if (!value) { throw StateError(label); }
+}
+
+int explode() { throw RangeError("cpu exception"); }
+
+void testCpuPool() {
+    bool rejected = false;
+    try { TaskPool<int> empty = TaskPool<int>(workers: -1); }
+    catch (RangeError error) { rejected = true; }
+    check(rejected, "negative count");
+    TaskPool<int> pool = TaskPool<int>(workers: 4, maxPending: 3);
+    check(pool.workers() >= 1 && pool.workers() <= 4 && pool.capacity() == 3, "cpu limits");
+    TaskHandle<int> first = pool.submit(lambda () => 17);
+    TaskHandle<int> second = pool.submit(lambda () => 18);
+    TaskHandle<int> failure = pool.submit(explode);
+    check(first.pending() && !first.completed() && pool.pending() == 3, "pending count");
+    rejected = false;
+    try { first.result(); } catch (StateError error) { rejected = true; }
+    check(rejected, "pending read");
+    rejected = false;
+    try { pool.submit(lambda () => 42); } catch (StateError error) { rejected = true; }
+    check(rejected, "queue overflow");
+    check(second.cancel() && !second.cancel() && second.cancelled(), "cancel once");
+    TaskHandle<int> third = pool.submit(lambda () => 19);
+    check(pool.wait(first) == 17, "wait");
+    check(!first.cancel() && first.completed() && third.result() == 19, "remaining results");
+    check(pool.pending() == 0 && pool.running() == 0 && !pool.isBusy(), "idle counters");
+    rejected = false;
+    try { second.result(); } catch (TaskCancelled error) { rejected = true; }
+    check(rejected, "cancel error");
+    rejected = false;
+    try { failure.result(); } catch (RangeError error) { rejected = error.message == "cpu exception"; }
+    check(rejected && failure.failed(), "failure propagation");
+    check(pool.drain() == 0, "empty drain");
+    TaskHandle<int> last = pool.submit(lambda () => 16);
+    check(pool.shutdown() == 1 && last.result() == 16 && pool.isClosed(), "graceful shutdown");
+    rejected = false;
+    try { pool.submit(lambda () => 3); } catch (StateError error) { rejected = true; }
+    check(rejected && pool.shutdown() == 0, "closed");
+    TaskPool<String> words = TaskPool<String>();
+    TaskHandle<String> text = words.submit(lambda () => "Candle");
+    check(words.wait(text) == "Candle", "generic result");
+    TaskHandle<String> cancelled = words.submit(lambda () => "ignored");
+    check(words.shutdown(cancelPending: true) == 0 && cancelled.cancelled(), "destructive shutdown");
+}
+
+void testReuse() {
+    AtomicInt total = AtomicInt(0);
+    TaskPool<int> pool = TaskPool<int>(workers: 3, maxPending: 128);
+    for (int round = 0; round < 6; round++) {
+        List<TaskHandle<int>> jobs = [];
+        for (int i = 0; i < 128; i++) {
+            int id = i;
+            jobs.add(pool.submit(lambda () { total.add(1); return id * id; }));
+        }
+        check(pool.drain() == 128, "batch count");
+        for (int i = 0; i < jobs.length; i++) { check(jobs[i].result() == i * i, "result association"); }
+    }
+    check(total.load() == 768, "exactly once");
+    pool.shutdown();
+}
+
+Future<int> asyncFail() async { await Future.delayed(Duration()); throw StateError("io exception"); }
+Future<int> slow(int value) async { await Future.delayed(Duration(milliseconds: 4)); return value; }
+Future<int> fetch() async { return await slow(73); }
+
+Future<int> testIoPool() async {
+    AsyncTaskPool<int> pool = AsyncTaskPool<int>(workers: 2, maxPending: 5);
+    TaskHandle<int> a = pool.submit(fetch);
+    TaskHandle<int> b = pool.submit(asyncFail);
+    TaskHandle<int> c = pool.submit(lambda () => slow(29));
+    TaskHandle<int> d = pool.submit(fetch);
+    check(d.cancel(), "async cancel");
+    int result = await pool.wait(a);
+    check(result == 73 && c.result() == 29 && d.cancelled(), "async batch");
+    bool rejected = false;
+    try { b.result(); } catch (StateError error) { rejected = error.message == "io exception"; }
+    check(rejected && b.failed(), "async failure");
+    pool.submit(fetch);
+    pool.submit(fetch);
+    check(pool.cancelPending() == 2 && pool.pending() == 0, "cancel all");
+    pool.submit(fetch);
+    Future<int> batch = pool.start();
+    check(pool.isBusy(), "early admission lock");
+    rejected = false;
+    try { pool.submit(fetch); } catch (StateError error) { rejected = true; }
+    int processed = await batch;
+    check(rejected && processed == 1 && !pool.isBusy(), "active admission lock");
+    pool.submit(fetch);
+    int count = await pool.shutdown();
+    check(count == 1 && pool.isClosed() && !pool.isBusy(), "async shutdown");
+    return 0;
+}
+
+Future<int> main() async {
+    testCpuPool();
+    testReuse();
+    TaskPool<int> batch = TaskPool<int>();
+    TaskHandle<int> entry = batch.submit(lambda () => 8);
+    Future<int> run = batch.start();
+    int processed = await run;
+    check(processed == 1 && entry.result() == 8, "scheduled CPU batch");
+    await testIoPool();
+    print("TaskPool checks passed");
+    return 0;
+}

@@ -1,0 +1,225 @@
+/// Cross-backend tests. All binary data stays in memory.
+import tar;
+import typed_data;
+
+void verify(bool valid, String message) {
+    if (!valid) { throw StateError("tar: " + message); }
+}
+
+String repeatText(String text, int count) {
+    StringBuffer buffer = StringBuffer();
+    for (int i = 0; i < count; i++) { buffer.write(text); }
+    return buffer.toString();
+}
+
+bool rejected(Uint8List data, {int maxEntries = 100, int maxOutputBytes = 65536, int maxMetadataBytes = 16384}) {
+    try {
+        Tar.openPacked(data, maxEntries: maxEntries, maxOutputBytes: maxOutputBytes, maxMetadataBytes: maxMetadataBytes);
+    } catch (TarError error) { return true; }
+    return false;
+}
+
+void refresh(Uint8List bytes) {
+    bytes.fillRange(148, 156, 32);
+    int sum = Uint8List.sublistView(bytes, end: 512).sum();
+    bytes[154] = 0;
+    for (int i = 153; i >= 148; i--) {
+        bytes[i] = 48 + (sum & 7);
+        sum = sum >> 3;
+    }
+}
+
+void ordinary() {
+    TarWriter writer = Tar.create();
+    verify(writer.size() == 1024 && Tar.openPacked(writer.buildPacked()).length() == 0, "empty archive");
+    writer.addDirectory("./dir");
+    writer.addText("./dir//note.txt", "Hello 🕯");
+    writer.addBytes("empty", []);
+    Uint8List input = Uint8List.fromList([9, 0, 128, 255, 7]);
+    writer.addPacked("dir/raw", Uint8List.sublistView(input, start: 1, end: 4));
+    input[1] = 99;
+    writer.addSymlink("dir/link", "../empty");
+    writer.addHardlink("copy", "dir/raw");
+    writer.addText("next", "first");
+    writer.addText("next", "last");
+    verify(writer.length() == 8, "member count");
+    Uint8List bytes = writer.buildPacked();
+    verify(bytes.length == writer.size() && bytes.length == 7168, "block sizes");
+    Uint8List frame = Uint8List(bytes.length + 12);
+    frame.setRange(6, bytes.length + 6, bytes);
+    TarArchive archive = Tar.openPacked(Uint8List.sublistView(frame, start: 6, end: bytes.length + 6));
+    frame.fillRange(0, frame.length, 5);
+    verify(!archive.compressed && archive.names()[0] == "dir/" && archive.has("dir"), "directory");
+    verify(archive.text("dir/note.txt") == "Hello 🕯" && archive.entries[1].size == 10, "unicode");
+    verify(archive.entries[4].isSymlink() && archive.entries[4].linkName == "../empty", "symbolic link");
+    verify(archive.entries[5].isHardlink() && archive.entries[5].linkName == "dir/raw", "hard link");
+    verify(archive.text("next") == "last" && archive.entries[6].text() == "first", "duplicates");
+    Uint8List copy = archive.readPacked("dir/raw");
+    copy[0] = 42;
+    verify(Bytes.equals(archive.read("dir/raw"), [0,128,255]), "independent snapshots");
+    bool invalid = false;
+    try { archive.text("dir/raw"); } catch (TarError error) { invalid = true; }
+    verify(invalid, "strict text");
+    verify(!archive.has("missing") && archive.text("empty").isEmpty, "empty and missing");
+    TarWriter clone = Tar.create();
+    for (TarEntry entry in archive.entries) { clone.addEntry(entry); }
+    verify(Bytes.equals(bytes.toList(), clone.build()), "deterministic rebuild");
+    verify(rejected(bytes, maxEntries: 7) && rejected(bytes, maxOutputBytes: bytes.length - 1), "limits");
+}
+
+void extended() {
+    String prefix = repeatText("a", 155);
+    String suffix = repeatText("z", 100);
+    String full = prefix + "/" + suffix;
+    TarWriter ustar = Tar.create(format: TarFormat.ustar);
+    ustar.addText(full, "split", mode: 493);
+    TarArchive named = Tar.openBytes(ustar.build());
+    verify(named.text(full) == "split" && named.entries[0].mode == 493, "ustar split");
+    bool failed = false;
+    try { ustar.addText(suffix + "x", "bad"); } catch (TarError error) { failed = true; }
+    verify(failed && ustar.length() == 1, "atomic overflow");
+    TarWriter old = Tar.create(format: TarFormat.v7);
+    old.addDirectory("dir");
+    old.addText("dir/data", "classic");
+    TarArchive v7 = Tar.openPacked(old.buildPacked());
+    verify(v7.entries[0].isDirectory() && v7.text("dir/data") == "classic", "v7");
+    TarMetadata info = TarMetadata();
+    info.user = "测试";
+    info.group = repeatText("g", 35);
+    info.uid = 3000000;
+    info.gid = 9999999;
+    info.timestamp = "-3.125000100";
+    String longName = "库/" + repeatText("世界", 65) + ".txt";
+    TarWriter writer = Tar.create();
+    writer.addText(longName, "PAX", metadata: info);
+    writer.addSymlink("shortcut", longName);
+    writer.addText("plain", "next");
+    Uint8List raw = writer.buildPacked();
+    TarArchive pax = Tar.openPacked(raw);
+    verify(pax.text(longName) == "PAX" && pax.entries[1].linkName == longName, "PAX path and linkpath");
+    TarMetadata parsed = pax.entries[0].metadata;
+    verify(parsed.user == info.user && parsed.group == info.group && parsed.uid == info.uid &&
+        parsed.gid == info.gid && parsed.mtime == -3 && parsed.timestamp == info.timestamp, "PAX attributes");
+    verify(pax.entries[2].metadata.uid == 0 && pax.entries[2].metadata.user.isEmpty, "PAX attributes expire");
+    verify(rejected(raw, maxMetadataBytes: 512), "PAX budget");
+    raw[512] = 48;
+    raw[513] = 48;
+    raw[514] = 48;
+    verify(rejected(raw), "malformed PAX length");
+    info.timestamp = "9223372036854775808";
+    failed = false;
+    try { writer.addText("bad.time", "", metadata: info); } catch (TarError error) { failed = true; }
+    verify(failed && writer.length() == 3, "reject numeric overflow");
+}
+
+void compressed() {
+    TarWriter writer = Tar.create();
+    String value = repeatText("abc", 340);
+    writer.addText("item", value);
+    Uint8List encoded = writer.buildPacked(gzip: true, level: 6);
+    TarArchive decoded = Tar.openPacked(encoded, maxOutputBytes: writer.size());
+    verify(decoded.compressed && decoded.text("item") == value, "gzip decode");
+    verify(rejected(encoded, maxOutputBytes: writer.size() - 1), "gzip expansion limit");
+    encoded[encoded.length - 8] = encoded[encoded.length - 8] ^ 1;
+    verify(rejected(encoded), "gzip checksum");
+}
+
+/// Independent Python 3.12 tarfile fixtures, gzip-compressed with mtime=0.
+/// Each contains a directory, a short file, a 300-byte UTF-8 name, a symlink
+/// and a hard link. The large uid and negative mtime use different wire formats.
+void interoperability() {
+    List<int> gnu = [
+        31,139,8,0,0,0,0,0,2,10,237,215,205,109,194,64,16,5,224,185,81,65,238,75,
+        3,251,99,239,46,215,20,224,14,56,217,196,34,81,28,140,108,71,130,27,85,80,11,45,
+        228,144,46,232,35,172,144,69,20,7,41,1,105,124,176,223,167,149,188,55,31,158,102,102,
+        71,170,58,125,91,23,185,34,62,58,240,214,158,191,65,247,123,229,62,139,35,77,194,81,
+        15,222,235,38,173,132,160,145,106,211,79,179,133,108,54,13,111,254,187,112,159,204,63,31,
+        126,103,238,232,235,219,135,54,206,25,67,66,35,127,118,207,121,81,148,4,99,37,149,84,
+        143,73,185,90,38,47,171,87,198,254,127,165,239,95,234,223,250,184,219,255,103,62,244,255,
+        4,245,207,46,83,199,195,30,231,159,135,111,70,14,57,255,191,223,127,246,103,253,187,72,
+        59,143,249,223,75,254,219,124,138,41,56,230,249,223,110,0,5,239,252,191,105,255,51,198,
+        27,75,34,146,188,123,9,234,63,188,255,211,234,137,251,31,119,228,31,235,136,132,233,99,
+        57,29,121,254,0,0,0,0,0,0,0,0,0,0,48,76,39,63,3,27,129,0,40,0,
+        0
+    ];
+    List<int> pax = [
+        31,139,8,0,0,0,0,0,2,10,237,152,93,74,196,48,20,133,243,60,171,136,11,176,
+        249,105,210,232,67,209,71,31,221,66,106,131,83,236,207,208,118,160,110,196,181,184,32,23,
+        98,138,130,208,97,80,132,100,134,233,249,8,36,228,229,62,92,206,57,55,73,88,194,238,
+        31,237,244,224,108,233,122,18,4,254,197,177,157,115,41,126,206,243,189,224,34,211,132,62,
+        147,8,236,135,209,246,190,60,89,39,194,208,125,107,27,151,15,93,227,186,214,109,8,88,
+        19,9,27,108,179,171,29,11,88,99,22,117,166,212,113,253,31,156,77,154,113,66,53,244,
+        31,161,255,103,224,255,74,46,253,95,10,65,232,132,254,71,241,255,170,204,133,76,149,206,
+        204,205,237,198,95,52,99,229,3,225,90,235,36,53,26,129,112,209,124,187,191,45,158,146,
+        113,26,79,229,255,122,169,127,205,13,161,28,250,15,206,214,213,117,7,25,172,120,254,59,
+        125,254,43,163,14,242,95,74,228,127,12,82,145,209,157,29,183,121,193,62,222,223,176,254,
+        184,230,176,188,136,201,168,96,119,193,249,61,255,23,250,247,234,151,28,249,31,165,255,175,
+        238,10,41,136,255,31,86,87,237,203,185,252,255,8,145,105,69,168,76,194,190,75,160,127,
+        63,255,219,190,12,93,227,31,253,79,149,159,255,68,140,199,233,202,251,15,0,0,0,0,
+        0,0,0,96,29,124,2,240,51,220,42,0,40,0,0
+    ];
+    for (int i = 0; i < 2; i++) {
+        TarArchive input = Tar.openBytes(i == 0 ? gnu : pax);
+        verify(input.compressed && input.length() == 5, "foreign archive count");
+        verify(input.text("sample/abc.txt") == "hello", "foreign payload");
+        verify(input.text("b/" + repeatText("世", 100) + ".txt") == "bye!", "foreign UTF-8 path");
+        verify(input.entries[3].linkName == "./abc.txt" && input.entries[4].linkName == "sample/abc.txt", "foreign links");
+        TarMetadata info = input.entries[1].metadata;
+        verify(info.uid == 123456789 && info.mtime == -55, "foreign integer fields");
+        if (i == 1) {
+            verify(info.user == "someone" && info.timestamp == "-55.375", "PAX global and local fields");
+        }
+    }
+}
+
+void malformed() {
+    TarWriter writer = Tar.create();
+    writer.addText("simple", "data");
+    Uint8List bytes = writer.buildPacked();
+    bytes[0] = 65;
+    verify(rejected(bytes), "checksum");
+    bytes = writer.buildPacked();
+    bytes[124] = 57;
+    refresh(bytes);
+    verify(rejected(bytes), "octal");
+    bytes = writer.buildPacked();
+    bytes.fillRange(124, 135, 55);
+    refresh(bytes);
+    verify(rejected(bytes), "truncated payload");
+    bytes = writer.buildPacked();
+    bytes[156] = 51;
+    refresh(bytes);
+    verify(rejected(bytes), "special file");
+    bytes = writer.buildPacked();
+    bytes[0] = 46;
+    bytes[1] = 46;
+    bytes[2] = 47;
+    refresh(bytes);
+    verify(rejected(bytes), "traversal on read");
+    bytes = writer.buildPacked();
+    verify(rejected(bytes.sublist(0, 511)), "incomplete header");
+    verify(rejected(bytes.sublist(0, bytes.length - 512)), "one end block");
+    bytes[bytes.length - 1] = 1;
+    verify(rejected(bytes), "trailing data");
+    List<String> bad = ["", "/absolute", "..", "../x", "./a/../x", "a\\b", "C:x", "x:y", "aux.txt", "bad.", "x/."];
+    int errors = 0;
+    for (String name in bad) {
+        try { writer.addText(name, "bad"); } catch (TarError error) { errors++; }
+    }
+    try { writer.addSymlink("x", "../y"); } catch (TarError error) { errors++; }
+    try { writer.addHardlink("x", "/y"); } catch (TarError error) { errors++; }
+    try { writer.addBytes("invalid", [256]); } catch (TarError error) { errors++; }
+    try { Tar.openBytes([-1]); } catch (TarError error) { errors++; }
+    try { Tar.create(maxOutputBytes: 1536).addText("too.big", "x"); } catch (TarError error) { errors++; }
+    verify(errors == bad.length + 5 && writer.length() == 1, "invalid writer inputs");
+}
+
+int main() {
+    ordinary();
+    extended();
+    compressed();
+    interoperability();
+    malformed();
+    print("tar-regression-ok");
+    return 0;
+}

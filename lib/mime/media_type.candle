@@ -1,0 +1,122 @@
+/// Invalid Content-Type syntax or an invalid registration.
+final class MimeFormatError {
+    final String message;
+    MimeFormatError(this.message);
+    String toString() => this.message;
+}
+
+/// Parse a single Content-Type, preserving parameter values and their order.
+final class MediaType {
+    final String type;
+    final String subtype;
+    private Map<String, String> values = Map<String, String>();
+    private List<String> names = [];
+
+    MediaType(this.type, this.subtype) {
+        if (!MediaType.token(this.type) || !MediaType.token(this.subtype) ||
+            this.type.contains("*") || this.subtype.contains("*")) {
+            throw MimeFormatError("Invalid media type");
+        }
+    }
+
+    static bool token(String value) {
+        if (value.isEmpty) { return false; }
+        for (int i = 0; i < value.length; i++) {
+            int c = ord(value[i]);
+            if ((c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122)) { continue; }
+            if (c != 96 && !"!#$%&'*+-.^_|~".contains(value.charAt(i))) { return false; }
+        }
+        return true;
+    }
+
+    private static int skip(String text, int at) {
+        when (at < text.length && (ord(text[at]) == 32 || ord(text[at]) == 9)) { at++; }
+        return at;
+    }
+
+    static MediaType parse(String input) {
+        for (int i = 0; i < input.length; i++) {
+            int c = ord(input[i]);
+            if ((c < 32 && c != 9) || c == 127) { throw MimeFormatError("Control in Content-Type"); }
+        }
+        int end = input.indexOf(";");
+        if (end < 0) { end = input.length; }
+        String main = input.substring(0, end).trim().toLowerCase();
+        int slash = main.indexOf("/");
+        if (slash < 1) { throw MimeFormatError("Missing type/subtype"); }
+        MediaType result = MediaType(main.substring(0, slash), main.substring(slash + 1, main.length));
+        int pos = end;
+        when (pos < input.length) {
+            pos = MediaType.skip(input, pos + 1);
+            if (pos == input.length) { break; }
+            int start = pos;
+            when (pos < input.length && ord(input[pos]) != 61 && ord(input[pos]) != 59) { pos++; }
+            if (pos == input.length || ord(input[pos]) != 61) { throw MimeFormatError("Expected name=value"); }
+            String name = input.substring(start, pos).trim().toLowerCase();
+            if (!MediaType.token(name) || result.values.containsKey(name)) {
+                throw MimeFormatError("Invalid or duplicate parameter");
+            }
+            pos = MediaType.skip(input, pos + 1);
+            String value = "";
+            if (pos < input.length && ord(input[pos]) == 34) {
+                pos++;
+                StringBuffer out = StringBuffer();
+                when (pos < input.length && ord(input[pos]) != 34) {
+                    if (ord(input[pos]) == 92) {
+                        pos++;
+                        if (pos >= input.length) { throw MimeFormatError("Incomplete quoted escape"); }
+                    }
+                    out.writeChar(input[pos]);
+                    pos++;
+                }
+                if (pos == input.length) { throw MimeFormatError("Unclosed quoted string"); }
+                pos = MediaType.skip(input, pos + 1);
+                if (pos < input.length && ord(input[pos]) != 59) { throw MimeFormatError("Unexpected data after quote"); }
+                value = out.toString();
+            } else {
+                start = pos;
+                when (pos < input.length && ord(input[pos]) != 59) { pos++; }
+                value = input.substring(start, pos).trim();
+                if (!MediaType.token(value)) { throw MimeFormatError("Invalid parameter value"); }
+            }
+            result.values[name] = value;
+            result.names.add(name);
+        }
+        return result;
+    }
+
+    static MediaType? tryParse(String input) {
+        try { return MediaType.parse(input); }
+        catch (MimeFormatError invalid) { return null; }
+    }
+
+    bool hasParameter(String name) => this.values.containsKey(name.toLowerCase());
+
+    String parameter(String name, {String fallback = ""}) {
+        String key = name.toLowerCase();
+        if (!this.values.containsKey(key)) { return fallback; }
+        return this.values[key];
+    }
+
+    List<String> parameterNames() => this.names.sliceText(0, this.names.length);
+
+    /// Serialize values which are not valid tokens as escaped quoted strings.
+    String toString() {
+        StringBuffer out = StringBuffer();
+        out.write(this.type + "/" + this.subtype);
+        for (int i = 0; i < this.names.length; i++) {
+            String key = this.names[i];
+            String value = this.values[key];
+            if (!MediaType.token(value)) {
+                value = "\"" + value.replaceAll("\\", "\\\\").replaceAll("\"", "\\\"") + "\"";
+            }
+            out.write("; " + key + "=" + value);
+        }
+        return out.toString();
+    }
+}
+
+reflect MediaType {
+    String charset => this.parameter("charset").toLowerCase();
+    String mimeType => this.type + "/" + this.subtype;
+}

@@ -1,0 +1,52 @@
+import embedded;
+import lib.device_tools;
+
+@registerWrapper(name: "fibonacci", timeout: 1500)
+int fib(int n) => fibonacci(n);
+
+final class Snapshot {
+    /// Time since boot, in milliseconds.
+    final int uptime;
+    /// Maximum managed bytes used since boot.
+    final int highWater;
+    final int capacity;
+    final int collections;
+    Snapshot(this.uptime, this.highWater, this.capacity, this.collections);
+}
+
+/// Read the board clock and memory counters.
+@register(timeout: 1500)
+Snapshot status() => Snapshot(millis(), Micro.poolHighWater(), Micro.poolSize(), Micro.collections());
+
+/// Echo UTF-8 text with an optional board prefix.
+@register(timeout: 1500)
+String echo(String text, {bool prefix = true}) {
+    if (prefix) { return "Candle Micro / " + text; }
+    return text;
+}
+
+/// Scale a batch of up to 32 readings.
+/// @param values Input measurements.
+/// @param factor Multiplier for every measurement.
+@register(timeout: 1500)
+List<double> scale(List<double> values, {double factor = 1.0}) {
+    List<double> output = [];
+    for (int i = 0; i < values.length; i++) { output.add(values[i] * factor); }
+    return output;
+}
+
+void onStart() {
+    print("Candle Micro | device tools");
+    print("p ping    t uptime    f fibonacci    m memory    ? help");
+}
+
+void onSerial(int key) {
+    if (key == 112) { print("pong"); }
+    else if (key == 116) { print(f"uptime {millis()} ms"); }
+    else if (key == 102) { print(f"fib(20) = {fib(20)}"); }
+    else if (key == 109) {
+        print(f"pool {Micro.poolHighWater()} / {Micro.poolSize()} B | collections {Micro.collections()}");
+    }
+    else if (key == 63) { onStart(); }
+    else if (key >= 32 && key < 127) { Serial.write(key); Serial.write(10); }
+}

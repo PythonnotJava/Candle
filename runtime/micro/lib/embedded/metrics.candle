@@ -1,0 +1,11 @@
+ellipsis int cm_free_heap();
+ellipsis int cm_heap_floor();
+ellipsis int cm_stack_floor();
+
+/// Platform heap and main task telemetry in bytes. Requires a supported RTOS.
+final class TaskMemory {
+    static int freeBytes() => cm_free_heap();
+    static int minimumFreeBytes() => cm_heap_floor();
+    static int minimumStackBytes() => cm_stack_floor();
+}
+export { TaskMemory };

@@ -99,87 +99,424 @@ final class SparseMatrix {
         return SparseMatrix.fromCSR(cols,rows,pointers,indices,data).transpose();
     }
 
-    SparseMatrix transpose() {
-        SparseBuilder out=SparseBuilder(this.cols,this.rows);
+    /// Read-only CSR traversal. The last pointer equals nnz().
+    int rowStart(int i){return this.offset[i];}
+    int columnAt(int p){return this.index[p];}
+    double valueAt(int p){return this.values[p];}
+
+    SparseCOO toCOO(){
+        SparseCOO out=SparseCOO(this.rows,this.cols);
         for(int i=0;i<this.rows;i++){
-            for(int p=this.offset[i];p<this.offset[i+1];p++){out.add(this.index[p],i,this.values[p]);}
+            for(int p=this.offset[i];p<this.offset[i+1];p++){out.add(i,this.index[p],this.values[p]);}
         }
-        return out.build();
+        return out;
+    }
+    SparseCSC toCSC(){return SparseCSC.fromTranspose(this.transpose());}
+    SparseBSR toBSR(int size){return SparseBSR.fromCSR(this,size);}
+
+    /// Counting transpose emits sorted row indices in a single scatter.
+    SparseMatrix transpose() {
+        List<int> offsetBuf=this.offset;
+        List<int> indexBuf=this.index;
+        List<double> valuesBuf=this.values;
+        List<int> ends=[0];
+        List<int> next=[];
+        List<int> ci=[];
+        List<double> data=[];
+        for(int j=0;j<this.cols;j++){ends.add(0);}
+        for(int k=0;k<indexBuf.length;k++){
+            int j=indexBuf[k]+1;
+            ends[j]=ends[j]+1;
+            ci.add(0);
+            data.add(0.0);
+        }
+        for(int j=0;j<this.cols;j++){
+            next.add(ends[j]);
+            ends[j+1]=ends[j+1]+ends[j];
+        }
+        for(int i=0;i<this.rows;i++){
+            for(int p=offsetBuf[i];p<offsetBuf[i+1];p++){
+                int j=indexBuf[p];
+                int k=next[j];
+                ci[k]=i;
+                data[k]=valuesBuf[p];
+                next[j]=k+1;
+            }
+        }
+        return SparseMatrix(this.cols,this.rows,ends,ci,data);
+    }
+
+    /// Multiply by a dense [cols, batch] right side. Each worker owns entire
+    /// output rows and reuses its accumulation buffer for the next row.
+    Array<double> matMul(Array<double> x,{int grainSize=0}){
+        if(x.ndim!=2 || x.shape[0]!=this.cols || grainSize<0){throw MathRangeError("invalid sparse batch");}
+        int width=x.shape[1];
+        int m=this.rows;
+        if(width==0 || m==0 || this.nnz()==0){return Array<double>.zeros([m,width]);}
+        int chunk=grainSize;
+        if(chunk==0){
+            int work=(this.nnz()~/m+1)*width;
+            chunk=32768~/work+1;
+        }
+        List<int> ptr=this.offset;
+        List<int> ci=this.index;
+        List<double> weights=this.values;
+        List<double> flat=[];
+        // Avoid packing unreferenced input columns for very wide operators.
+        if(chunk>=m || this.cols>2*this.nnz()){
+            List<double> sums=[];
+            for(int j=0;j<width;j++){sums.add(0.0);}
+            for(int i=0;i<m;i++){
+                int end=ptr[i+1];
+                for(int k=ptr[i];k<end;k++){
+                    int base=ci[k]*width;
+                    double v=weights[k];
+                    for(int j=0;j<width;j++){sums[j]=sums[j]+v*x._get_flat(base+j);}
+                }
+                for(int j=0;j<width;j++){flat.add(sums[j]);sums[j]=0.0;}
+            }
+        } else {
+            List<double> input=[];
+            int size=x.size;
+            for(int j=0;j<size;j++){input.add(x._get_flat(j));}
+            List<List<double>> blocks=[];
+            for(int i=0;i<m;i+=chunk){
+                List<double> values=[];
+                blocks.add(values);
+            }
+            Parallel.forChunks(0,m,chunk,lambda (int lo,int hi){
+                SparseProduct.rows(ptr,ci,weights,input,blocks[lo~/chunk],lo,hi,width);
+            });
+            for(int i=0;i<blocks.length;i++){
+                List<double> block=blocks[i];
+                for(int j=0;j<block.length;j++){flat.add(block[j]);}
+            }
+        }
+        return Array<double>._from_buffer(flat,[m,width]);
+    }
+
+    /// Solve a lower or upper triangular system. For unit diagonals,
+    /// explicitly stored diagonal entries must also be one.
+    Array<double> solveTriangular(Array<double> rhs,{bool lower=true,bool unit=false}){
+        List<int> offsetBuf=this.offset;
+        List<int> indexBuf=this.index;
+        List<double> valuesBuf=this.values;
+        if(this.rows!=this.cols || rhs.ndim!=1 || rhs.size!=this.rows){
+            throw MathRangeError("invalid triangular system shape");
+        }
+        Array<double> y=Array<double>.zeros([this.rows]);
+        for(int k=0;k<this.rows;k++){
+            int i=lower ? k : this.rows-1-k;
+            double t=rhs._get_flat(i);
+            double d=unit ? 1.0 : 0.0;
+            for(int p=offsetBuf[i];p<offsetBuf[i+1];p++){
+                int j=indexBuf[p];
+                if(j==i){
+                    d=valuesBuf[p];
+                    if(unit && d!=1.0){throw MathRangeError("non-unit diagonal");}
+                } else if(lower ? j<i : j>i){t-=valuesBuf[p]*y._get_flat(j);}
+                else {throw MathRangeError("non-triangular entry");}
+            }
+            if(d==0.0 || !(t/d).isFinite){throw MathRangeError("singular or non-finite triangular solve");}
+            y._set_flat(i,t/d);
+        }
+        return y;
     }
 
     Array<double> matVec(Array<double> x) {
+        List<int> offsetBuf=this.offset;
+        List<int> indexBuf=this.index;
+        List<double> valuesBuf=this.values;
         if(x.ndim!=1 || x.size!=this.cols){throw MathRangeError("incompatible sparse vector");}
         Array<double> y=Array<double>.zeros([this.rows]);
         for(int i=0;i<this.rows;i++){
             double v=0.0;
-            for(int p=this.offset[i];p<this.offset[i+1];p++){v+=this.values[p]*x._get_flat(this.index[p]);}
+            for(int p=offsetBuf[i];p<offsetBuf[i+1];p++){v+=valuesBuf[p]*x._get_flat(indexBuf[p]);}
             y._set_flat(i,v);
         }
         return y;
     }
 
-    /// Jacobi-preconditioned conjugate gradients for symmetric positive definite
-    /// systems. Check the true relative residual before reporting convergence.
+    /// Reuse preallocated buffers. A and A^T share the same compressed data.
+    void matVecInto(List<double> x,List<double> y,{bool transposed=false}){
+        int m=this.rows;
+        int n=this.cols;
+        if(x.length!=(transposed ? m : n) || y.length!=(transposed ? n : m) || identical(x,y)){
+            throw MathRangeError("invalid sparse vector buffers");
+        }
+        List<int> ptr=this.offset;
+        List<int> ci=this.index;
+        List<double> a=this.values;
+        if(transposed){
+            for(int j=0;j<n;j++){y[j]=0.0;}
+            for(int i=0;i<m;i++){
+                double v=x[i];
+                int end=ptr[i+1];
+                for(int p=ptr[i];p<end;p++){
+                    int j=ci[p];
+                    y[j]=y[j]+v*a[p];
+                }
+            }
+        } else {
+            for(int i=0;i<m;i++){
+                double v=0.0;
+                int end=ptr[i+1];
+                for(int p=ptr[i];p<end;p++){v+=a[p]*x[ci[p]];}
+                y[i]=v;
+            }
+        }
+    }
+
+    /// Jacobi-preconditioned conjugate gradients for symmetric positive
+    /// definite systems. Reuse seven vectors across the entire solve and
+    /// recompute the true relative residual before reporting convergence.
     Array<double> cg(Array<double> rhs,{double tol=0.0000000001,int maxIter=0}) {
         int n=this.rows;
         if(n!=this.cols || rhs.ndim!=1 || rhs.size!=n || !(tol>0.0) || !tol.isFinite || maxIter<0){
             throw MathRangeError("invalid CG dimensions or tolerance");
         }
         int limit=maxIter==0 ? 2*n+8 : maxIter;
-        Array<double> inv=Array<double>.zeros([n]);
-        Array<double> x=Array<double>.zeros([n]);
+        List<int> ptr=this.offset;
+        List<int> ci=this.index;
+        List<double> a=this.values;
+        List<double> inv=[];
+        List<double> b=[];
+        List<double> x=[];
+        List<double> r=[];
+        List<double> z=[];
+        List<double> dir=[];
+        List<double> ad=[];
         double scale=0.0;
         for(int i=0;i<n;i++){
             double d=0.0;
-            for(int p=this.offset[i];p<this.offset[i+1];p++){if(this.index[p]==i){d=this.values[p];}}
+            for(int p=ptr[i];p<ptr[i+1];p++){if(ci[p]==i){d=a[p];break;}}
             if(!(d>0.0)){throw MathRangeError("CG requires a positive diagonal");}
-            inv._set_flat(i,1.0/d);
-            double v=rhs._get_flat(i).abs();
+            inv.add(1.0/d);
+            double v=rhs._get_flat(i);
             if(!v.isFinite){throw MathRangeError("non-finite right-hand side");}
-            if(v>scale){scale=v;}
+            if(v.abs()>scale){scale=v.abs();}
+            b.add(v);
+            x.add(0.0);
+            ad.add(0.0);
         }
-        if(scale==0.0){return x;}
-        Array<double> b=Array<double>.zeros([n]);
-        for(int i=0;i<n;i++){b._set_flat(i,rhs._get_flat(i)/scale);}
-        Array<double> r=b.copy();
-        Array<double> z=r.mul(inv);
-        Array<double> dir=z.copy();
-        double rz=r.dot(z);
-        double threshold=tol*tol*b.dot(b);
+        if(scale==0.0){return Array<double>.zeros([n]);}
+        double norm=0.0;
+        double rz=0.0;
+        for(int i=0;i<n;i++){
+            double v=b[i]/scale;
+            double w=v*inv[i];
+            b[i]=v;
+            r.add(v);z.add(w);dir.add(w);
+            norm+=v*v;
+            rz+=v*w;
+        }
+        double threshold=tol*tol*norm;
         for(int step=0;step<limit;step++){
-            Array<double> ad=this.matVec(dir);
-            double curvature=dir.dot(ad);
+            this.matVecInto(dir,ad);
+            double curvature=0.0;
+            for(int i=0;i<n;i++){curvature+=dir[i]*ad[i];}
             if(!(curvature>0.0) || !curvature.isFinite || !rz.isFinite){
                 throw MathRangeError("CG requires a positive definite system");
             }
             double alpha=rz/curvature;
+            double error=0.0;
             for(int i=0;i<n;i++){
-                x._set_flat(i,x._get_flat(i)+alpha*dir._get_flat(i));
-                r._set_flat(i,r._get_flat(i)-alpha*ad._get_flat(i));
+                x[i]=x[i]+alpha*dir[i];
+                double v=r[i]-alpha*ad[i];
+                r[i]=v;
+                error+=v*v;
             }
-            if(r.dot(r)<=threshold){
-                r=b.sub(this.matVec(x));
-                if(r.dot(r)<=threshold){
-                    for(int i=0;i<n;i++){
-                        double y=x._get_flat(i)*scale;
-                        if(!y.isFinite){throw MathRangeError("non-finite CG solution");}
-                        x._set_flat(i,y);
-                    }
-                    return x;
+            bool restart=error<=threshold;
+            if(restart){
+                this.matVecInto(x,ad);
+                double actual=0.0;
+                for(int i=0;i<n;i++){
+                    double v=b[i]-ad[i];
+                    r[i]=v;
+                    actual+=v*v;
                 }
-                z=r.mul(inv);
-                dir=z.copy();
-                rz=r.dot(z);
-                continue;
+                if(actual<=threshold){
+                    for(int i=0;i<n;i++){
+                        double y=x[i]*scale;
+                        if(!y.isFinite){throw MathRangeError("non-finite CG solution");}
+                        x[i]=y;
+                    }
+                    return Array<double>.from_list(x);
+                }
             }
-            z=r.mul(inv);
-            double next=r.dot(z);
-            double beta=next/rz;
-            for(int i=0;i<n;i++){dir._set_flat(i,z._get_flat(i)+beta*dir._get_flat(i));}
+            double next=0.0;
+            for(int i=0;i<n;i++){
+                double v=r[i]*inv[i];
+                z[i]=v;
+                next+=r[i]*v;
+            }
+            double beta=restart ? 0.0 : next/rz;
+            for(int i=0;i<n;i++){dir[i]=z[i]+beta*dir[i];}
             rz=next;
         }
         throw MathRangeError("CG iteration limit reached");
     }
 }
 
-export { SparseMatrix, SparseBuilder };
+/// Workers consume immutable input and append only to their own row block.
+final class SparseProduct {
+    static void rows(List<int> ptr,List<int> ci,List<double> weights,List<double> x,List<double> out,
+                     int lo,int hi,int width){
+        List<double> sums=[];
+        for(int j=0;j<width;j++){sums.add(0.0);}
+        for(int i=lo;i<hi;i++){
+            int end=ptr[i+1];
+            for(int k=ptr[i];k<end;k++){
+                int base=ci[k]*width;
+                double v=weights[k];
+                for(int j=0;j<width;j++){sums[j]=sums[j]+v*x[base+j];}
+            }
+            for(int j=0;j<width;j++){out.add(sums[j]);sums[j]=0.0;}
+        }
+    }
+}
+
+/// Explicit zero-based coordinate data. Appending duplicates is permitted,
+/// and their sum is taken when converting to a compressed representation.
+final class SparseCOO {
+    final int rows;
+    final int cols;
+    private List<int> row=[];
+    private List<int> col=[];
+    private List<double> data=[];
+    SparseCOO(this.rows,this.cols) {
+        if(rows<0 || cols<0){throw MathRangeError("invalid COO shape");}
+    }
+
+    void add(int i,int j,double v) {
+        if(i<0 || i>=this.rows || j<0 || j>=this.cols || !v.isFinite){
+            throw MathRangeError("invalid COO entry");
+        }
+        if(v!=0.0){this.row.add(i);this.col.add(j);this.data.add(v);}
+    }
+    int nnz(){return this.data.length;}
+    int rowAt(int p){return this.row[p];}
+    int columnAt(int p){return this.col[p];}
+    double valueAt(int p){return this.data[p];}
+    SparseMatrix toCSR(){return SparseMatrix.fromCOO(this.rows,this.cols,this.row,this.col,this.data);}
+    SparseCSC toCSC(){return SparseCSC.fromCOO(this.rows,this.cols,this.row,this.col,this.data);}
+}
+
+/// Compressed columns. The backing CSR describes the transpose, so obtaining
+/// A^T or iterating a column requires no allocation.
+final class SparseCSC {
+    final int rows;
+    final int cols;
+    private SparseMatrix inner;
+    private SparseCSC(this.rows,this.cols,this.inner) { }
+
+    static SparseCSC fromTranspose(SparseMatrix a){return SparseCSC(a.cols,a.rows,a);}
+    static SparseCSC fromCOO(int rows,int cols,List<int> ri,List<int> ci,List<double> data) {
+        return SparseCSC(rows,cols,SparseMatrix.fromCOO(cols,rows,ci,ri,data));
+    }
+    static SparseCSC fromCSC(int rows,int cols,List<int> pointers,List<int> indices,List<double> data){
+        return SparseCSC(rows,cols,SparseMatrix.fromCSR(cols,rows,pointers,indices,data));
+    }
+    int nnz(){return this.inner.nnz();}
+    int columnStart(int j){return this.inner.rowStart(j);}
+    int rowAt(int p){return this.inner.columnAt(p);}
+    double valueAt(int p){return this.inner.valueAt(p);}
+    SparseMatrix transpose(){return this.inner;}
+    SparseMatrix toCSR(){return this.inner.transpose();}
+    void matVecInto(List<double> x,List<double> y,{bool transposed=false}){
+        this.inner.matVecInto(x,y,transposed:!transposed);
+    }
+    Array<double> matVec(Array<double> x){
+        if(x.ndim!=1 || x.size!=this.cols){throw MathRangeError("incompatible CSC vector");}
+        Array<double> y=Array<double>.zeros([this.rows]);
+        for(int j=0;j<this.cols;j++){
+            double a=x._get_flat(j);
+            if(a==0.0){continue;}
+            int end=this.columnStart(j+1);
+            for(int k=this.columnStart(j);k<end;k++){
+                int i=this.rowAt(k);
+                y._set_flat(i,y._get_flat(i)+a*this.valueAt(k));
+            }
+        }
+        return y;
+    }
+}
+
+/// Block compressed rows for vector-valued unknowns. Boundary blocks are
+/// zero padded in storage and clipped when applying the operator.
+final class SparseBSR {
+    final int rows;
+    final int cols;
+    final int blockSize;
+    private List<int> offsets=[0];
+    private List<int> index=[];
+    private List<double> data=[];
+    private SparseBSR(this.rows,this.cols,this.blockSize){}
+
+    static SparseBSR fromCSR(SparseMatrix a,int size){
+        if(size<1 || size>46340){throw MathRangeError("invalid block size");}
+        SparseBSR out=SparseBSR(a.rows,a.cols,size);
+        List<int> slots=[];
+        for(int j=0;j<a.cols;j+=size){slots.add(-1);}
+        for(int r=0;r<a.rows;r+=size){
+            int start=out.index.length;
+            for(int i=r;i<r+size && i<a.rows;i++){
+                int end=a.rowStart(i+1);
+                for(int p=a.rowStart(i);p<end;p++){
+                    int j=a.columnAt(p);
+                    int b=j~/size;
+                    if(slots[b]<start){
+                        slots[b]=out.index.length;
+                        out.index.add(b);
+                        for(int t=0;t<size*size;t++){out.data.add(0.0);}
+                    }
+                    out.data[(slots[b]*size+i-r)*size+j%size]=a.valueAt(p);
+                }
+            }
+            out.offsets.add(out.index.length);
+        }
+        return out;
+    }
+
+    int blocks(){return this.index.length;}
+    int blockRowStart(int i){return this.offsets[i];}
+    int blockColumnAt(int p){return this.index[p];}
+    double valueAt(int p,int i,int j){
+        int b=this.blockSize;
+        if(i<0 || j<0 || i>=b || j>=b){throw MathRangeError("invalid block index");}
+        return this.data[(p*b+i)*b+j];
+    }
+
+    SparseMatrix toCSR(){
+        SparseBuilder out=SparseBuilder(this.rows,this.cols);
+        int b=this.blockSize;
+        for(int i=0;i<this.rows;i++){
+            for(int p=this.offsets[i~/b];p<this.offsets[i~/b+1];p++){
+                int base=this.index[p]*b;
+                for(int j=0;j<b && base+j<this.cols;j++){
+                    out.add(i,base+j,this.data[(p*b+i%b)*b+j]);
+                }
+            }
+        }
+        return out.build();
+    }
+
+    Array<double> matVec(Array<double> x){
+        if(x.ndim!=1 || x.size!=this.cols){throw MathRangeError("incompatible BSR vector");}
+        Array<double> y=Array<double>.zeros([this.rows]);
+        int b=this.blockSize;
+        for(int i=0;i<this.rows;i++){
+            double total=0.0;
+            int end=this.offsets[i~/b+1];
+            for(int p=this.offsets[i~/b];p<end;p++){
+                int base=this.index[p]*b;
+                int k=(p*b+i%b)*b;
+                for(int j=0;j<b && base+j<this.cols;j++){total+=this.data[k+j]*x._get_flat(base+j);}
+            }
+            y._set_flat(i,total);
+        }
+        return y;
+    }
+}
+
+export { SparseMatrix, SparseBuilder, SparseCOO, SparseCSC, SparseBSR };

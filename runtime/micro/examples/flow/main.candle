@@ -1,0 +1,166 @@
+import embedded;
+import device_tools;
+import embedded.pixels;
+import embedded.metrics;
+
+@registerWrapper(name: "fibonacci", timeout: 1500)
+int fib(int n) => fibonacci(n);
+
+final class Snapshot {
+    /// Time since boot, in milliseconds.
+    final int uptime;
+    /// Maximum managed bytes used since boot.
+    final int highWater;
+    final int capacity;
+    final int collections;
+    Snapshot(this.uptime, this.highWater, this.capacity, this.collections);
+}
+
+/// Read the board clock and memory counters.
+@register(timeout: 1500)
+Snapshot status() => Snapshot(millis(), Micro.poolHighWater(), Micro.poolSize(), Micro.collections());
+
+/// Echo UTF-8 text with an optional board prefix.
+@register(timeout: 1500)
+String echo(String text, {bool prefix = true}) {
+    if (prefix) { return "Candle Micro / " + text; }
+    return text;
+}
+
+/// Scale a batch of up to 32 readings.
+/// @param values Input measurements.
+/// @param factor Multiplier for every measurement.
+@register(timeout: 1500)
+List<double> scale(List<double> values, {double factor = 1.0}) {
+    List<double> output = [];
+    for (int i = 0; i < values.length; i++) { output.add(values[i] * factor); }
+    return output;
+}
+
+
+
+/// Only the application knows the physical data pin and strip length.
+final class Flow {
+    static final PixelStrip leds = PixelStrip(8, 60);
+    static bool running = true;
+    static int period = 28;
+    static int next = 0;
+    static int frames = 0;
+    static int paint = 0;
+    static int transmit = 0;
+    static int faults = 0;
+}
+
+final class Measurement {
+    final int uptimeMs;
+    final int frames;
+    final int drawUs;
+    final int sendUs;
+    final int errors;
+    final int freeHeap;
+    final int minimumHeap;
+    final int minimumStack;
+    final int highWater;
+    final int collections;
+    final bool running;
+    Measurement(this.uptimeMs, this.frames, this.drawUs, this.sendUs,
+        this.errors, this.freeHeap, this.minimumHeap, this.minimumStack,
+        this.highWater, this.collections, this.running);
+}
+
+/// Inspect frame counts, latest draw and transmit times, and heap and stack headroom.
+@register(timeout: 1500)
+Measurement metrics() {
+    return Measurement(millis(), Flow.frames, Flow.paint, Flow.transmit, Flow.faults,
+        TaskMemory.freeBytes(), TaskMemory.minimumFreeBytes(), TaskMemory.minimumStackBytes(),
+        Micro.poolHighWater(), Micro.collections(), Flow.running);
+}
+
+/// Resume the dim moving light. The frame period is between 20 and 200 ms.
+@register(timeout: 1500)
+int flow({int period = 28}) {
+    if (period < 20 || period > 200) { throw "Expected 20 to 200 ms"; }
+    Flow.period = period;
+    Flow.running = true;
+    Flow.next = 0;
+    return period;
+}
+
+/// Stop movement and leave the last frame lit.
+@register(timeout: 1500)
+void freeze() { Flow.running = false; }
+
+/// Stop the animation and clear all pixels.
+@register(timeout: 1500)
+int blackout() {
+    freeze();
+    Flow.leds.clear();
+    return Flow.leds.show();
+}
+
+/// A six-sector color wheel with a short falloff. At most ten dim pixels are lit.
+void paint(PixelStrip leds, int pos, int phase, int light) {
+    int sector = phase ~/ 60;
+    int rising = (phase % 60) * light ~/ 60;
+    int falling = light - rising;
+    if (sector == 0) { leds.set(pos, light, rising, 0); }
+    else if (sector == 1) { leds.set(pos, falling, light, 0); }
+    else if (sector == 2) { leds.set(pos, 0, light, rising); }
+    else if (sector == 3) { leds.set(pos, 0, falling, light); }
+    else if (sector == 4) { leds.set(pos, rising, 0, light); }
+    else { leds.set(pos, light, 0, falling); }
+}
+
+/// Wait on UART until the next frame. A command wakes the loop immediately.
+int onTick() {
+    if (!Flow.running) { return 1000; }
+    int now = millis();
+    if (Flow.next > now) { return Flow.next - now; }
+    Flow.next = now + Flow.period;
+    int start = micros();
+    PixelStrip leds = Flow.leds;
+    int n = leds.length;
+    int head = Flow.frames % n;
+    leds.set((head + n - 10) % n, 0, 0, 0);
+    for (int i = 0; i < 10; i++) {
+        int light = 1 + (10 - i) * (10 - i) ~/ 7;
+        paint(leds, (head + n - i) % n, (Flow.frames * 3 + 360 - i * 6) % 360, light);
+    }
+    int sent = micros();
+    Flow.paint = sent - start;
+    int code = leds.show();
+    Flow.transmit = micros() - sent;
+    if (code != 0) {
+        Flow.faults++;
+        Flow.running = false;
+        print(f"RMT error {code}");
+        return 1000;
+    }
+    Flow.frames++;
+    return Flow.next - millis();
+}
+
+void onStart() {
+    Flow.leds.clear();
+    print("Candle Micro | R run   H hold   0 off   M metrics");
+    print("p ping    t uptime    f fibonacci    m memory    ? help");
+}
+
+void onSerial(int key) {
+    if (key == 82) { print(flow()); }
+    else if (key == 72) { freeze(); print("hold"); }
+    else if (key == 48) { print(blackout()); }
+    else if (key == 77) {
+        Measurement s = metrics();
+        print(f"{s.uptimeMs} ms {s.frames} frames draw {s.drawUs} us send {s.sendUs} us errors {s.errors}");
+        print(f"heap {s.freeHeap} min {s.minimumHeap} stack free min {s.minimumStack}");
+    }
+    else if (key == 112) { print("pong"); }
+    else if (key == 116) { print(f"uptime {millis()} ms"); }
+    else if (key == 102) { print(f"fib(20) = {fib(20)}"); }
+    else if (key == 109) {
+        print(f"pool {Micro.poolHighWater()} / {Micro.poolSize()} B | collections {Micro.collections()}");
+    }
+    else if (key == 63) { print("R run   H hold   0 off   M metrics   p ping   f fibonacci"); }
+    else if (key >= 32 && key < 127) { Serial.write(key); Serial.write(10); }
+}

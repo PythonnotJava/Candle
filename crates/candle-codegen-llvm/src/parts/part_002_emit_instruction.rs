@@ -1,3 +1,21 @@
+/// A failed access can go straight to a plain exception return. For catch,
+/// cleanup and phi targets the generic wrapper retains the original CFG.
+fn list_exception_exit(function: &Function, block: &BasicBlock) -> Option<(ValueId, BlockId)> {
+    let [Instruction::ListGet { result, .. }, Instruction::ExceptionHas { result: pending }] =
+        block.instructions.last_chunk::<2>()? else { return None; };
+    let Terminator::Branch { condition, then_block, else_block } = block.terminator else {
+        return None;
+    };
+    let fail = function.blocks.get(then_block as usize)?;
+    let ok = function.blocks.get(else_block as usize)?;
+    if condition != *pending || fail.id != then_block || ok.id != else_block ||
+        !fail.instructions.is_empty() || !matches!(fail.terminator, Terminator::ExceptionReturn) ||
+        ok.instructions.iter().any(|op| matches!(op, Instruction::Phi { .. })) {
+        return None;
+    }
+    Some((*result, then_block))
+}
+
 // Instructions that introduce a guard create extra LLVM blocks. A phi must
 // name the source of the actual branch, not the original CIR entry label.
 fn phi_predecessor(function: &Function, id: BlockId) -> Result<String, CodegenError> {
@@ -24,6 +42,9 @@ fn emit_instruction(
     strings: &HashMap<String, usize>,
     site: usize,
     pointer_align: u8,
+    inline_lists: bool,
+    list_checks: bool,
+    range_guard: Option<(ValueId, BlockId)>,
 ) -> Result<(), CodegenError> {
     match instruction {
         Instruction::ConstInt { result, value } => {
@@ -54,6 +75,10 @@ fn emit_instruction(
             writeln!(output, "  %v{result} = call ptr @candle_rt_closure_new(ptr @__candle_fnval_{}, i64 0, i64 0)", llvm_symbol(target)).unwrap();
         }
         Instruction::ExceptionSet { value } => writeln!(output, "  call void @candle_rt_exception_set(ptr %v{value})").unwrap(),
+        Instruction::ExceptionHas { result } if list_checks => {
+            writeln!(output, "  %pending_{result} = load ptr, ptr %pending_slot, align 8, !tbaa !4").unwrap();
+            writeln!(output, "  %v{result} = icmp ne ptr %pending_{result}, null").unwrap();
+        }
         Instruction::ExceptionHas { result } => writeln!(output, "  %v{result} = call i1 @candle_rt_exception_has()").unwrap(),
         Instruction::ExceptionTake { result } => writeln!(output, "  %v{result} = call ptr @candle_rt_exception_take()").unwrap(),
         Instruction::ExceptionMatches { result, value, expected_type } => writeln!(output, "  %v{result} = call i1 @candle_rt_exception_matches(ptr %v{value}, i32 {expected_type})").unwrap(),
@@ -139,11 +164,39 @@ fn emit_instruction(
             match value_type(function, *result)? { ty if is_gc_reference(ty)||ty==CirType::Function => writeln!(output,"  %v{result} = inttoptr i64 %generator_current_raw_{result} to ptr").unwrap(), CirType::Double=>writeln!(output,"  %v{result} = bitcast i64 %generator_current_raw_{result} to double").unwrap(), CirType::Bool=>writeln!(output,"  %v{result} = trunc i64 %generator_current_raw_{result} to i1").unwrap(), CirType::Char=>writeln!(output,"  %v{result} = trunc i64 %generator_current_raw_{result} to i32").unwrap(), _=>writeln!(output,"  %v{result} = add i64 0, %generator_current_raw_{result}").unwrap() }
         },
         Instruction::ListGet { result, object, index } => {
-            writeln!(output, "  %list_get_raw_{result} = call i64 @candle_rt_list_get(ptr %v{object}, i64 %v{index})").unwrap();
+            if let Some((_, exit)) = range_guard.filter(|(id, _)| id == result) {
+                writeln!(output, "  %list_len_{result} = call i64 @candle_rt_list_length(ptr %v{object}), !tbaa !4, !range !6").unwrap();
+                writeln!(output, "  %list_valid_{result} = icmp ult i64 %v{index}, %list_len_{result}").unwrap();
+                writeln!(output, "  br i1 %list_valid_{result}, label %read_{result}, label %fail_{result}, !prof !3").unwrap();
+                writeln!(output, "fail_{result}:").unwrap();
+                writeln!(output, "  call i64 @candle_rt_list_get(ptr %v{object}, i64 %v{index})").unwrap();
+                writeln!(output, "  br label %bb{exit}").unwrap();
+                writeln!(output, "read_{result}:").unwrap();
+                writeln!(output, "  %base_{result} = call ptr @candle_rt_list_data(ptr %v{object}), !tbaa !4").unwrap();
+                writeln!(output, "  %slot_{result} = getelementptr i64, ptr %base_{result}, i64 %v{index}").unwrap();
+                writeln!(output, "  %list_get_raw_{result} = load i64, ptr %slot_{result}, align 8, !tbaa !5").unwrap();
+            } else {
+                let get = if inline_lists { "__candle_list_get" } else { "candle_rt_list_get" };
+                writeln!(output, "  %list_get_raw_{result} = call i64 @{get}(ptr %v{object}, i64 %v{index})").unwrap();
+            }
             match value_type(function, *result)? { ty if is_gc_reference(ty) => writeln!(output, "  %v{result} = inttoptr i64 %list_get_raw_{result} to ptr").unwrap(), CirType::Bool => writeln!(output, "  %v{result} = trunc i64 %list_get_raw_{result} to i1").unwrap(), CirType::Char => writeln!(output, "  %v{result} = trunc i64 %list_get_raw_{result} to i32").unwrap(), CirType::Double => writeln!(output, "  %v{result} = bitcast i64 %list_get_raw_{result} to double").unwrap(), _ => writeln!(output, "  %v{result} = add i64 0, %list_get_raw_{result}").unwrap() }
         }
         Instruction::ListSet { object, index, value } => {
-            match value_type(function, *value)? { ty if is_gc_reference(ty) => { writeln!(output, "  %list_set_raw_{value} = ptrtoint ptr %v{value} to i64").unwrap(); writeln!(output, "  %list_set_ok_{value} = call i1 @candle_rt_list_set(ptr %v{object}, i64 %v{index}, i64 %list_set_raw_{value})").unwrap(); }, CirType::Bool => { writeln!(output, "  %list_set_raw_{value} = zext i1 %v{value} to i64").unwrap(); writeln!(output, "  %list_set_ok_{value} = call i1 @candle_rt_list_set(ptr %v{object}, i64 %v{index}, i64 %list_set_raw_{value})").unwrap(); }, CirType::Char => { writeln!(output, "  %list_set_raw_{value} = zext i32 %v{value} to i64").unwrap(); writeln!(output, "  %list_set_ok_{value} = call i1 @candle_rt_list_set(ptr %v{object}, i64 %v{index}, i64 %list_set_raw_{value})").unwrap(); }, CirType::Double => { writeln!(output, "  %list_set_raw_{value} = bitcast double %v{value} to i64").unwrap(); writeln!(output, "  %list_set_ok_{value} = call i1 @candle_rt_list_set(ptr %v{object}, i64 %v{index}, i64 %list_set_raw_{value})").unwrap(); }, _ => { writeln!(output, "  %list_set_ok_{value} = call i1 @candle_rt_list_set(ptr %v{object}, i64 %v{index}, i64 %v{value})").unwrap(); } }
+            let set = if inline_lists { "__candle_list_set" } else { "candle_rt_list_set" };
+            let conversion = match value_type(function, *value)? {
+                ty if is_gc_reference(ty) => Some("ptrtoint ptr"),
+                CirType::Bool => Some("zext i1"),
+                CirType::Char => Some("zext i32"),
+                CirType::Double => Some("bitcast double"),
+                _ => None,
+            };
+            let raw = if let Some(op) = conversion {
+                writeln!(output, "  %list_set_raw_{value} = {op} %v{value} to i64").unwrap();
+                format!("%list_set_raw_{value}")
+            } else {
+                format!("%v{value}")
+            };
+            writeln!(output, "  %list_set_ok_{value} = call i1 @{set}(ptr %v{object}, i64 %v{index}, i64 {raw})").unwrap();
         }
         Instruction::ListRemove { result, object, value } => {
             match value_type(function, *value)? { ty if is_gc_reference(ty) => { writeln!(output, "  %list_remove_raw_{value} = ptrtoint ptr %v{value} to i64").unwrap(); writeln!(output, "  %v{result} = call i1 @candle_rt_list_remove(ptr %v{object}, i64 %list_remove_raw_{value})").unwrap(); }, CirType::Bool => { writeln!(output, "  %list_remove_raw_{value} = zext i1 %v{value} to i64").unwrap(); writeln!(output, "  %v{result} = call i1 @candle_rt_list_remove(ptr %v{object}, i64 %list_remove_raw_{value})").unwrap(); }, CirType::Char => { writeln!(output, "  %list_remove_raw_{value} = zext i32 %v{value} to i64").unwrap(); writeln!(output, "  %v{result} = call i1 @candle_rt_list_remove(ptr %v{object}, i64 %list_remove_raw_{value})").unwrap(); }, CirType::Double => { writeln!(output, "  %list_remove_raw_{value} = bitcast double %v{value} to i64").unwrap(); writeln!(output, "  %v{result} = call i1 @candle_rt_list_remove(ptr %v{object}, i64 %list_remove_raw_{value})").unwrap(); }, _ => writeln!(output, "  %v{result} = call i1 @candle_rt_list_remove(ptr %v{object}, i64 %v{value})").unwrap() }
@@ -249,7 +302,10 @@ fn emit_instruction(
         Instruction::TypeName { result, object } => writeln!(output, "  %v{result} = call ptr @candle_rt_type_name(ptr %v{object})").unwrap(),
         Instruction::TypeParent { result, object } => writeln!(output, "  %v{result} = call ptr @candle_rt_type_parent_object(ptr %v{object})").unwrap(),
         Instruction::ListNew { result, type_id, elements_are_references } => writeln!(output, "  %v{result} = call ptr @candle_rt_list_new(i32 {type_id}, i1 {})", if *elements_are_references { "true" } else { "false" }).unwrap(),
-        Instruction::ListLength { result, object } => writeln!(output, "  %v{result} = call i64 @candle_rt_list_length(ptr %v{object})").unwrap(),
+        Instruction::ListLength { result, object } => {
+            let scope = if inline_lists { ", !tbaa !4, !range !6" } else { "" };
+            writeln!(output, "  %v{result} = call i64 @candle_rt_list_length(ptr %v{object}){scope}").unwrap();
+        }
         Instruction::ListAdd { object, value } => {
             match value_type(function, *value)? {
                 ty if is_gc_reference(ty) => { writeln!(output, "  %list_raw_{value} = ptrtoint ptr %v{value} to i64").unwrap(); writeln!(output, "  call void @candle_rt_list_add(ptr %v{object}, i64 %list_raw_{value})").unwrap(); },
@@ -303,9 +359,10 @@ fn emit_instruction(
         }
         Instruction::Load { result, local } => {
             let ty = local_type(function, *local)?;
+            let scope = if inline_lists { ", !tbaa !4" } else { "" };
             writeln!(
                 output,
-                "  %v{result} = load {}, ptr %local{}, align {}",
+                "  %v{result} = load {}, ptr %local{}, align {}{scope}",
                 llvm_type(ty),
                 local,
                 llvm_align(ty)
@@ -314,9 +371,10 @@ fn emit_instruction(
         }
         Instruction::Store { local, value } => {
             let ty = local_type(function, *local)?;
+            let scope = if inline_lists { ", !tbaa !4" } else { "" };
             writeln!(
                 output,
-                "  store {} %v{}, ptr %local{}, align {}",
+                "  store {} %v{}, ptr %local{}, align {}{scope}",
                 llvm_type(ty),
                 value,
                 local,
@@ -731,7 +789,7 @@ fn emit_instruction(
                     output,
                     "call {} @{}(",
                     llvm_type(signature.return_type),
-                    llvm_symbol(native_function_name(callee))
+                    native_abi::symbol(signature)
                 )
                 .unwrap();
                 for (index, (argument, parameter)) in
@@ -1089,6 +1147,11 @@ fn emit_terminator(
 }
 
 fn emit_root_cleanup(output: &mut String, function: &Function, roots: &RootPlan) {
+    if roots.frame_size != 0 {
+        debug_assert!(!roots.profiled);
+        writeln!(output, "  call void @candle_rt_gc_remove_frame(ptr %root_frame, i64 {})", roots.frame_size).unwrap();
+        return;
+    }
     // Remove in reverse registration order. The runtime searches from the
     // back of the root vector, so a normal call/return takes one probe per root.
     if roots.locals {

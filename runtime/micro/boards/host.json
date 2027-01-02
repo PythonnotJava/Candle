@@ -1,0 +1,16 @@
+{
+  "arch": "host",
+  "platform": "host",
+  "os": "host",
+  "target": "host",
+  "triple": "host",
+  "flags": [],
+  "pool": 32768,
+  "roots": 256,
+  "peripherals": [
+    "clock",
+    "uart",
+    "gpio",
+    "pwm"
+  ]
+}

@@ -1,0 +1,25 @@
+import typed_data.scalars;
+import panum.packed_lanes;
+
+/// Operate only on the visible row-major regions of the two inputs.
+ellipsis Object pt_tensor(Object left, int la, Object right, int ra,
+    int kind, int op, int m, int k, int n);
+
+/// Native and interpreter kernels return a new independent buffer.
+final class PackedKernel {
+    static Uint8List binary(Uint8List a, Uint8List b, int kind, int op, int count) {
+        return PackedKernel.run(a, b, kind, op, 1, count, 1);
+    }
+    static int sumInt(Uint8List a, int kind, int count) {
+        return PackedLanes.integer(PackedKernel.run(a, a, kind, 4, 1, count, 1), PackedLanes.sumKind(kind), 0);
+    }
+    static double sumReal(Uint8List a, int kind, int count) {
+        return PackedLanes.real(PackedKernel.run(a, a, kind, 4, 1, count, 1), PackedLanes.sumKind(kind), 0);
+    }
+    static Uint8List run(Uint8List a, Uint8List b, int kind, int op, int m, int k, int n) {
+        Object storage = pt_tensor(a.buffer.storage, a.offsetInBytes, b.buffer.storage, b.offsetInBytes,
+            kind, op, m, k, n);
+        try { return Uint8List.adopt(storage); }
+        catch (StateError error) { throw MathRangeError(error.message); }
+    }
+}

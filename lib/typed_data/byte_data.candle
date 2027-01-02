@@ -1,3 +1,4 @@
+import typed_data.fixed_ops;
 import typed_data.buffer;
 import typed_data.native;
 
@@ -123,5 +124,20 @@ final class ByteData inherit TypedData {
     /// Store Float64 at a byte offset.
     void setFloat64(int offset, double value, {int endian = 0}) {
         td_put_f(this.buffer.storage,this.checkedOffset(offset,8,endian),8,endian,value);
+    }
+
+    /// Decode binary16, using big endian by default like other ByteData reads.
+    double getFloat16(int offset, {int endian = 0}) =>
+        FixedOps.bitsFloat(this.getUint16(offset, endian: endian), 9);
+    /// Round to binary16 and store in the requested byte order.
+    void setFloat16(int offset, double value, {int endian = 0}) {
+        this.setUint16(offset, FixedOps.floatBits(value, 9), endian: endian);
+    }
+    /// Decode bfloat16, using big endian by default like other ByteData reads.
+    double getBFloat16(int offset, {int endian = 0}) =>
+        FixedOps.bitsFloat(this.getUint16(offset, endian: endian), 10);
+    /// Round to bfloat16 and store in the requested byte order.
+    void setBFloat16(int offset, double value, {int endian = 0}) {
+        this.setUint16(offset, FixedOps.floatBits(value, 10), endian: endian);
     }
 }

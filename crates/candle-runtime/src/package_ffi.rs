@@ -127,4 +127,35 @@ macro_rules! bind {
     };
 }
 candle_typed_data::typed_data_abi!(bind);
+
+// Dense packed operations share Panum's worker limit and pool. A worker
+// executing an outer parallel section stays serial here to avoid nesting.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pt_tensor(
+    left: *mut CandleObject, la: i64, right: *mut CandleObject, ra: i64,
+    kind: i64, op: i64, m: i64, k: i64, n: i64,
+) -> *mut CandleObject {
+    let a = unsafe { storage(left) };
+    let b = unsafe { storage(right) };
+    let run = |parallel| candle_typed_data::panum::compute(a, la, b, ra, kind, op, m, k, n, parallel);
+    let work = m.saturating_mul(k).saturating_mul(n).max(0) as usize;
+    let threshold = match (op, kind) {
+        // Splitting these products duplicates SGEMM packing work. On small
+        // inputs one contiguous product is cheaper than several tiny ones.
+        (7, 9..=12) => 24 * 1024 * 1024,
+        (6 | 7, _) => 524_288,
+        _ => 131_072,
+    };
+    // Preserve the order of checked reductions without dispatching a serial
+    // operation to the pool. Elementwise and matrix kernels split by rows.
+    let value = if op == 4 || op == 5 {
+        run(false)
+    } else {
+        super::panum_install(work, threshold, || run(true), || run(false))
+    };
+    result!(O, value)
+}
 candle_zlib::zlib_abi!(bind);
+candle_crypto::crypto_abi!(bind);
+use candle_stdlib::{system, system_process};
+candle_stdlib::system_abi!(bind);

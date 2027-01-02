@@ -1,0 +1,738 @@
+import panum.sparse;
+
+/// Sparse direct factorization and product-form inverse updates. Numeric data
+/// are held in packed CSC columns, without allocating a dense n-by-n matrix.
+final class SparseLU {
+    final int size;
+    private bool symmetricBase=false;
+    private List<int> lp=[0];
+    private List<int> li=[];
+    private List<double> lv=[];
+    private List<int> up=[0];
+    private List<int> ui=[];
+    private List<double> uv=[];
+    private List<double> d=[];
+    private List<int> swaps=[];
+    private List<int> etaRow=[];
+    private List<double> etaDiag=[];
+    private List<int> etaStart=[0];
+    private List<int> etaIndex=[];
+    private List<double> etaValue=[];
+    private List<int> updateSeen=[];
+    private int generation=0;
+    private int active=0;
+
+    private SparseLU(this.size){}
+
+    /// Partial row pivoting without a fixed absolute drop threshold.
+    static SparseLU factor(SparseMatrix a){
+        return SparseLU.fromCSC(a.toCSC());
+    }
+    static SparseLU fromCSC(SparseCSC a){
+        if(a.rows!=a.cols || a.rows==0){throw MathRangeError("expected a nonempty square matrix");}
+        SparseLU out=SparseLU(a.rows);
+        out.decompose(a,true);
+        return out;
+    }
+
+    /// Unit lower factors for a symmetric matrix with nonzero leading minors.
+    /// If positive is set, require a positive definite matrix.
+    static SparseLU symmetric(SparseMatrix a,{bool positive=false}){
+        if(a.rows!=a.cols || a.rows==0){throw MathRangeError("expected a nonempty symmetric matrix");}
+        SparseCSC columns=a.toCSC();
+        List<double> x=[];
+        for(int i=0;i<a.rows;i++){x.add(0.0);}
+        for(int i=0;i<a.rows;i++){
+            int end=a.rowStart(i+1);
+            if(end-a.rowStart(i)!=columns.columnStart(i+1)-columns.columnStart(i)){
+                throw MathRangeError("asymmetric pattern");
+            }
+            for(int p=a.rowStart(i);p<end;p++){x[a.columnAt(p)]=a.valueAt(p);}
+            for(int p=columns.columnStart(i);p<columns.columnStart(i+1);p++){
+                if(columns.valueAt(p)!=x[columns.rowAt(p)]){throw MathRangeError("asymmetric coefficients");}
+            }
+            for(int p=a.rowStart(i);p<end;p++){x[a.columnAt(p)]=0.0;}
+        }
+        SparseLU out=SparseLU(a.rows);
+        out.decompose(columns,false);
+        if(positive){
+            for(int k=0;k<a.rows;k++){
+                if(!(out.d[k]>0.0)){throw MathRangeError("matrix is not positive definite");}
+            }
+        }
+        return out;
+    }
+
+    /// Left-looking elimination. DFS on completed columns of L yields a
+    /// topological order for the nonzero reach of the incoming column.
+    private void decompose(SparseCSC a,bool pivoting){
+        List<int> lpBuf=this.lp;
+        List<int> liBuf=this.li;
+        List<double> lvBuf=this.lv;
+        List<int> upBuf=this.up;
+        List<int> uiBuf=this.ui;
+        List<double> uvBuf=this.uv;
+        List<double> dBuf=this.d;
+        List<int> swapsBuf=this.swaps;
+        int n=this.size;
+        List<int> rank=[];
+        List<int> place=[];
+        List<int> occupant=[];
+        List<int> seen=[];
+        List<int> stack=[];
+        List<int> cursor=[];
+        List<int> order=[];
+        List<double> x=[];
+        for(int i=0;i<n;i++){
+            rank.add(-1);place.add(i);occupant.add(i);seen.add(-1);
+            stack.add(0);cursor.add(0);order.add(0);x.add(0.0);
+        }
+        for(int k=0;k<n;k++){
+            int count=0;
+            int end=a.columnStart(k+1);
+            for(int p=a.columnStart(k);p<end;p++){
+                int r=a.rowAt(p);
+                x[r]=a.valueAt(p);
+                if(seen[r]==k){continue;}
+                seen[r]=k;
+                int top=0;
+                stack[0]=r;
+                cursor[0]=rank[r]<0 ? 0 : lpBuf[rank[r]];
+                when(top>=0){
+                    int row=stack[top];
+                    int col=rank[row];
+                    if(col<0 || cursor[top]==lpBuf[col+1]){
+                        order[count]=row;
+                        count++;
+                        top--;
+                        continue;
+                    }
+                    int j=liBuf[cursor[top]];
+                    cursor[top]=cursor[top]+1;
+                    if(seen[j]==k){continue;}
+                    seen[j]=k;
+                    top++;
+                    stack[top]=j;
+                    cursor[top]=rank[j]<0 ? 0 : lpBuf[rank[j]];
+                }
+            }
+            double peak=0.0;
+            int pivot=-1;
+            for(int t=count-1;t>=0;t--){
+                int i=order[t];
+                double v=x[i];
+                if(!v.isFinite){throw MathRangeError("non-finite sparse elimination");}
+                int j=rank[i];
+                if(j>=0){
+                    if(v!=0.0){
+                        if(pivoting){uiBuf.add(j);uvBuf.add(v);}
+                        int last=lpBuf[j+1];
+                        for(int p=lpBuf[j];p<last;p++){
+                            int r=liBuf[p];
+                            x[r]=x[r]-v*lvBuf[p];
+                        }
+                    }
+                } else if((pivoting || i==k) && (v.abs()>peak || (i==k && v.abs()==peak))){
+                    peak=v.abs();
+                    pivot=i;
+                }
+            }
+            if(peak==0.0 || pivot<0){throw MathRangeError("zero pivot in sparse factorization");}
+            double diagonal=x[pivot];
+            dBuf.add(diagonal);
+            rank[pivot]=k;
+            int pos=place[pivot];
+            swapsBuf.add(pos);
+            int other=occupant[k];
+            place[other]=pos;
+            occupant[pos]=other;
+            for(int t=0;t<count;t++){
+                int r=order[t];
+                if(rank[r]<0 && x[r]!=0.0){
+                    double value=x[r]/diagonal;
+                    if(!value.isFinite){throw MathRangeError("non-finite sparse multiplier");}
+                    liBuf.add(r);lvBuf.add(value);
+                }
+                x[r]=0.0;
+            }
+            lpBuf.add(liBuf.length);
+            upBuf.add(uiBuf.length);
+        }
+        for(int p=0;p<liBuf.length;p++){liBuf[p]=rank[liBuf[p]];}
+        // A symmetric factor stores only L and D. U=D L^T is implicit.
+        this.symmetricBase=!pivoting;
+    }
+
+    /// The row permutation of the base matrix, in elimination order.
+    List<int> permutation(){
+        List<int> out=[];
+        for(int j=0;j<this.size;j++){out.add(j);}
+        this.permute(out);
+        return out;
+    }
+    private void permute(List<int> out){
+        for(int j=0;j<this.size;j++){
+            int i=this.swaps[j];
+            int v=out[i];out[i]=out[j];out[j]=v;
+        }
+    }
+
+    /// Materialize the base lower factor, with optional sqrt(D) scaling.
+    SparseMatrix lower({bool scaled=false}){
+        SparseBuilder result=SparseBuilder(this.size,this.size);
+        for(int j=0;j<this.size;j++){
+            double scale=scaled ? this.d[j].sqrt() : 1.0;
+            result.add(j,j,scale);
+            for(int p=this.lp[j];p<this.lp[j+1];p++){result.add(this.li[p],j,this.lv[p]*scale);}
+        }
+        return result.build();
+    }
+
+    SparseMatrix upper(){
+        SparseBuilder result=SparseBuilder(this.size,this.size);
+        for(int j=0;j<this.size;j++){
+            result.add(j,j,this.d[j]);
+            if(this.symmetricBase){
+                for(int p=this.lp[j];p<this.lp[j+1];p++){result.add(j,this.li[p],this.lv[p]*this.d[j]);}
+            } else {
+                for(int p=this.up[j];p<this.up[j+1];p++){result.add(this.ui[p],j,this.uv[p]);}
+            }
+        }
+        return result.build();
+    }
+    Array<double> diagonal(){return Array<double>.from_list(this.d);}
+
+    private void baseForward(List<double> x){
+        List<int> lpBuf=this.lp;
+        List<int> liBuf=this.li;
+        List<double> lvBuf=this.lv;
+        List<int> upBuf=this.up;
+        List<int> uiBuf=this.ui;
+        List<double> uvBuf=this.uv;
+        List<double> dBuf=this.d;
+        List<int> swapsBuf=this.swaps;
+        int n=this.size;
+        if(x.length!=n){throw MathRangeError("invalid sparse solve length");}
+        for(int j=0;j<n;j++){
+            int i=swapsBuf[j];
+            if(i!=j){double v=x[i];x[i]=x[j];x[j]=v;}
+        }
+        for(int j=0;j<n;j++){
+            double value=x[j];
+            if(value==0.0){continue;}
+            int end=lpBuf[j+1];
+            for(int p=lpBuf[j];p<end;p++){
+                int i=liBuf[p];
+                x[i]=x[i]-lvBuf[p]*value;
+            }
+        }
+        if(this.symmetricBase){
+            for(int j=n-1;j>=0;j--){
+                double value=x[j]/dBuf[j];
+                int end=lpBuf[j+1];
+                for(int p=lpBuf[j];p<end;p++){value-=lvBuf[p]*x[liBuf[p]];}
+                if(!value.isFinite){throw MathRangeError("non-finite symmetric solve");}
+                x[j]=value;
+            }
+            return;
+        }
+        for(int j=n-1;j>=0;j--){
+            double value=x[j]/dBuf[j];
+            if(!value.isFinite){throw MathRangeError("non-finite sparse solve");}
+            if(value==0.0){x[j]=0.0;continue;}
+            x[j]=value;
+            int end=upBuf[j+1];
+            for(int p=upBuf[j];p<end;p++){
+                int i=uiBuf[p];
+                x[i]=x[i]-uvBuf[p]*value;
+            }
+        }
+    }
+
+    /// Solve in place, avoiding allocations and intermediate vectors.
+    void solveInPlace(List<double> x){
+        this.baseForward(x);
+        int count=this.active;
+        if(count==0){return;}
+        List<int> etaRowBuf=this.etaRow;
+        List<double> etaDiagBuf=this.etaDiag;
+        List<int> etaStartBuf=this.etaStart;
+        List<int> etaIndexBuf=this.etaIndex;
+        List<double> etaValueBuf=this.etaValue;
+        for(int k=0;k<count;k++){
+            int j=etaRowBuf[k];
+            if(x[j]==0.0){continue;}
+            double v=x[j]/etaDiagBuf[k];
+            if(!v.isFinite){throw MathRangeError("non-finite sparse update solve");}
+            x[j]=v;
+            int end=etaStartBuf[k+1];
+            for(int p=etaStartBuf[k];p<end;p++){
+                int i=etaIndexBuf[p];
+                double y=x[i]-etaValueBuf[p]*v;
+                if(!y.isFinite){throw MathRangeError("non-finite sparse update solve");}
+                x[i]=y;
+            }
+        }
+    }
+
+    /// Apply inverse transposes in reverse update order, then U^T, L^T, P^T.
+    void solveTransposeInPlace(List<double> x){
+        List<int> lpBuf=this.lp;
+        List<int> liBuf=this.li;
+        List<double> lvBuf=this.lv;
+        List<int> upBuf=this.up;
+        List<int> uiBuf=this.ui;
+        List<double> uvBuf=this.uv;
+        List<double> dBuf=this.d;
+        List<int> swapsBuf=this.swaps;
+        List<int> etaRowBuf=this.etaRow;
+        List<double> etaDiagBuf=this.etaDiag;
+        List<int> etaStartBuf=this.etaStart;
+        List<int> etaIndexBuf=this.etaIndex;
+        List<double> etaValueBuf=this.etaValue;
+        int n=this.size;
+        if(x.length!=n){throw MathRangeError("invalid sparse transpose solve length");}
+        for(int k=this.active-1;k>=0;k--){
+            int j=etaRowBuf[k];
+            double v=x[j];
+            int end=etaStartBuf[k+1];
+            for(int p=etaStartBuf[k];p<end;p++){v-=etaValueBuf[p]*x[etaIndexBuf[p]];}
+            x[j]=v/etaDiagBuf[k];
+        }
+        if(this.symmetricBase){this.baseForward(x);return;}
+        for(int j=0;j<n;j++){
+            double v=x[j];
+            int end=upBuf[j+1];
+            for(int p=upBuf[j];p<end;p++){v-=uvBuf[p]*x[uiBuf[p]];}
+            x[j]=v/dBuf[j];
+        }
+        for(int j=n-1;j>=0;j--){
+            double v=x[j];
+            int end=lpBuf[j+1];
+            for(int p=lpBuf[j];p<end;p++){v-=lvBuf[p]*x[liBuf[p]];}
+            if(!v.isFinite){throw MathRangeError("non-finite sparse transpose solve");}
+            x[j]=v;
+        }
+        for(int j=n-1;j>=0;j--){
+            int i=swapsBuf[j];
+            if(i!=j){double v=x[i];x[i]=x[j];x[j]=v;}
+        }
+    }
+
+    int updates(){return this.active;}
+
+    /// Append an eta update given B^-1 a. Rejected updates leave B unchanged.
+    void update(int j,List<double> transformed){
+        if(j<0 || j>=this.size || transformed.length!=this.size || transformed[j]==0.0){
+            throw MathRangeError("invalid or singular sparse update");
+        }
+        int n=this.size;
+        int q=this.etaStart[this.active];
+        List<int> idx=this.etaIndex;
+        List<double> coeff=this.etaValue;
+        for(int i=0;i<n;i++){
+            double v=transformed[i];
+            if(!v.isFinite){throw MathRangeError("non-finite column update");}
+            if(i!=j && v!=0.0){
+                if(q==idx.length){idx.add(i);coeff.add(v);}
+                else {idx[q]=i;coeff[q]=v;}
+                q++;
+            }
+        }
+        this.commit(j,transformed[j],q);
+    }
+
+    private void commit(int j,double d,int end){
+        int k=this.active;
+        if(k==this.etaRow.length){
+            this.etaRow.add(j);this.etaDiag.add(d);this.etaStart.add(end);
+        } else {
+            this.etaRow[k]=j;this.etaDiag[k]=d;this.etaStart[k+1]=end;
+        }
+        this.active=k+1;
+    }
+
+    /// Append an already transformed sparse column in O(nnz) after a
+    /// one-time O(n) allocation. Accept arbitrary row order, with no repeats.
+    void updateSparse(int j,List<int> rows,List<double> values){
+        int n=this.size;
+        int count=rows.length;
+        if(j<0 || j>=n || count!=values.length){throw MathRangeError("invalid sparse eta column");}
+        List<int> seen=this.updateSeen;
+        if(seen.length==0){for(int i=0;i<n;i++){seen.add(0);}}
+        this.generation=this.generation+1;
+        int mark=this.generation;
+        double pivot=0.0;
+        for(int p=0;p<count;p++){
+            int i=rows[p];
+            if(i<0 || i>=n || seen[i]==mark || !values[p].isFinite){
+                throw MathRangeError("invalid sparse eta entry");
+            }
+            seen[i]=mark;
+            if(i==j){pivot=values[p];}
+        }
+        if(pivot==0.0){throw MathRangeError("singular sparse eta update");}
+        List<int> idx=this.etaIndex;
+        List<double> coeff=this.etaValue;
+        int q=this.etaStart[this.active];
+        for(int p=0;p<count;p++){
+            if(rows[p]!=j && values[p]!=0.0){
+                if(q==idx.length){idx.add(rows[p]);coeff.add(values[p]);}
+                else {idx[q]=rows[p];coeff[q]=values[p];}
+                q++;
+            }
+        }
+        this.commit(j,pivot,q);
+    }
+
+    /// O(1) rollback. Storage above the active depth is reused on later updates.
+    void rollback(int depth){
+        if(depth<0 || depth>this.active){throw MathRangeError("invalid update depth");}
+        this.active=depth;
+    }
+
+    /// Install an original replacement column without changing the input.
+    void replaceColumn(int j,List<double> column){
+        if(column.length!=this.size){throw MathRangeError("invalid replacement column size");}
+        List<double> transformed=[];
+        for(int i=0;i<this.size;i++){transformed.add(column[i]);}
+        this.solveInPlace(transformed);
+        this.update(j,transformed);
+    }
+
+    /// Solve for a vector or a dense matrix of independent right-hand sides.
+    Array<double> solve(Array<double> rhs,{int grainSize=0}){
+        SparseLU f=this;
+        return SparseBatches.apply(rhs,this.size,this.size,grainSize,lambda (List<double> x){f.solveInPlace(x);});
+    }
+
+    Array<double> solveTranspose(Array<double> rhs,{int grainSize=0}){
+        SparseLU f=this;
+        return SparseBatches.apply(rhs,this.size,this.size,grainSize,lambda (List<double> x){f.solveTransposeInPlace(x);});
+    }
+
+    /// Use the actual current matrix for residuals, including changed columns.
+    /// Keep an iterate only when the infinity norm of its residual decreases.
+    Array<double> refine(SparseMatrix a,Array<double> rhs,{int iterations=3,double tolerance=1e-14,int grainSize=0}){
+        if(a.rows!=this.size || a.cols!=this.size || iterations<0 || tolerance<0.0 || !tolerance.isFinite){
+            throw MathRangeError("invalid iterative refinement");
+        }
+        SparseLU f=this;
+        return SparseBatches.apply(rhs,this.size,this.size,grainSize,lambda (List<double> x){
+            SparseBatches.correct(f,a,x,iterations,tolerance);
+        });
+    }
+}
+
+/// Run one solve per column. Chunk-local vectors are not shared between tasks.
+final class SparseBatches {
+    static Array<double> apply(Array<double> rhs,int rows,int cols,int grain,void Function(List<double>) action){
+        if((rhs.ndim!=1 && rhs.ndim!=2) || rhs.shape[0]!=rows || grain<0){
+            throw MathRangeError("invalid sparse right-hand side");
+        }
+        int width=rhs.ndim==1 ? 1 : rhs.shape[1];
+        int chunk=grain==0 ? 2048~/rows+1 : grain;
+        if(width<=chunk){
+            Array<double> y=Array<double>.zeros(rhs.ndim==1 ? [cols] : [cols,width]);
+            SparseBatches.columns(rhs,y,0,width,rows,cols,width,action);
+            return y;
+        }
+
+        // Give each task an independent list. Direct interleaved writes to a
+        // shared Array otherwise synchronize for each individual coefficient.
+        List<List<double>> columns=[];
+        for(int j=0;j<width;j++){
+            List<double> data=[];
+            for(int i=0;i<rows;i++){
+                double v=rhs._get_flat(i*width+j);
+                if(!v.isFinite){throw MathRangeError("non-finite sparse right-hand side");}
+                data.add(v);
+            }
+            columns.add(data);
+        }
+        Parallel.forChunks(0,width,chunk,lambda(int lo,int hi){
+            SparseBatches.work(columns,lo,hi,action);
+        });
+        List<double> packed=[];
+        for(int j=0;j<width;j++){
+            List<double> column=columns[j];
+            for(int i=0;i<cols;i++){packed.add(column[i]);}
+        }
+        return Array<double>._from_buffer(packed,[width,cols]).transpose();
+    }
+
+    static void work(List<List<double>> data,int lo,int hi,void Function(List<double>) action){
+        for(int j=lo;j<hi;j++){action(data[j]);}
+    }
+
+    static void columns(Array<double> rhs,Array<double> out,int lo,int hi,int rows,int cols,int width,
+                        void Function(List<double>) action){
+        List<double> x=[];
+        for(int i=0;i<rows;i++){x.add(0.0);}
+        for(int j=lo;j<hi;j++){
+            for(int i=0;i<rows;i++){
+                double v=rhs._get_flat(i*width+j);
+                if(!v.isFinite){throw MathRangeError("non-finite sparse right-hand side");}
+                x[i]=v;
+            }
+            action(x);
+            for(int i=0;i<cols;i++){out._set_flat(i*width+j,x[i]);}
+        }
+    }
+
+    /// Compensated summation recovers low-order terms after cancellation.
+    static void correct(SparseLU f,SparseMatrix a,List<double> b,int iterations,double tolerance){
+        List<double> x=[];
+        List<double> best=[];
+        List<double> residual=[];
+        double scale=0.0;
+        for(int i=0;i<a.rows;i++){
+            x.add(b[i]);best.add(0.0);residual.add(0.0);
+            if(b[i].abs()>scale){scale=b[i].abs();}
+        }
+        f.solveInPlace(x);
+        double previous=0.0;
+        for(int k=0;k<=iterations;k++){
+            double norm=0.0;
+            for(int i=0;i<a.rows;i++){
+                double s=b[i];
+                double extra=0.0;
+                int end=a.rowStart(i+1);
+                for(int p=a.rowStart(i);p<end;p++){
+                    double v=-a.valueAt(p)*x[a.columnAt(p)];
+                    double total=s+v;
+                    extra+=s.abs()>=v.abs() ? (s-total)+v : (v-total)+s;
+                    s=total;
+                }
+                double diff=s+extra;
+                if(!diff.isFinite){throw MathRangeError("non-finite refinement residual");}
+                if(diff.abs()>norm){norm=diff.abs();}
+                residual[i]=diff;
+            }
+            if(k>0 && norm>=previous){break;}
+            previous=norm;
+            for(int i=0;i<a.rows;i++){best[i]=x[i];}
+            if(k==iterations || norm<=tolerance*scale){break;}
+            f.solveInPlace(residual);
+            for(int i=0;i<a.rows;i++){x[i]=x[i]+residual[i];}
+        }
+        for(int i=0;i<a.rows;i++){b[i]=best[i];}
+    }
+}
+
+/// A = L D L^T, unit diagonal L. One-by-one pivots; if a leading minor is
+/// singular, use SparseLU with row pivoting instead.
+final class SparseLDLT {
+    private SparseLU base;
+    private SparseLDLT(this.base){}
+    static SparseLDLT factor(SparseMatrix a){return SparseLDLT(SparseLU.symmetric(a));}
+    SparseMatrix lower(){return this.base.lower();}
+    Array<double> diagonal(){return this.base.diagonal();}
+    Array<double> solve(Array<double> rhs,{int grainSize=0}){return this.base.solve(rhs,grainSize:grainSize);}
+}
+
+/// A = C C^T. Solve via C=L sqrt(D), with scaling folded into the back solve.
+final class SparseCholesky {
+    private SparseLU base;
+    private SparseCholesky(this.base){}
+    static SparseCholesky factor(SparseMatrix a){return SparseCholesky(SparseLU.symmetric(a,positive:true));}
+    SparseMatrix lower(){return this.base.lower(scaled:true);}
+    Array<double> solve(Array<double> rhs,{int grainSize=0}){return this.base.solve(rhs,grainSize:grainSize);}
+}
+
+
+
+/// A sorted sparse row used by the Givens stream, omitting exact zeroes.
+final class SparseQRRow {
+    List<int> columns=[];
+    List<double> values=[];
+    void push(int j,double v){
+        if(!v.isFinite){throw MathRangeError("non-finite QR row");}
+        if(v!=0.0){this.columns.add(j);this.values.add(v);}
+    }
+}
+
+/// Sparse least squares for tall, full-column-rank systems. Factor once,
+/// then replay the Givens rotations on any number of right-hand sides.
+final class SparseQR {
+    final int rows;
+    final int cols;
+    private List<SparseQRRow> factors=[];
+    private List<int> perm=[];
+    private List<int> left=[];
+    private List<int> right=[];
+    private List<double> cosines=[];
+    private List<double> sines=[];
+    private SparseQR(this.rows,this.cols){}
+
+    /// A relative pivot tolerance uses the maximum magnitude in each column.
+    static SparseQR factor(SparseMatrix a,{double tolerance=1e-13}){
+        if(a.rows<a.cols || a.cols<1 || tolerance<0.0 || !tolerance.isFinite){
+            throw MathRangeError("invalid sparse QR dimensions or tolerance");
+        }
+        SparseQR f=SparseQR(a.rows,a.cols);
+        List<double> peaks=[];
+        for(int j=0;j<a.cols;j++){
+            f.factors.add(SparseQRRow());f.perm.add(-1);peaks.add(0.0);
+        }
+        SparseMatrix sorted=a.transpose().transpose();
+        for(int i=0;i<a.rows;i++){
+            SparseQRRow current=SparseQRRow();
+            int end=sorted.rowStart(i+1);
+            for(int p=sorted.rowStart(i);p<end;p++){
+                int j=sorted.columnAt(p);
+                double v=sorted.valueAt(p);
+                current.push(j,v);
+                if(v.abs()>peaks[j]){peaks[j]=v.abs();}
+            }
+            f.insert(i,current);
+        }
+        for(int j=0;j<a.cols;j++){
+            if(f.perm[j]<0 || f.factors[j].values[0].abs()<=tolerance*peaks[j]){
+                throw MathRangeError("sparse QR requires full column rank");
+            }
+        }
+        return f;
+    }
+
+    /// Merge supports only where a rotation introduces fill-in.
+    private void insert(int i,SparseQRRow row){
+        SparseQRRow current=row;
+        when(current.columns.length>0){
+            int j=current.columns[0];
+            if(this.perm[j]<0){
+                this.perm[j]=i;
+                this.factors[j]=current;
+                return;
+            }
+            SparseQRRow prev=this.factors[j];
+            double a=prev.values[0];
+            double b=current.values[0];
+            double scale=a.abs()>b.abs() ? a.abs() : b.abs();
+            double na=a/scale;
+            double nb=b/scale;
+            double norm=(na*na+nb*nb).sqrt();
+            double c=na/norm;
+            double s=nb/norm;
+            this.left.add(this.perm[j]);
+            this.right.add(i);
+            this.cosines.add(c);
+            this.sines.add(s);
+            SparseQRRow upper=SparseQRRow();
+            SparseQRRow tail=SparseQRRow();
+            upper.push(j,norm*scale);
+            int p=1;
+            int q=1;
+            int top=prev.columns.length;
+            int bottom=current.columns.length;
+            when(p<top || q<bottom){
+                int u=p<top ? prev.columns[p] : this.cols;
+                int v=q<bottom ? current.columns[q] : this.cols;
+                int k=u<v ? u : v;
+                double x=0.0;
+                double y=0.0;
+                if(k==u){x=prev.values[p];p++;}
+                if(k==v){y=current.values[q];q++;}
+                upper.push(k,c*x+s*y);
+                tail.push(k,c*y-s*x);
+            }
+            this.factors[j]=upper;
+            current=tail;
+        }
+        this.perm.add(i);
+    }
+
+    /// Explicit square upper factor R, with A = Q [R ; 0].
+    SparseMatrix upper(){
+        SparseBuilder out=SparseBuilder(this.cols,this.cols);
+        for(int i=0;i<this.cols;i++){
+            SparseQRRow row=this.factors[i];
+            for(int p=0;p<row.columns.length;p++){out.add(i,row.columns[p],row.values[p]);}
+        }
+        return out.build();
+    }
+
+    /// Transform one right-hand side into the permuted orthogonal coordinates.
+    void applyTransposeInPlace(List<double> x){
+        if(x.length!=this.rows){throw MathRangeError("invalid QR vector size");}
+        List<int> l=this.left;
+        List<int> r=this.right;
+        List<double> c=this.cosines;
+        List<double> s=this.sines;
+        for(int p=0;p<l.length;p++){
+            int i=l[p];
+            int j=r[p];
+            double a=x[i];
+            double b=x[j];
+            x[i]=c[p]*a+s[p]*b;
+            x[j]=c[p]*b-s[p]*a;
+        }
+        List<double> sorted=[];
+        for(int i=0;i<this.rows;i++){sorted.add(x[this.perm[i]]);}
+        for(int i=0;i<this.rows;i++){
+            if(!sorted[i].isFinite){throw MathRangeError("non-finite QR transform");}
+            x[i]=sorted[i];
+        }
+    }
+
+    Array<double> applyTranspose(Array<double> rhs,{int grainSize=0}){
+        SparseQR f=this;
+        return SparseBatches.apply(rhs,this.rows,this.rows,grainSize,lambda (List<double> x){
+            f.applyTransposeInPlace(x);
+        });
+    }
+
+    /// Apply Q by undoing the row permutation and then each rotation.
+    void applyQInPlace(List<double> x){
+        int m=this.rows;
+        if(x.length!=m){throw MathRangeError("invalid QR vector size");}
+        List<double> ordered=[];
+        for(int i=0;i<m;i++){ordered.add(x[i]);}
+        for(int i=0;i<m;i++){x[this.perm[i]]=ordered[i];}
+        List<int> l=this.left;
+        List<int> r=this.right;
+        List<double> c=this.cosines;
+        List<double> s=this.sines;
+        for(int p=l.length-1;p>=0;p--){
+            int i=l[p];
+            int j=r[p];
+            double a=x[i];
+            double b=x[j];
+            x[i]=c[p]*a-s[p]*b;
+            x[j]=c[p]*b+s[p]*a;
+        }
+        for(int i=0;i<m;i++){
+            if(!x[i].isFinite){throw MathRangeError("non-finite QR transform");}
+        }
+    }
+
+    Array<double> applyQ(Array<double> rhs,{int grainSize=0}){
+        SparseQR f=this;
+        return SparseBatches.apply(rhs,this.rows,this.rows,grainSize,lambda (List<double> x){
+            f.applyQInPlace(x);
+        });
+    }
+
+    /// The first cols elements become the solution. Remaining elements
+    /// retain the orthogonal residual, whose 2-norm equals ||Ax-b||.
+    void solveInPlace(List<double> x){
+        this.applyTransposeInPlace(x);
+        for(int i=this.cols-1;i>=0;i--){
+            SparseQRRow row=this.factors[i];
+            double v=x[i];
+            for(int p=1;p<row.columns.length;p++){v-=row.values[p]*x[row.columns[p]];}
+            double t=v/row.values[0];
+            if(!t.isFinite){throw MathRangeError("non-finite sparse QR solution");}
+            x[i]=t;
+        }
+    }
+
+    Array<double> solve(Array<double> rhs,{int grainSize=0}){
+        SparseQR f=this;
+        return SparseBatches.apply(rhs,this.rows,this.cols,grainSize,lambda (List<double> x){
+            f.solveInPlace(x);
+        });
+    }
+}
+
+export { SparseBuilder, SparseMatrix, SparseCOO, SparseCSC, SparseBSR, SparseLU, SparseLDLT, SparseCholesky, SparseQR };

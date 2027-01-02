@@ -153,6 +153,20 @@ impl Emitter<'_> {
                 result: Some(dst),
                 ref function,
                 ref arguments,
+            } if function == "td_f32"
+                && arguments.len() == 1
+                && self.ty(arguments[0]) == T::Double
+                && self.ty(dst) == T::Double =>
+            {
+                self.get(arguments[0]);
+                self.op(W::F32DemoteF64);
+                self.op(W::F64PromoteF32);
+                self.set(dst);
+            }
+            I::Call {
+                result: Some(dst),
+                ref function,
+                ref arguments,
             } if self.link.inline.contains_key(function) && arguments.len() == 2 => {
                 self.binary(dst, arguments[0], arguments[1], self.link.inline[function])?;
             }

@@ -18,6 +18,7 @@ candle-stdlib = { path = "../candle-stdlib" }
 candle-xml.workspace = true
 candle-typed-data.workspace = true
 candle-zlib.workspace = true
+candle-crypto.workspace = true
 
 # Panum 数组支持（Phase 1：不依赖 BLAS）
 ndarray = "0.15"           # 多维数组

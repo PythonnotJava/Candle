@@ -1,0 +1,393 @@
+export { TaskHandle, TaskPool, AsyncTaskPool, TaskCancelled };
+
+/// A queued task was cancelled before any callback acquired it.
+final class TaskCancelled inherit Exception {
+    TaskCancelled() : super("Task was cancelled before it started");
+}
+
+/// One pool has one submitting owner. The counters are also read by workers.
+final class PoolGate {
+    final int workers;
+    final int limit;
+    final AtomicInt queued = AtomicInt(0);
+    final AtomicInt running = AtomicInt(0);
+    final AtomicInt finished = AtomicInt(0);
+    bool closed = false;
+    bool busy = false;
+
+    PoolGate(this.workers, this.limit) {
+        if (workers < 1 || limit < 1) { throw RangeError("Task pool limits must be positive"); }
+    }
+
+    static int cpuWorkers(int requested) {
+        if (requested < 0) { throw RangeError("Negative worker count"); }
+        int available = Parallel.maxWorkers();
+        return requested == 0 || requested > available ? available : requested;
+    }
+
+    void admit() {
+        if (this.closed) { throw StateError("Task pool is closed"); }
+        if (this.busy) { throw StateError("Cannot submit during a drain"); }
+        if (this.queued.load() >= this.limit) { throw StateError("Task pool queue is full"); }
+    }
+
+    int begin() {
+        if (this.busy) { throw StateError("A drain is already running"); }
+        this.busy = true;
+        this.finished.store(0);
+        int count = this.queued.load();
+        return count < this.workers ? count : this.workers;
+    }
+}
+
+/// Keep even a nullable task result distinct from an unfinished task.
+final class TaskValue<T> {
+    final T data;
+    TaskValue(this.data);
+}
+
+/// The callback is held by the queue, never by a completed result.
+final class TaskOutcome<T> {
+    final PoolGate gate;
+    // 0 queued, 1 executing, 2 completed, 3 failed, 4 cancelled.
+    final AtomicInt state = AtomicInt(0);
+    TaskValue<T>? answer = null;
+    Object? failure = null;
+    TaskOutcome(this.gate);
+
+    bool cancel() {
+        if (!this.state.compareAndSwap(0, 4)) { return false; }
+        this.gate.queued.subtract(1);
+        return true;
+    }
+
+    bool start() {
+        if (!this.state.compareAndSwap(0, 1)) { return false; }
+        this.gate.queued.subtract(1);
+        this.gate.running.add(1);
+        return true;
+    }
+
+    void finish() {
+        // Publish the handle before it can contribute to reported progress.
+        this.state.store(this.answer == null ? 3 : 2);
+        this.gate.running.subtract(1);
+        this.gate.finished.add(1);
+    }
+}
+
+/// Result of one submission. Cancelling after the callback starts returns false.
+final class TaskHandle<T> {
+    private final TaskOutcome<T> outcome;
+    TaskHandle(this.outcome);
+
+    bool belongsTo(PoolGate gate) => this.outcome.gate == gate;
+    bool pending() => this.outcome.state.load() == 0;
+    bool running() => this.outcome.state.load() == 1;
+    bool completed() => this.outcome.state.load() >= 2;
+    bool failed() => this.outcome.state.load() == 3;
+    bool cancelled() => this.outcome.state.load() == 4;
+    bool cancel() => this.outcome.cancel();
+
+    /// Read a completed value or rethrow the original callback failure.
+    /// Use pool.wait(handle) to first run any pending batch.
+    T result() {
+        int status = this.outcome.state.load();
+        if (status == 4) { throw TaskCancelled(); }
+        if (status == 3) { throw this.outcome.failure!; }
+        if (status != 2) { throw StateError("Task has not completed"); }
+        TaskValue<T> value = this.outcome.answer!;
+        return value.data;
+    }
+}
+
+/// The parallel callback claims each slot once. A failed task never cancels
+/// unrelated tasks and its exception is reported only by its own handle.
+final class CpuTask<T> {
+    final TaskOutcome<T> outcome;
+    final T Function() body;
+    CpuTask(this.outcome, this.body);
+
+    void execute() {
+        if (!this.outcome.start()) { return; }
+        try {
+            T value = this.body();
+            this.outcome.answer = TaskValue<T>(value);
+        } catch (failure) {
+            this.outcome.failure = failure;
+        }
+        this.outcome.finish();
+    }
+}
+
+/// A suspended I/O task occupies a logical slot, not a CPU worker.
+final class IoTask<T> {
+    final TaskOutcome<T> outcome;
+    // Candle's function-type representation puts the return type first.
+    final Function(Future<T>) body;
+    IoTask(this.outcome, this.body);
+
+    Future<int> execute() async {
+        if (!this.outcome.start()) { return 0; }
+        try {
+            Future<T> request = this.body();
+            T value = await request;
+            this.outcome.answer = TaskValue<T>(value);
+        } catch (failure) {
+            this.outcome.failure = failure;
+        }
+        this.outcome.finish();
+        return 1;
+    }
+}
+
+/// A reusable batch queue over the runtime worker pool. A worker count of
+/// zero uses Parallel.maxWorkers(). Explicit counts are capped at that limit.
+/// The owner submits callbacks, then starts a batch with drain or wait.
+/// Submissions during a batch are rejected. Handle cancellation is atomic.
+final class TaskPool<T> {
+    private PoolGate gate;
+    private List<CpuTask<T>> jobs = [];
+
+    TaskPool({int workers = 0, int maxPending = 1024}) {
+        this.gate = PoolGate(PoolGate.cpuWorkers(workers), maxPending);
+    }
+
+    int workers() => this.gate.workers;
+    int capacity() => this.gate.limit;
+    int pending() => this.gate.queued.load();
+    int running() => this.gate.running.load();
+    /// Completed callbacks in the current or last batch, including failures.
+    /// Resets at batch start. Cancelled tasks never contribute.
+    int finished() => this.gate.finished.load();
+    bool isClosed() => this.gate.closed;
+    bool isBusy() => this.gate.busy;
+
+    /// Queue one callback. Throw StateError when full, draining or closed.
+    TaskHandle<T> submit(T Function() callback) {
+        this.gate.admit();
+        // Cancelled handles free capacity immediately. Compact only when full.
+        if (this.jobs.length >= this.gate.limit) {
+            List<CpuTask<T>> kept = [];
+            for (int i = 0; i < this.jobs.length; i++) {
+                if (this.jobs[i].outcome.state.load() == 0) { kept.add(this.jobs[i]); }
+            }
+            this.jobs = kept;
+        }
+        TaskOutcome<T> item = TaskOutcome<T>(this.gate);
+        this.jobs.add(CpuTask<T>(item, callback));
+        this.gate.queued.add(1);
+        return TaskHandle<T>(item);
+    }
+
+    /// Cancel unclaimed work without interrupting callbacks that have started.
+    int cancelPending() {
+        int count = 0;
+        for (int i = 0; i < this.jobs.length; i++) {
+            if (this.jobs[i].outcome.cancel()) { count++; }
+        }
+        if (!this.gate.busy) { this.jobs = []; }
+        return count;
+    }
+
+    /// Run all outstanding callbacks. Return the number executed, including
+    /// failures. Inspect individual handles to retrieve results and errors.
+    int drain() => this.runBatch(this.gate.begin());
+
+    /// Share the event loop with timers and UI work. The budget is checked
+    /// between callbacks, never inside a running callback. A positive
+    /// maxPerSlice also caps how many queued slots each turn can visit.
+    /// Setting both limits to zero schedules a single uninterrupted batch.
+    Future<int> start({int sliceMs = 8, int maxPerSlice = 0}) {
+        if (sliceMs < 0 || maxPerSlice < 0) {
+            throw RangeError("Task pool slice limits cannot be negative");
+        }
+        return this.dispatch(this.gate.begin(), sliceMs, maxPerSlice);
+    }
+
+    private Future<int> dispatch(int lanes, int sliceMs, int maxPerSlice) async {
+        if (sliceMs == 0 && maxPerSlice == 0) { return this.runBatch(lanes); }
+        try {
+            int at = 0;
+            int length = this.jobs.length;
+            when (at < length && this.gate.queued.load() > 0) {
+                int end = length;
+                if (maxPerSlice > 0 && maxPerSlice < length - at) { end = at + maxPerSlice; }
+                at = this.runSlice(at, end, lanes, sliceMs);
+                if (at < length && this.gate.queued.load() > 0) {
+                    await Future.delayed(Duration());
+                }
+            }
+        } final {
+            this.finishBatch();
+        }
+        return this.gate.finished.load();
+    }
+
+    /// The queue is immutable while the gate is busy. Each lane finishes its
+    /// current job before checking the clock and claiming another slot.
+    private int runSlice(int first, int end, int lanes, int sliceMs) {
+        List<CpuTask<T>> batch = this.jobs;
+        int started = sliceMs == 0 ? 0 : now();
+        int count = lanes < end-first ? lanes : end-first;
+        if (count <= 1) {
+            int cursor = first;
+            when (cursor < end) {
+                batch[cursor].execute();
+                cursor++;
+                if (sliceMs > 0 && now() - started >= sliceMs) { break; }
+            }
+            return cursor;
+        }
+        AtomicInt next = AtomicInt(first);
+        Parallel.forRange(0, count, lambda (int worker) {
+            int index = next.fetchAdd(1);
+            when (index < end) {
+                batch[index].execute();
+                if (sliceMs > 0 && now() - started >= sliceMs) { break; }
+                index = next.fetchAdd(1);
+            }
+        }, grainSize: 1);
+        // Lanes can fetch a sentinel past end. Never skip the next slice.
+        int claimed = next.load();
+        return claimed < end ? claimed : end;
+    }
+
+    private void finishBatch() {
+        if (this.gate.queued.load() != 0) { this.cancelPending(); }
+        this.jobs = [];
+        this.gate.busy = false;
+    }
+
+    private int runBatch(int lanes) {
+        try {
+            if (lanes > 0) { this.runSlice(0, this.jobs.length, lanes, 0); }
+        } final {
+            this.finishBatch();
+        }
+        return this.gate.finished.load();
+    }
+
+    /// Drain this batch if needed, then obtain the requested result.
+    T wait(TaskHandle<T> handle) {
+        if (!handle.completed()) {
+            if (!handle.belongsTo(this.gate)) { throw StateError("Task belongs to a different pool"); }
+            this.drain();
+        }
+        return handle.result();
+    }
+
+    /// Close admission permanently. By default finish remaining callbacks.
+    int shutdown({bool cancelPending = false}) {
+        if (this.gate.busy) { throw StateError("A drain is already running"); }
+        this.gate.closed = true;
+        if (cancelPending) {
+            this.cancelPending();
+            return 0;
+        }
+        return this.drain();
+    }
+}
+
+/// A bounded queue for Future-returning operations. The worker count limits
+/// concurrent requests, independent of the available number of CPU cores.
+/// The owner submits callbacks, then starts a batch with drain or wait.
+/// Submissions during a batch are rejected. Handle cancellation is atomic.
+final class AsyncTaskPool<T> {
+    private PoolGate gate;
+    private List<IoTask<T>> jobs = [];
+
+    AsyncTaskPool({int workers = 8, int maxPending = 1024}) {
+        this.gate = PoolGate(workers, maxPending);
+    }
+
+    int workers() => this.gate.workers;
+    int capacity() => this.gate.limit;
+    int pending() => this.gate.queued.load();
+    int running() => this.gate.running.load();
+    /// Completed callbacks in the current or last batch, including failures.
+    /// Resets at batch start. Cancelled tasks never contribute.
+    int finished() => this.gate.finished.load();
+    bool isClosed() => this.gate.closed;
+    bool isBusy() => this.gate.busy;
+
+    /// Queue one callback. Throw StateError when full, draining or closed.
+    TaskHandle<T> submit(Function(Future<T>) callback) {
+        this.gate.admit();
+        // Cancelled handles free capacity immediately. Compact only when full.
+        if (this.jobs.length >= this.gate.limit) {
+            List<IoTask<T>> kept = [];
+            for (int i = 0; i < this.jobs.length; i++) {
+                if (this.jobs[i].outcome.state.load() == 0) { kept.add(this.jobs[i]); }
+            }
+            this.jobs = kept;
+        }
+        TaskOutcome<T> item = TaskOutcome<T>(this.gate);
+        this.jobs.add(IoTask<T>(item, callback));
+        this.gate.queued.add(1);
+        return TaskHandle<T>(item);
+    }
+
+    /// Cancel unclaimed work without interrupting callbacks that have started.
+    int cancelPending() {
+        int count = 0;
+        for (int i = 0; i < this.jobs.length; i++) {
+            if (this.jobs[i].outcome.cancel()) { count++; }
+        }
+        if (!this.gate.busy) { this.jobs = []; }
+        return count;
+    }
+
+    private Future<int> worker(AtomicInt next) async {
+        int index = next.fetchAdd(1);
+        when (index < this.jobs.length) {
+            Future<int> task = this.jobs[index].execute();
+            await task;
+            index = next.fetchAdd(1);
+        }
+        return 0;
+    }
+
+    /// Run all outstanding callbacks. Return the number executed, including
+    /// failures. Inspect individual handles to retrieve results and errors.
+    Future<int> drain() => this.start();
+
+    /// Close admission to this batch immediately and return its join future.
+    Future<int> start() => this.runBatch(this.gate.begin());
+
+    private Future<int> runBatch(int lanes) async {
+        try {
+            AtomicInt next = AtomicInt(0);
+            List<Future<int>> pumps = [];
+            for (int i = 0; i < lanes; i++) { pumps.add(this.worker(next)); }
+            for (int i = 0; i < pumps.length; i++) {
+                Future<int> pump = pumps[i];
+                await pump;
+            }
+        } final {
+            this.jobs = [];
+            this.gate.busy = false;
+        }
+        return this.gate.finished.load();
+    }
+
+    /// Drain this batch if needed, then obtain the requested result.
+    Future<T> wait(TaskHandle<T> handle) async {
+        if (!handle.completed()) {
+            if (!handle.belongsTo(this.gate)) { throw StateError("Task belongs to a different pool"); }
+            await this.drain();
+        }
+        return handle.result();
+    }
+
+    /// Close admission permanently. By default finish remaining callbacks.
+    Future<int> shutdown({bool cancelPending = false}) async {
+        if (this.gate.busy) { throw StateError("A drain is already running"); }
+        this.gate.closed = true;
+        if (cancelPending) {
+            this.cancelPending();
+            return 0;
+        }
+        return await this.drain();
+    }
+}

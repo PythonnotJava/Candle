@@ -1,0 +1,36 @@
+import embedded.bus;
+import typed_data;
+
+/// Reusable GRB frame for WS2812B strips. No GPIO operation before show().
+final class PixelStrip {
+    final int pin;
+    final int length;
+    Uint8List bytes;
+
+    PixelStrip(this.pin, this.length) {
+        if (this.length < 1 || this.length > 4096) { throw "Unsupported pixel count"; }
+        this.bytes = Uint8List(this.length * 3);
+    }
+
+    /// Update one pixel using logical RGB, without writing the bus.
+    void set(int index, int red, int green, int blue) {
+        if (index < 0 || index >= this.length) { throw "Pixel index out of range"; }
+        if (red < 0 || red > 255 || green < 0 || green > 255 || blue < 0 || blue > 255) {
+            throw "RGB channels must be in 0..255";
+        }
+        int pos = index * 3;
+        this.bytes[pos] = green;
+        this.bytes[pos + 1] = red;
+        this.bytes[pos + 2] = blue;
+    }
+
+    void clear() {
+        for (int i = 0; i < this.length * 3; i++) { this.bytes[i] = 0; }
+    }
+
+    /// Commit the complete frame. Zero means transmission finished.
+    int show() => PixelBus.send(this.pin, this.bytes);
+}
+export { PixelStrip };
+
+

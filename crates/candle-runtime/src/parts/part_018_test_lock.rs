@@ -551,11 +551,112 @@ mod tests {
         assert_eq!(candle_rt_gc_collect(), 2);
     }
 
+    #[test]
+    fn field_cache_thread_visibility_and_sweep() {
+        let _guard = test_lock();
+        candle_rt_gc_shutdown();
+        let mut object = candle_rt_object_new(1000, 16, 0);
+        unsafe { candle_rt_gc_add_root(&mut object) };
+        let addr = object as usize;
+        std::thread::scope(|scope| {
+            for i in 0..16 {
+                scope.spawn(move || {
+                    for v in 0..1000 {
+                        set_instance_field(addr as *mut CandleObject, i, v + i as u64);
+                    }
+                });
+            }
+        });
+        for i in 0..16 {
+            assert_eq!(instance_field(object, i), Some(999 + i as u64));
+        }
+        candle_rt_gc_shutdown();
+        assert_eq!(instance_field(object, 0), None);
+        assert_eq!(instance_field(std::ptr::dangling_mut(), 0), None);
+    }
+
+    #[test]
+    fn large_list_growth_requests_collection_only_at_allocation() {
+        let _guard = test_lock();
+        candle_rt_gc_shutdown();
+        let mut object = candle_rt_list_new(1000, false);
+        unsafe { candle_rt_gc_add_root(&mut object) };
+        LIST_GROWTH.store(LIST_GC_THRESHOLD - 4096, Ordering::Relaxed);
+        for i in 0..512 { candle_rt_list_add(object, i); }
+        assert_eq!(candle_rt_gc_collection_count(), 0);
+        candle_rt_list_new(1000, false);
+        assert_eq!(candle_rt_gc_collection_count(), 1);
+        assert_eq!(LIST_GROWTH.load(Ordering::Relaxed), 0);
+        assert_eq!(candle_rt_list_get(object, 511), 511);
+        unsafe { candle_rt_gc_remove_root(&mut object) };
+        candle_rt_gc_shutdown();
+    }
+
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn list_header_v1_matches_generated_loads_after_every_mutation() {
+        let mut object = CandleObject {
+            type_id: 1000,
+            marked: false,
+            payload: ObjectPayload::List {
+                elements: vec![42].into(),
+                elements_are_references: false,
+            },
+        };
+        let check = |obj: &CandleObject| {
+            let ObjectPayload::List { elements, .. } = &obj.payload else { unreachable!() };
+            let start = std::ptr::from_ref(obj).cast::<u8>();
+            // Check offsets before reading to avoid ever reading padding.
+            assert_eq!(std::ptr::from_ref(&elements.len).cast::<u8>(), start.wrapping_add(16));
+            assert_eq!(std::ptr::from_ref(&elements.base).cast::<u8>(), start.wrapping_add(24));
+            // SAFETY: repr(u8) stores the discriminant at the start of the payload.
+            assert_eq!(unsafe { start.add(8).read() }, 6);
+            assert_eq!(elements.len, elements.items.len());
+            assert_eq!(elements.base.cast_const(), elements.items.as_ptr());
+        };
+        check(&object);
+        for i in 0..20_000 {
+            let ObjectPayload::List { elements, .. } = &mut object.payload else { unreachable!() };
+            elements.push(i);
+            check(&object);
+        }
+        let ObjectPayload::List { elements, .. } = &mut object.payload else { unreachable!() };
+        elements.extend_from_slice(&vec![8; 50_000]);
+        check(&object);
+        let ObjectPayload::List { elements, .. } = &mut object.payload else { unreachable!() };
+        elements.remove(10);
+        check(&object);
+    }
+
+    #[test]
+    fn list_storage_survives_growth_removal_and_disjoint_writes() {
+        let _guard = test_lock();
+        candle_rt_gc_shutdown();
+        let list = candle_rt_list_new(1000, false);
+        for i in 0..4097 { candle_rt_list_add(list, i); }
+        assert!(candle_rt_list_remove(list, 0));
+        let addr = list as usize;
+        std::thread::scope(|scope| {
+            for lane in 0..4 {
+                scope.spawn(move || {
+                    for i in (lane..4096).step_by(4) {
+                        let base = unsafe { candle_rt_list_data_mut(addr as *mut CandleObject) };
+                        unsafe { base.add(i).write(2 * i as u64) };
+                    }
+                });
+            }
+        });
+        for i in 0..4096 {
+            assert_eq!(candle_rt_list_get(list, i), 2 * i as u64);
+        }
+        candle_rt_gc_shutdown();
+    }
+
     unsafe extern "C" fn record_context(context: *mut CandleObject) {
         let ObjectPayload::Instance { fields, .. } = &mut unsafe { &mut *context }.payload else {
             return;
         };
-        fields[0] += 1;
+        fields[0].fetch_add(1, Ordering::AcqRel);
     }
 
     #[test]
@@ -912,6 +1013,36 @@ mod tests {
     }
 
     #[test]
+    fn frame_cleanup_handles_nested_calls_and_interleaved_single_roots() {
+        let _guard = test_lock();
+        candle_rt_gc_shutdown();
+        let count = candle_rt_gc_root_count();
+        let mut outer = [ptr::null_mut(); 8];
+        let mut inner = [ptr::null_mut(); 5];
+        let mut single = ptr::null_mut();
+        unsafe {
+            candle_rt_gc_add_frame(outer.as_mut_ptr(), outer.len());
+            outer[7] = string("outer");
+            candle_rt_gc_add_frame(inner.as_mut_ptr(), inner.len());
+            inner[0] = string("inner");
+            candle_rt_gc_add_root(&mut single);
+            single = string("single");
+            assert_eq!(candle_rt_gc_root_count(), count + 14);
+            assert_eq!(candle_rt_gc_collect(), 0);
+            assert_eq!(string_bytes(inner[0]).unwrap(), b"inner");
+            candle_rt_gc_remove_frame(inner.as_mut_ptr(), inner.len());
+            assert_eq!(candle_rt_gc_collect(), 1);
+            assert_eq!(string_bytes(outer[7]).unwrap(), b"outer");
+            assert_eq!(string_bytes(single).unwrap(), b"single");
+            candle_rt_gc_remove_root(&mut single);
+            candle_rt_gc_remove_frame(outer.as_mut_ptr(), outer.len());
+            assert_eq!(candle_rt_gc_root_count(), count);
+            assert_eq!(candle_rt_gc_collect(), 2);
+        }
+        candle_rt_gc_shutdown();
+    }
+
+    #[test]
     fn worker_stack_roots_survive_gc_and_nested_teams_then_retire() {
         let _guard = test_lock();
         candle_rt_gc_shutdown();
@@ -921,6 +1052,9 @@ mod tests {
             let completed = run_parallel_team(4, |id, _| {
                 let mut slot = heap_string(format!("worker-{id}"));
                 unsafe { candle_rt_gc_add_root(&mut slot) };
+                let mut frame = [ptr::null_mut(); 3];
+                unsafe { candle_rt_gc_add_frame(frame.as_mut_ptr(), frame.len()) };
+                frame[1] = heap_string("framed".into());
                 // Nested inline jobs cannot unregister the parent's slots.
                 run_parallel_team(1, |_, _| {
                     let mut inner = heap_string("inner".into());
@@ -931,6 +1065,8 @@ mod tests {
                     unsafe { candle_rt_gc_remove_root(&mut inner) };
                 }).unwrap();
                 assert_eq!(string_bytes(slot).unwrap(), format!("worker-{id}").as_bytes());
+                assert_eq!(string_bytes(frame[1]).unwrap(), b"framed");
+                unsafe { candle_rt_gc_remove_frame(frame.as_mut_ptr(), frame.len()) };
                 unsafe { candle_rt_gc_remove_root(&mut slot) };
                 set_typed_exception(TYPE_RANGE_ERROR, "temporary");
                 assert!(!candle_rt_exception_take().is_null());

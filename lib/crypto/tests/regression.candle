@@ -1,0 +1,143 @@
+import crypto;
+import typed_data;
+
+void check(bool ok, String context) {
+    if (!ok) { throw StateError("crypto: " + context); }
+}
+
+Uint8List repeated(int count, int byte) {
+    Uint8List out = Uint8List(count);
+    out.fillRange(0, count, byte);
+    return out;
+}
+
+Uint8List hex(String encoded) {
+    String digits = "0123456789abcdef";
+    Uint8List out = Uint8List(encoded.length ~/ 2);
+    for (int i = 0; i < out.length; i++) {
+        int x = digits.indexOf(encoded.charAt(2 * i));
+        int y = digits.indexOf(encoded.charAt(2 * i + 1));
+        check(x >= 0 && y >= 0, "bad test vector");
+        out[i] = x * 16 + y;
+    }
+    return out;
+}
+
+void same(Uint8List actual, String expected, String name) {
+    Uint8List bytes = hex(expected);
+    check(actual.length == bytes.length, name + " length");
+    for (int i = 0; i < bytes.length; i++) { check(actual[i] == bytes[i], name); }
+}
+
+Future<bool> hashes() async {
+    Uint8List wrapped = Uint8List.fromUtf8("_abc_");
+    Uint8List s = Uint8List.sublistView(wrapped, start: 1, end: 4);
+    Uint8List value = await Crypto.sha256(s);
+    same(value, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", "SHA-256 view");
+    value = await Crypto.sha384(s);
+    same(value, "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7", "SHA-384");
+    value = await Crypto.sha512(s);
+    same(value, "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f", "SHA-512");
+    if (!Crypto.isWeb()) {
+        value = await Crypto.sha3_256(s);
+        same(value, "3a985da74fe225b2045c172d6bd390bd855f086e3e9d525b46bfe24511431532", "SHA3-256");
+        value = await Crypto.sha3_512(s);
+        same(value, "b751850b1a57168a5693cd924b6b096e08f621827444f70d884f5d0240d2712e10e116e9192af3c91a7ec57647e3934057340b4cf408d5a56592f8274eec53f0", "SHA3-512");
+        value = await Crypto.blake3(s);
+        same(value, "6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85", "BLAKE3");
+    }
+    return true;
+}
+
+Future<bool> derivation() async {
+    // RFC 4231 test case 1 and RFC 5869 test case 1.
+    Uint8List msg = Uint8List.fromUtf8("Hi There");
+    Uint8List key = repeated(20, 11);
+    Uint8List mac = await Crypto.hmacSha256(key, msg);
+    same(mac, "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7", "HMAC-SHA256");
+    bool valid = await Crypto.verifyHmacSha256(key, msg, mac);
+    check(valid, "valid MAC");
+    mac[9] = mac[9] ^ 1;
+    valid = await Crypto.verifyHmacSha256(key, msg, mac);
+    check(!valid, "modified MAC");
+    mac = await Crypto.hmacSha512(key, msg);
+    same(mac, "87aa7cdea5ef619d4ff0b4241a1d6cb02379f4e2ce4ec2787ad0b30545e17cdedaa833b7d6b8a702038b274eaea3f4e4be9d914eeb61f1702e696c203a126854", "HMAC-SHA512");
+    valid = await Crypto.verifyHmacSha512(key, msg, mac);
+    check(valid, "valid HMAC-SHA512");
+    Uint8List derived = await Crypto.hkdfSha256(repeated(22,11), hex("000102030405060708090a0b0c"),
+        info: hex("f0f1f2f3f4f5f6f7f8f9"), length: 42);
+    same(derived, "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865", "HKDF");
+    Uint8List pass = Uint8List.fromUtf8("password");
+    derived = await Crypto.pbkdf2Sha256(pass, Uint8List.fromUtf8("salt"), iterations: 2);
+    same(derived, "ae4d0c95af6b46d32d0adff928f06dd02a303f8ef3c251dfd6e2d85a95474c43", "PBKDF2");
+    if (!Crypto.isWeb()) {
+        derived = await Crypto.argon2id(pass, Uint8List.fromUtf8("somesalt"), memoryKiB: 32, iterations: 2);
+        same(derived, "31111cc053ba0a799c0884148fd7ec9dc3631f3e8cf476cca9521d4ccc5136e8", "Argon2id");
+    }
+    return true;
+}
+
+Future<bool> authenticated() async {
+    Uint8List key = Uint8List(16);
+    Uint8List nonce = Uint8List(12);
+    Uint8List body = await Crypto.aesGcmEncrypt(key, nonce, Uint8List(16));
+    same(body, "0388dace60b6a392f328c2b971b2fe78ab6e47d42cec13bdf53a67b21257bddf", "AES-GCM");
+    Uint8List clear = await Crypto.aesGcmDecrypt(key, nonce, body);
+    same(clear, "00000000000000000000000000000000", "decrypt");
+    Uint8List raw = Crypto.randomBytes(65537);
+    check(raw.length == 65537 && Crypto.randomBytes(0).length == 0, "random");
+    Uint8List large = Crypto.generateKey();
+    Uint8List aad = Uint8List.fromUtf8("test");
+    Uint8List packet = await Crypto.seal(large, hex("00ff120080"), aad: aad);
+    check(packet.length == 33, "packet size");
+    clear = await Crypto.open(large, packet, aad: aad);
+    same(clear, "00ff120080", "sealed binary");
+    packet[32] = packet[32] ^ 1;
+    bool rejected = false;
+    try { await Crypto.open(large, packet, aad: aad); } catch (CryptoError e) { rejected = true; }
+    check(rejected, "bad tag");
+    packet[32] = packet[32] ^ 1;
+    rejected = false;
+    try { await Crypto.open(large, packet); } catch (CryptoError e) { rejected = true; }
+    check(rejected, "wrong AAD");
+    if (!Crypto.isWeb()) {
+        key = hex("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f");
+        nonce = hex("000102030405060708090a0b");
+        body = await Crypto.chacha20Poly1305Encrypt(key, nonce, Uint8List.fromUtf8("abc"), aad: aad);
+        same(body, "e8996bc78057e7bb2c27f1393e4ca03ddefc1a", "ChaCha20-Poly1305");
+        clear = await Crypto.chacha20Poly1305Decrypt(key, nonce, body, aad: aad);
+        check(clear.toUtf8() == "abc", "ChaCha20-Poly1305 decrypt");
+    }
+    return true;
+}
+
+Future<bool> signatures() async {
+    // RFC 8032 test 1. This public test seed must never be used as an application key.
+    Uint8List seed = hex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60");
+    Uint8List pk = await Crypto.ed25519PublicKey(seed);
+    same(pk, "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a", "Ed25519 public key");
+    Uint8List msg = Uint8List(0);
+    Uint8List sig = await Crypto.signEd25519(seed, msg);
+    same(sig, "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b", "Ed25519 signature");
+    bool valid = await Crypto.verifyEd25519(pk, msg, sig);
+    check(valid, "valid signature");
+    sig[0] = sig[0] ^ 1;
+    valid = await Crypto.verifyEd25519(pk, msg, sig);
+    check(!valid, "modified signature");
+    Ed25519KeyPair pair = await Crypto.generateEd25519();
+    sig = await Crypto.signEd25519(pair.privateKey, seed);
+    valid = await Crypto.verifyEd25519(pair.publicKey, seed, sig);
+    check(valid, "generated signing key");
+    pair.clear();
+    check(pair.privateKey[0] == 0 && pair.privateKey[31] == 0, "clear seed");
+    return true;
+}
+
+Future<int> main() async {
+    await hashes();
+    await derivation();
+    await authenticated();
+    await signatures();
+    print("crypto-regression-ok");
+    return 0;
+}

@@ -1,0 +1,132 @@
+/// One read-only table, shared by all application registries. The first
+/// extension on each row is the preferred name for reverse lookup.
+final class MimeCatalog {
+    private Map<String, String> byExtension = Map<String, String>();
+    private Map<String, String> byType = Map<String, String>();
+
+    private void add(String media, String suffixes) {
+        this.byType[media] = suffixes;
+        List<String> names = suffixes.split(' ');
+        for (int i = 0; i < names.length; i++) { this.byExtension[names[i]] = media; }
+    }
+
+    String find(String ext) {
+        if (!this.byExtension.containsKey(ext)) { return ""; }
+        return this.byExtension[ext];
+    }
+
+    List<String> namesFor(String media) {
+        if (!this.byType.containsKey(media)) { return []; }
+        return this.byType[media].split(' ');
+    }
+
+    MimeCatalog() {
+        this.add("text/plain", "txt text log ini cfg conf");
+        this.add("text/x-candle", "candle");
+        this.add("text/html", "html htm");
+        this.add("text/css", "css");
+        this.add("text/javascript", "js mjs cjs");
+        this.add("text/markdown", "md markdown");
+        this.add("text/csv", "csv");
+        this.add("text/tab-separated-values", "tsv");
+        this.add("text/calendar", "ics ifb");
+        this.add("text/vcard", "vcf vcard");
+        this.add("text/vtt", "vtt");
+        this.add("application/yaml", "yaml yml");
+        this.add("text/x-python", "py");
+        this.add("text/x-c", "c h");
+        this.add("text/x-c++", "cpp cxx cc hpp");
+        this.add("text/x-rust", "rs");
+        this.add("text/x-typescript", "tsx");
+        this.add("application/json", "json map");
+        this.add("application/ld+json", "jsonld");
+        this.add("application/x-ndjson", "ndjson jsonl");
+        this.add("application/geo+json", "geojson");
+        this.add("application/xml", "xml xsl xsd");
+        this.add("application/xhtml+xml", "xhtml xht");
+        this.add("application/rss+xml", "rss");
+        this.add("application/atom+xml", "atom");
+        this.add("application/toml", "toml");
+        this.add("application/wasm", "wasm");
+        this.add("application/manifest+json", "webmanifest");
+        this.add("application/pdf", "pdf");
+        this.add("application/postscript", "ps eps");
+        this.add("application/rtf", "rtf");
+        this.add("application/msword", "doc dot");
+        this.add("application/vnd.ms-excel", "xls xlt");
+        this.add("application/vnd.ms-powerpoint", "ppt pps pot");
+        this.add("application/vnd.openxmlformats-officedocument.wordprocessingml.document", "docx");
+        this.add("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "xlsx");
+        this.add("application/vnd.openxmlformats-officedocument.presentationml.presentation", "pptx");
+        this.add("application/vnd.openxmlformats-officedocument.presentationml.slideshow", "ppsx");
+        this.add("application/vnd.ms-word.document.macroenabled.12", "docm");
+        this.add("application/vnd.ms-excel.sheet.macroenabled.12", "xlsm");
+        this.add("application/vnd.ms-powerpoint.presentation.macroenabled.12", "pptm");
+        this.add("application/vnd.oasis.opendocument.text", "odt");
+        this.add("application/vnd.oasis.opendocument.spreadsheet", "ods");
+        this.add("application/vnd.oasis.opendocument.presentation", "odp");
+        this.add("application/epub+zip", "epub");
+        this.add("application/zip", "zip");
+        this.add("application/gzip", "gz tgz");
+        this.add("application/x-bzip2", "bz2 tbz2");
+        this.add("application/x-tar", "tar");
+        this.add("application/x-7z-compressed", "7z");
+        this.add("application/vnd.rar", "rar");
+        this.add("application/x-xz", "xz txz");
+        this.add("application/zstd", "zst zstd");
+        this.add("application/java-archive", "jar war");
+        this.add("application/vnd.android.package-archive", "apk");
+        this.add("application/vnd.sqlite3", "sqlite sqlite3");
+        this.add("application/sql", "sql");
+        this.add("application/octet-stream", "bin dat");
+        this.add("image/png", "png");
+        this.add("image/apng", "apng");
+        this.add("image/jpeg", "jpg jpeg jpe jfif");
+        this.add("image/gif", "gif");
+        this.add("image/bmp", "bmp dib");
+        this.add("image/tiff", "tif tiff");
+        this.add("image/webp", "webp");
+        this.add("image/x-icon", "ico cur");
+        this.add("image/svg+xml", "svg svgz");
+        this.add("image/avif", "avif");
+        this.add("image/heic", "heic");
+        this.add("image/heif", "heif");
+        this.add("image/jxl", "jxl");
+        this.add("image/vnd.adobe.photoshop", "psd");
+        this.add("audio/mpeg", "mp3 mp2 mpga");
+        this.add("audio/mp4", "m4a m4b");
+        this.add("audio/wav", "wav wave");
+        this.add("audio/ogg", "ogg oga opus");
+        this.add("audio/flac", "flac");
+        this.add("audio/aac", "aac");
+        this.add("audio/midi", "mid midi kar");
+        this.add("audio/aiff", "aif aiff aifc");
+        this.add("audio/webm", "weba");
+        this.add("audio/x-matroska", "mka");
+        this.add("audio/x-ms-wma", "wma");
+        this.add("application/ogg", "ogx");
+        this.add("application/vnd.apple.mpegurl", "m3u8");
+        this.add("video/mp4", "mp4 m4v");
+        this.add("video/webm", "webm");
+        this.add("video/mpeg", "mpeg mpg mpe");
+        this.add("video/quicktime", "mov qt");
+        this.add("video/ogg", "ogv");
+        this.add("video/x-msvideo", "avi");
+        this.add("video/x-matroska", "mkv");
+        this.add("video/mp2t", "ts m2ts");
+        this.add("video/x-ms-wmv", "wmv");
+        this.add("video/x-flv", "flv");
+        this.add("video/3gpp", "3gp 3gpp");
+        this.add("font/ttf", "ttf");
+        this.add("font/otf", "otf");
+        this.add("font/woff", "woff");
+        this.add("font/woff2", "woff2");
+        this.add("font/collection", "ttc otc");
+        this.add("application/vnd.ms-fontobject", "eot");
+        this.add("model/gltf+json", "gltf");
+        this.add("model/gltf-binary", "glb");
+        this.add("model/stl", "stl");
+        this.add("model/obj", "obj");
+        this.add("message/rfc822", "eml");
+    }
+}

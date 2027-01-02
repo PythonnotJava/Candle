@@ -1,0 +1,15 @@
+import embedded;
+import embedded.bus;
+import typed_data;
+/// Invalid pins exercise error paths without energizing any external hardware.
+int main() {
+    Uint8List tx=Uint8List(3);
+    Uint8List rx=Uint8List(3);
+    if(Gpio.mode(-1,1)==0 || Gpio.write(-1,true)==0 || Gpio.read(-1)>=0){return 1;}
+    if(analogRead(-1)>=0 || Gpio.pwm(-1,1000,0)==0){return 2;}
+    if(I2c.open(-1,-1)==0 || I2c.exchange(33,tx,rx)==0 || I2c.close()!=0){return 3;}
+    if(Spi.open(-1,-1,-1,-1)==0 || Spi.exchange(tx,rx)==0 || Spi.close()!=0){return 4;}
+    if(PixelBus.send(-1,tx)==0){return 5;}
+    print("peripherals-guard-ok");
+    return 0;
+}

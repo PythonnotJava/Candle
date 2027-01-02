@@ -1,0 +1,84 @@
+import path.parts;
+import path.names;
+
+/// Strict file-URI conversion. Decode each component exactly once.
+final class PathFileUri {
+    private static String encode(String s) {
+        List<int> bytes = Utf8.encode(s);
+        String digits = "0123456789ABCDEF";
+        StringBuffer out = StringBuffer();
+        for (int i = 0; i < bytes.length; i++) {
+            int c = bytes[i];
+            if (c == 0) { throw PathError("NUL in file path"); }
+            if (PathNames.letter(c) || (c >= 48 && c <= 57) || c == 45 || c == 46 || c == 95 || c == 126 || c == 47) {
+                out.writeChar(chr(c));
+            } else { out.write("%" + digits.charAt(c ~/ 16) + digits.charAt(c % 16)); }
+        }
+        return out.toString();
+    }
+
+    private static int nibble(int c) {
+        if (c >= 48 && c <= 57) { return c - 48; }
+        if (c >= 65 && c <= 70) { return c - 55; }
+        if (c >= 97 && c <= 102) { return c - 87; }
+        throw PathError("Invalid URI percent escape");
+    }
+
+    private static String decode(String s, bool windows) {
+        List<int> bytes = Utf8.encode(s);
+        List<int> raw = [];
+        for (int i = 0; i < bytes.length; i++) {
+            int c = bytes[i];
+            if (c == 37) {
+                if (i + 2 >= bytes.length) { throw PathError("Incomplete URI escape"); }
+                c = PathFileUri.nibble(bytes[i + 1]) * 16 + PathFileUri.nibble(bytes[i + 2]);
+                if (c == 47) { throw PathError("Encoded URI separator"); }
+                i += 2;
+            }
+            if (c == 0 || (windows && c == 92)) { throw PathError("Invalid file URI character"); }
+            raw.add(c);
+        }
+        if (!Utf8.isValid(raw)) { throw PathError("Invalid UTF-8 in file URI"); }
+        return Utf8.decode(raw);
+    }
+
+    static String fromPath(String path, bool windows) {
+        PathParts p = PathParts.parse(path, windows ? "windows" : "posix");
+        if (!p.absolute) { throw PathError("An absolute file path is required"); }
+        if (!windows) { return "file://" + PathFileUri.encode(path); }
+        String value = path.replaceAll("\\", "/");
+        if (value.startsWith("//?/") || value.startsWith("//./")) { throw PathError("Device path has no file URI"); }
+        if (value.startsWith("//")) {
+            int cut = value.indexOfFrom("/", 2);
+            String host = value.substring(2, cut);
+            if (host.contains("@") || host.contains(":") || host.contains(" ")) { throw PathError("Invalid UNC host"); }
+            return "file://" + host + PathFileUri.encode(value.substring(cut, value.length));
+        }
+        return "file:///" + value.substring(0, 2) + PathFileUri.encode(value.substring(2, value.length));
+    }
+
+    static String fromUri(String uri, bool windows) {
+        if (uri.length < 6 || uri.substring(0, 6).toLowerCase() != "file:/" || uri.contains("?") ||
+            uri.contains("#") || uri.contains("\\")) { throw PathError("Expected a file URI without query or fragment"); }
+        String host = "";
+        String path = uri.substring(5, uri.length);
+        if (path.startsWith("//")) {
+            int slash = path.indexOfFrom("/", 2);
+            if (slash < 0) { throw PathError("Missing file URI path"); }
+            host = path.substring(2, slash);
+            path = path.substring(slash, path.length);
+        }
+        String decoded = PathFileUri.decode(path, windows);
+        if (!host.isEmpty && host.toLowerCase() != "localhost") {
+            if (!windows || host.contains("@") || host.contains(":") || host.contains("%") || host.contains(" ") ||
+                decoded.length < 2 || decoded.startsWith("//")) { throw PathError("Invalid file URI host or share"); }
+            return ("//" + host + decoded).replaceAll("/", "\\");
+        }
+        if (!windows) { return decoded; }
+        String local = decoded.substring(1, decoded.length);
+        if (!PathNames.hasDrive(local) || local.length < 3 || ord(local[2]) != 47) {
+            throw PathError("Missing drive in Windows file URI");
+        }
+        return local.replaceAll("/", "\\");
+    }
+}

@@ -1,0 +1,87 @@
+import typed_data;
+import concurrent;
+
+void expect(bool ok, String message) {
+    if (!ok) { throw StateError(message); }
+}
+
+Int8 advance(Int8 n, {Int8 step = 1}) => n + step;
+Int16 widen(Int8 n) => n;
+Int8 read(Int8 n) => n;
+class Counter {
+    Int8 value;
+    Counter(this.value);
+    Int8 take() {
+        Int8 n = this.value;
+        this.value += 1;
+        return n;
+    }
+}
+
+int main() {
+    Int8 x = -128;
+    Uint8 y = 255;
+    Int16 z = -32768;
+    Uint16 w = 65535;
+    Int32 i = -2147483648;
+    Uint32 u = 4294967295;
+    Int64 q = -9223372036854775808;
+    Uint64 v = 18446744073709551615;
+    expect(x == Int8.minValue && y == Uint8.maxValue && w == Uint16.maxValue, "small bounds");
+    expect(z == Int16.minValue && i == Int32.minValue && u == Uint32.maxValue, "medium bounds");
+    expect(q == Int64.minValue && v == Uint64.maxValue, "64-bit bounds");
+    expect(v.toString() == "18446744073709551615" && v > 9223372036854775808, "unsigned order");
+    expect(v.wrappingAdd(1) == 0 && v.saturatingMul(2) == v, "unsigned overflow");
+    expect(v.checkedAdd(1) == null && y.checkedSub(1) == 254, "option");
+    expect(x.saturatingSub(1) == -128 && x.wrappingSub(1) == 127, "signed arithmetic");
+    expect(Uint8.wrapping(-1) == 255 && Int8.saturating(500) == 127, "cast modes");
+    expect(advance(2) == 3 && advance(1, step: 3) == 4 && widen(-5) == -5, "functions");
+    Counter count = Counter(10);
+    expect(count.take() == 10 && count.value == 11, "fields");
+    Int8 n = 5;
+    Int8 before = n++;
+    expect(before == 5 && n == 6, "postfix");
+    n += 2;
+    expect(n * 2 == 16 && (n << 2) == 32 && (n | 1) == 9, "operators");
+    Float32 fp = 10.25;
+    Float32 old = fp++;
+    expect(old == 10.25 && fp == 11.25, "floating postfix");
+    Int32 product = x.toInt32() * 100;
+    expect(product == -12800 && product.toDouble() == -12800.0, "conversion");
+    int errors = 0;
+    try { x -= 1; } catch (RangeError ex) { errors++; }
+    try { y++; } catch (RangeError ex) { errors++; }
+    try { v.toInt(); } catch (RangeError ex) { errors++; }
+    try { int b = 128; read(Int8(b)); } catch (RangeError ex) { errors++; }
+    expect(errors == 4 && x == -128 && y == 255, "exceptions before store");
+    Float16 a = 1.00048828125;
+    BFloat16 b = 1.00390625;
+    Float32 rate = 0.001;
+    Float64 high = rate.toFloat64();
+    expect(a == 1.0 && b == 1.0 && rate.toBits() == 981668463, "round to nearest, ties to even");
+    expect(Float16.fromBits(15360) == 1.0 && Float32.fromBits(1065353216) == 1.0 && high > 0.0, "bit cast");
+    Float32 single = 16777216.0;
+    expect(single + 1.0 == single, "per-operation rounding");
+    List<Int8> values = [1, 2, 3];
+    List<Int8> more = [4];
+    values.addAll(more);
+    values[2] += 2;
+    int total = 0;
+    for (Int8 byte in values) { total += byte; }
+    expect(values.lengthInBytes == 4 && total == 12, "packed list");
+    Int32 reduced = 3;
+    parallel for (int ix = 0; ix < 4; ix++) { reduced += values[ix]; }
+    expect(reduced == 15, "parallel widened reduction");
+    List<Float16> halves = [0.5, 1.25];
+    expect(halves.lengthInBytes == 4 && halves[0].toBits() == 14336, "half list");
+    Array<Float32> tensor = Array<Float32>.zeros([2, 2]);
+    tensor.setFlat(0, rate);
+    expect(tensor.getFlat(0).toBits() == 981668463, "tensor");
+    TaskPool<Int8> pool = TaskPool<Int8>(workers: 2);
+    TaskHandle<Int8> task = pool.submit(lambda () => values[2]);
+    expect(pool.wait(task) == 5, "task element type");
+    pool.shutdown();
+    expect(IntPtr.bytes == UintPtr.bytes && (IntPtr.bits == 32 || IntPtr.bits == 64), "target width");
+    print("Fixed-width checks passed");
+    return 0;
+}

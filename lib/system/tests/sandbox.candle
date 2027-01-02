@@ -1,0 +1,13 @@
+import system;
+
+int main() {
+    if (System.supported() || System.uptime() != -1 || System.hostname() != "") {
+        throw StateError("Unexpected host counters");
+    }
+    int rejected = 0;
+    try { System.snapshot(); } catch (StateError e) { rejected++; }
+    try { SystemMonitor(); } catch (StateError e) { rejected++; }
+    if (rejected != 2) { throw StateError("Expected both system queries to fail"); }
+    print("System sandbox checks passed");
+    return 0;
+}

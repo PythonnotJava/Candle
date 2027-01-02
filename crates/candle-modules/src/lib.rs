@@ -903,6 +903,27 @@ impl Loader<'_> {
                 }
             }
         }
+        // Array is in the prelude. Load concrete storage for fixed number
+        // arguments even when only typed_data is imported. A user module
+        // may bind its type via an alias or generic parameter in another file.
+        if let Some(lib) = self.modules.iter()
+            .find(|m| m.path.ends_with("lib/typed_data/fixed.candle"))
+            .and_then(|m| m.path.parent()?.parent()).map(Path::to_owned)
+        {
+            let needs_storage = self.modules.iter().any(|m| {
+                !m.prelude && !m.path.ends_with("typed_data/fixed.candle")
+                    && !m.path.ends_with("typed_data/typed_data.candle")
+                    && m.source.text().split(|c:char| !c.is_alphanumeric() && c!='_')
+                    .any(|w|matches!(w, "Int8"|"Uint8"|"Int16"|"Uint16"|"Int32"|"Uint32"|"Int64"|"Uint64"|
+                        "IntPtr"|"UintPtr"|"Float16"|"BFloat16"|"Float32"|"Float64"))
+            });
+            if needs_storage {
+                self.load_module(&lib.join("typed_data/packed.candle"))?;
+                if self.modules.iter().any(|m| !m.prelude && m.source.text().contains("Array")) {
+                    self.load_module(&lib.join("panum/packed.candle"))?;
+                }
+            }
+        }
         if self.files.0.is_none() && std::env::var_os("CANDLE_TRACE_PRELUDE").is_some() {
             for module in &self.modules {
                 if module.prelude {

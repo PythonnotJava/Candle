@@ -1,0 +1,15 @@
+{
+  "private": true,
+  "type": "module",
+  "name": "candle-micro-pages",
+  "version": "0.1.0",
+  "dependencies": {
+    "@espressif/esptool-js": "0.8.3",
+    "js-yaml": "4.1.1",
+    "semver": "^7.7.3"
+  },
+  "devDependencies": {
+    "esbuild": "0.25.12",
+    "prettier": "3.6.2"
+  }
+}

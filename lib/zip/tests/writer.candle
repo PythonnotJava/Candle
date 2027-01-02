@@ -1,0 +1,100 @@
+/// In-memory regression shared by native, interpreter and WebAssembly targets.
+import zip;
+import typed_data;
+
+void checkWriter(bool ok, String label) {
+    if (!ok) { throw ZipError("ZIP writer regression: " + label); }
+}
+
+void roundTrip(bool wide) {
+    ZipWriter writer = Zip.create();
+    writer.comment = "烛光 archive";
+    writer.addDirectory("docs");
+    writer.addText("docs/说明.txt", "Hello, 🕯!\n".repeat(120), level: 9);
+    writer.setComment("docs/说明.txt", "note 🐈");
+    List<int> raw = [0, 1, 128, 255, 0];
+    writer.addBytes("docs\\binary", raw, compress: false);
+    raw[1] = 99;
+    Uint8List data = Uint8List.fromList([4, 5, 6, 7]);
+    writer.addPacked("view", Uint8List.sublistView(data, start: 1, end: 3));
+    data[2] = 81;
+    writer.addBytes("empty", []);
+    writer.addText("level0", "stored stream", level: 0);
+    List<int> bytes = writer.build(forceZip64: wide);
+    checkWriter(Bytes.equals(bytes, writer.build(forceZip64: wide)), "deterministic build");
+    ZipArchive archive = Zip.openBytes(bytes);
+    checkWriter(archive.zip64 == wide && archive.entry("docs/说明.txt").zip64 == wide, "ZIP64 fields");
+    checkWriter(archive.len() == 6 && archive.comment == writer.comment, "archive metadata");
+    checkWriter(archive.entry("docs/").isDirectory() && archive.entry("docs/").unixMode() == 16877, "directory");
+    ZipEntry article = archive.entry("docs/说明.txt");
+    checkWriter(article.isUTF8() && article.comment == "note 🐈" && article.unixMode() == 33188, "entry metadata");
+    checkWriter(article.compressionMethod == 8 && article.compressedSize < article.uncompressedSize, "compression");
+    checkWriter(archive.text(article.name) == "Hello, 🕯!\n".repeat(120), "UTF-8 contents");
+    checkWriter(archive.entry("docs/binary").compressionMethod == 0 &&
+        Bytes.equals(archive.read("docs/binary"), [0, 1, 128, 255, 0]), "stored snapshot");
+    checkWriter(Bytes.equals(archive.read("view"), [5, 6]), "typed view");
+    checkWriter(archive.read("empty").length == 0 && archive.text("level0") == "stored stream", "empty and level 0");
+
+    ZipWriter edit = Zip.edit(archive, verify: true);
+    List<int> payload = archive.compressedEntry(article);
+    archive.close();
+    checkWriter(edit.len() == 6 && edit.has("docs\\binary"), "independent writer");
+    edit.replaceBytes("docs/binary", [9, 0, 1], compress: false);
+    edit.replaceText("empty", "now nonempty");
+    checkWriter(edit.remove("view") && !edit.remove("view") && !edit.has("view"), "remove");
+    edit.addText("view", "new");
+    checkWriter(edit.names().joinWith("|") == "docs/|docs/说明.txt|docs/binary|empty|level0|view", "order");
+    edit.rename("docs/说明.txt", "readme.txt");
+    checkWriter(!edit.has("docs/说明.txt") && edit.has("readme.txt"), "rename lookup");
+    ZipArchive after = Zip.openPacked(edit.buildPacked(forceZip64: !wide));
+    checkWriter(after.zip64 != wide && after.comment == writer.comment, "switch widths");
+    checkWriter(Bytes.equals(after.read("docs/binary"), [9, 0, 1]) && after.text("empty") == "now nonempty", "edit");
+    checkWriter(Bytes.equals(after.compressedEntry(after.entry("readme.txt")), payload), "no recompression");
+    checkWriter(after.entry("readme.txt").comment == article.comment && after.text("view") == "new", "preserved metadata");
+    ZipWriter blank = Zip.create();
+    ZipArchive empty = Zip.openBytes(blank.build(forceZip64: wide));
+    checkWriter(empty.len() == 0 && empty.zip64 == wide, "empty archive");
+}
+
+void rejection() {
+    ZipWriter writer = Zip.create();
+    List<String> bad = ["", "../x", ".", "/root", "C:\\file", "a//b", "a/../b", "a/./b", "x" + chr(0), "a/"];
+    for (int i = 0; i < bad.length; i++) {
+        bool failed = false;
+        try { writer.addText(bad[i], "x"); } catch (ZipError e) { failed = true; }
+        checkWriter(failed && writer.len() == 0, "invalid name " + i.toString());
+    }
+    writer.addText("a/b", "original", compress: false);
+    writer.addDirectory("dir");
+    int count = 0;
+    try { writer.addBytes("a\\b", []); } catch (ZipError e) { count++; }
+    try { writer.addBytes("x", [256]); } catch (ZipError e) { count++; }
+    try { writer.replaceBytes("a/b", [-1]); } catch (ZipError e) { count++; }
+    try { writer.replaceText("a/b", "no", level: 10); } catch (ZipError e) { count++; }
+    try { writer.replaceText("missing", "no"); } catch (ZipError e) { count++; }
+    try { writer.replaceText("dir/", "no"); } catch (ZipError e) { count++; }
+    try { writer.rename("dir/", "no"); } catch (ZipError e) { count++; }
+    try { writer.setComment("a/b", "烛".repeat(21846)); } catch (ZipError e) { count++; }
+    writer.comment = "烛".repeat(21846);
+    try { writer.build(); } catch (ZipError e) { count++; }
+    writer.comment = "";
+    checkWriter(count == 9 && writer.len() == 2, "writer errors");
+    List<int> bytes = writer.build();
+    checkWriter(Zip.openBytes(bytes).text("a/b") == "original", "failed edits are atomic");
+    bytes[33] = bytes[33] ^ 1;
+    bool rejected = false;
+    try { Zip.edit(Zip.openBytes(bytes), verify: true); } catch (ZipError e) { rejected = true; }
+    checkWriter(rejected, "verify catches damaged payload");
+}
+
+int main() {
+    roundTrip(false);
+    roundTrip(true);
+    rejection();
+    ZipWriter many = Zip.create();
+    for (int i = 0; i < 100; i++) { many.addText("file" + i.toString(), "", compress: false); }
+    for (int i = 0; i < 100; i++) { many.rename("file" + i.toString(), "renamed" + i.toString()); }
+    for (int i = 0; i < 100; i++) { checkWriter(many.has("renamed" + i.toString()), "indexed rename"); }
+    print("zip-writer-ok");
+    return 0;
+}

@@ -1,0 +1,22 @@
+import typed_data;
+import panum;
+
+/// Build this entry with --target web and no --threads override. The page
+/// should use a single worker-free image because only vector methods are live.
+int main() {
+    Array<Int16> a = Array<Int16>.full([64, 64], -4);
+    Array<Int16> b = Array<Int16>.full([64, 64], 7);
+    if (a.add(b).sum() != 12288 || a.mul(b).div(a).sub(b).sum() != 0) {
+        throw StateError("Unexpected vector results");
+    }
+    Array<Float32> c = Array<Float32>.fromList([1.0, 2.0, 3.0]);
+    if (c.add(c).sum() != 12.0 || c.mean() != 2.0) {
+        throw StateError("Unexpected floating vector results");
+    }
+    bool rejected = false;
+    try { a.add(Array<Int16>.ones([4096])); }
+    catch (MathRangeError err) { rejected = true; }
+    if (!rejected) { throw StateError("Rank mismatch accepted"); }
+    print("Packed vector checks passed");
+    return 0;
+}

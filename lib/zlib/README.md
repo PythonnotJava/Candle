@@ -1,6 +1,6 @@
 # zlib
 
-Candle 标准库，随 SDK 安装。`import zlib;` 提供压缩、解压和校验。二进制接口使用 [typed_data](../typed_data/README.md) 的 `Uint8List`。如果要按文件名列出或读取归档条目，使用 [zip](../zip/README.md)。
+Candle 标准库，随 SDK 安装。`import zlib;` 提供压缩、解压和校验。二进制接口使用 [typed_data](../typed_data/README.md) 的 `Uint8List`。需要按文件名创建和读取归档时，使用 [zip](../zip/README.md) 或 [tar](../tar/README.md)。
 
 ## 压缩文本和文件
 
@@ -65,7 +65,15 @@ int main() {
 | `dictionary` | `null` | zlib 和裸流支持非空的 `Uint8List` 预置字典。两端应使用相同字节。gzip 不接受字典 |
 | `maxOutputBytes` | `67108864` | 解压默认最多 64 MiB。分块和多个 gzip 成员累计计数。设为 0 时只接受解压后为空的输入 |
 
-单次调用返回的 `Uint8List` 最多 512 MiB。处理更大的数据流时，请按需设置总上限，并分批传入和消费数据。
+单次调用返回的 `Uint8List` 最多 512 MiB。原生程序和解释器处理更大的数据流时，请按需设置总上限，并分批传入和消费数据。
+
+## WebAssembly
+
+在浏览器和独立 Wasm 中，`Zlib.crc32` 和 `Zlib.adler32` 直接扫描 `Uint8List` 的可见字节范围，支持增量校验。传入子视图无需复制整段输入，也不会把每个字节扩大为普通整数。见[偏移视图与增量校验测试](tests/checksum_views.candle)。
+
+使用 `--target web` 时自动选择 [Web 入口](zlib.web.candle)。[纯 Candle DEFLATE](web_deflate.candle) 能解码 stored、固定与动态 Huffman 块。编码时使用有限窗口的 LZ77 匹配和固定 Huffman 码，遇到不可压缩的数据可输出 stored 块。支持 zlib 字典、[多成员 gzip](gzip.candle)、CRC-32 与 Adler-32。相同输入在不同后端生成的字节及压缩率可能不同。
+
+[Web 分块接口](web_streams.candle) 在编码时缓存至 `flush` 或 `finish`，解码时保留压缩历史，在识别到完整同步标志或调用 `finish` 时解出数据并仅返回新增部分。完整性和尾部校验在 `finish` 完成。频繁刷新会增加解码时间，浏览器处理大文件时还要考虑压缩历史、完整输出和临时列表的内存开销。
 
 ## 增量和并行校验
 
@@ -87,8 +95,10 @@ print(continued == combined); // true
 在 SDK 根目录运行 [基础示例](examples/basic.candle)、[分块示例](examples/stream.candle) 或双后端互操作测试。
 
 ```powershell
-bin/candlec.exe run lib/zlib/examples/basic.candle --backend interpreter
-bin/candlec.exe build lib/zlib/examples/stream.candle --release -o build/zlib_stream.exe
+bin/candle.exe run lib/zlib/examples/basic.candle --backend interpreter
+bin/candle.exe run lib/zlib/tests/portable.candle
+bin/candle.exe build lib/zlib/tests/portable.candle --target web -o build/zlib-web
+bin/candle.exe build lib/zlib/examples/stream.candle --release -o build/zlib_stream.exe
 build/zlib_stream.exe
 python scripts/test-zlib.py
 python scripts/test-data-formats.py

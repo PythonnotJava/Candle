@@ -4,7 +4,11 @@
 
 **English** · [简体中文](README.zh-CN.md) · [Website](https://www.robot-shadow.cn/extend/candle/?lang=en) · [Try Candle](https://www.robot-shadow.cn/extend/candle/docs/?lang=en#hello) · [Windows x64 SDK](https://github.com/Spiritst/Candle/releases/latest/download/Candle-windows-x86_64.zip)
 
-Candle is a statically typed language for native applications and the web. Its compiler targets LLVM and WebAssembly. Use `parallel` for multicore work, expose documented functions as MCP tools, and share libraries as agent skills.
+Candle is a statically typed language for native, web and embedded applications. Use `parallel` for multicore work, expose documented functions as MCP tools, and share libraries as agent skills.
+
+## Embedded development
+
+[Open Candle Micro in your browser](https://www.robot-shadow.cn/extend/candle/micro/) to write, compile and simulate a program without installing the SDK. Select ESP32-C3 or STM32F103C6/C8 and use Web Serial in desktop Chrome or Edge to flash firmware and inspect serial output. Single stepping is available in the simulator. The Windows SDK also includes the [Micro command-line tools and examples](runtime/micro/README.md).
 
 ## Run a program
 

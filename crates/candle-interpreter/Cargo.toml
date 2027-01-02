@@ -12,6 +12,7 @@ candle-stdlib.workspace = true
 candle-xml.workspace = true
 candle-typed-data.workspace = true
 candle-zlib.workspace = true
+candle-crypto.workspace = true
 candle-wasm.workspace = true
 corosensei = "0.3.4"
 

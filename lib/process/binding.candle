@@ -1,0 +1,8 @@
+/// Return -1 if this host does not expose local process inspection.
+ellipsis int process_id();
+
+/// Read one process or all processes in a single native round trip.
+ellipsis String process_snapshot(int pid, int details);
+
+/// Check the kernel identity before querying liveness or applying an action.
+ellipsis int process_control(int pid, int created, int op, int value);

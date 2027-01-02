@@ -1,4 +1,64 @@
-# Panum 与 Parallel 原生基准
+# Panum 与 Parallel 基准
+
+## Web 定宽矩阵乘法
+
+在同一台机器的 Chromium 中运行 [packed_web.candle](packed_web.candle)，比较本地安装版 Candle 0.1.3 的单线程与 4 线程 Web 构建。下面是每批 8 次 256 × 256 矩阵乘法的耗时，单位为毫秒。每种配置先预热一批，再取 5 批的中位数。每次乘法分配输出，读取一个元素做抽样校验。计时不含浏览器启动、Wasm 编译和首次线程池初始化。
+
+| 输入 → 输出 | 1 线程 | 4 线程 | 加速比 |
+|---|---:|---:|---:|
+| Int8 → Int32 | 104 | 32 | 3.25× |
+| Float16 → Float32 | 235 | 72 | 3.26× |
+| Float32 → Float32 | 63 | 20 | 3.15× |
+| Float64 → Float64 | 72 | 24 | 3.00× |
+
+四线程构建包含页面主线程和 3 个实际参与计算的 Worker。两种构建中对应的抽样校验值均一致。64 × 64 的 Float32 小矩阵另测 128 次，耗时 15 和 9 毫秒。浏览器负载、CPU 调频和任务大小会影响结果。完整正确性检查见[边界与精度测试](../../lib/panum/tests/packed_kernel.candle)。
+
+在 SDK 根目录分别构建后，依次运行下方两条服务器命令，在同一浏览器打开对应地址。服务器默认启用跨源隔离。使用开发者工具查看 `Candle.threads`，若显示 1，请检查响应头和浏览器的共享内存支持。
+
+```powershell
+bin/candle.exe build benchmarks/panum/packed_web.candle --release --target web --threads 1 -o build/web1
+bin/candle.exe build benchmarks/panum/packed_web.candle --release --target web --threads 4 -o build/web4
+python scripts/serve-web.py build/web1 --port 8081
+python scripts/serve-web.py build/web4 --port 8084
+```
+
+## 定宽张量的单线程矩阵乘法
+
+在 Ryzen 7 5800H 上，三个程序使用相同的 256 × 256 矩阵，元素为 `(7*i + 3*j) % 11 - 5`。初始化和一次预热后，连续进行 32 次矩阵自乘、分配输出并对全部结果求和。每次求和应为 558，最后一列的累计校验值应为 17856。下表为五次进程运行的中位数，单位为每 32 轮所用毫秒。
+
+| 类型 | Candle 0.1.3 Release | Clang++ 18.1.8 | rustc 1.96.0 |
+|---|---:|---:|---:|
+| Int8 → Int32 | 20 | 25.96 | 20.86 |
+| Float16 → Float32 | 20 | 未测 | 未测 |
+| Float32 | 19 | 32.00 | 29.97 |
+| double | 35 | 72.21 | 68.63 |
+
+Candle 使用 `matmulFast`，其中浮点路径调用原生矩阵内核。C++ 和 Rust 对照均为编译器优化的 i-k-j 循环，未链接外部 BLAS。结果仅反映这些实现和输入规模，不适合作为语言整体速度排名。Candle 计时精度为 1 毫秒。
+
+在 `benchmarks/panum` 打开 PowerShell，确保新版 Candle、Clang++ 和 rustc 在 PATH 中。以下命令将所有输出和临时配置放入新目录。
+
+```powershell
+$work = New-Item -ItemType Directory -Path (Join-Path $env:TEMP ([guid]::NewGuid()))
+candle build packed.candle --release -o "$work\packed.exe"
+clang++ -O3 -march=native -ffp-contract=off -std=c++17 packed.cpp -o "$work\cpp.exe"
+rustc -O -C target-cpu=native packed.rs -o "$work\rust.exe"
+Push-Location $work
+$oldConfig = $env:CANDLE_CONFIG
+try {
+    $env:CANDLE_CONFIG = Join-Path $work 'candle.json'
+    '{"parallel":{"max_workers":1}}' | Set-Content -Encoding Ascii $env:CANDLE_CONFIG
+    1..5 | ForEach-Object {
+        .\packed.exe
+        .\cpp.exe
+        .\rust.exe
+    }
+} finally {
+    $env:CANDLE_CONFIG = $oldConfig
+    Pop-Location
+}
+```
+
+## Array<double> 与 Parallel
 
 在 Windows x64、AMD Ryzen 7 5800H（8 核 16 线程）上使用 Candle `--release`。表内为每次运算的毫秒中位数，越小越快。最后一列为新版 1 线程耗时除以新版 8 线程耗时，反映同一实现提高并行度的收益。
 

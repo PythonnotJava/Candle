@@ -1,0 +1,84 @@
+export { MapOps };
+
+/// Build keyed projections and combine maps. Key equality follows Candle Map.
+/// Each selector is called once per input element. No key iteration order is implied.
+final class MapOps<K, V> {
+    /// Group by key, preserving the input order within each bucket.
+    static Map<K, List<V>> groupBy(List<V> values, K Function(V) keyOf) {
+        Map<K, List<V>> groups = Map<K, List<V>>();
+        for (int i = 0; i < values.length; i++) {
+            V value = values[i];
+            K key = keyOf(value);
+            if (!groups.containsKey(key)) { groups[key] = []; }
+            List<V> bucket = groups[key];
+            bucket.add(value);
+        }
+        return groups;
+    }
+
+    /// Count by key without allocating a bucket for each group.
+    static Map<K, int> countBy(List<V> values, K Function(V) keyOf) {
+        Map<K, int> counts = Map<K, int>();
+        for (int i = 0; i < values.length; i++) {
+            K key = keyOf(values[i]);
+            counts[key] = counts.containsKey(key) ? counts[key] + 1 : 1;
+        }
+        return counts;
+    }
+
+    /// Index by key. A later value replaces an earlier one for the same key.
+    static Map<K, V> indexBy(List<V> values, K Function(V) keyOf) {
+        Map<K, V> result = Map<K, V>();
+        for (int i = 0; i < values.length; i++) {
+            V value = values[i];
+            result[keyOf(value)] = value;
+        }
+        return result;
+    }
+
+    /// Keep only the first value for each key in input order.
+    static List<V> distinctBy(List<V> values, K Function(V) keyOf) {
+        List<V> result = [];
+        Set<K> seen = Set<K>();
+        for (int i = 0; i < values.length; i++) {
+            V value = values[i];
+            if (seen.add(keyOf(value))) { result.add(value); }
+        }
+        return result;
+    }
+
+    /// Return the existing value, including null, or the caller's fallback.
+    static V getOrDefault(Map<K, V> values, K key, V fallback) {
+        return values.containsKey(key) ? values[key] : fallback;
+    }
+
+    /// Compute and insert a missing value. A failed factory leaves the key absent.
+    static V getOrPut(Map<K, V> values, K key, V Function(K) create) {
+        if (values.containsKey(key)) { return values[key]; }
+        V value = create(key);
+        values[key] = value;
+        return value;
+    }
+
+    /// Select entries into an independent map. Values are copied by reference.
+    static Map<K, V> where(Map<K, V> values, bool Function(K, V) keep) {
+        Map<K, V> result = Map<K, V>();
+        List<K> keys = values.keys;
+        for (int i = 0; i < keys.length; i++) {
+            K key = keys[i];
+            V value = values[key];
+            if (keep(key, value)) { result[key] = value; }
+        }
+        return result;
+    }
+
+    /// Build a fresh map, using right-hand values on key collisions.
+    static Map<K, V> merge(Map<K, V> left, Map<K, V> right) {
+        Map<K, V> result = Map<K, V>();
+        List<K> keys = left.keys;
+        for (int i = 0; i < keys.length; i++) { result[keys[i]] = left[keys[i]]; }
+        keys = right.keys;
+        for (int i = 0; i < keys.length; i++) { result[keys[i]] = right[keys[i]]; }
+        return result;
+    }
+}

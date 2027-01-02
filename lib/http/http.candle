@@ -1,3 +1,10 @@
+import http.server;
+// HttpResponse and the async HTTP helpers are compiler built-ins. Re-exporting their
+// declaration stubs would hide runtime methods such as response.header(name).
+export { HttpMethod, HttpRequest, HttpClient, HttpException, HttpFormatException,
+    HttpServer, HttpRouter, HttpContext, HttpServerRequest,
+    HttpServerResponse, HttpFields, HttpHeaders, HttpCookie, HttpPart, HttpProtocolError };
+
 /// 表示 HTTP 请求方法。
 final class HttpMethod inherit Object {
     /// GET 方法，用于读取资源。

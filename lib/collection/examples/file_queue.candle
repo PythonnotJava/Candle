@@ -1,0 +1,38 @@
+import collection;
+import path;
+import mime;
+
+/// Rank a queue of asset URLs by priority, then count the files of each type.
+/// Equal priorities are processed in the same order as the input.
+final class Asset {
+    String url;
+    int priority;
+    Asset(this.url, this.priority);
+}
+
+int byPriority(Asset a, Asset b) {
+    if (a.priority == b.priority) { return 0; }
+    return a.priority < b.priority ? -1 : 1;
+}
+String contentType(Asset item) => Mime.lookup(item.url);
+
+int main() {
+    String base = "https://example.org/gallery/index.html";
+    PriorityQueue<Asset> queue = PriorityQueue<Asset>(byPriority);
+    queue.enqueue(Asset(Path.url.resolve(base, "photo.jpg?size=2"), 2));
+    queue.enqueue(Asset(Path.url.resolve(base, "../app.candle"), 1));
+    queue.enqueue(Asset(Path.url.resolve(base, "cover.jpeg"), 2));
+
+    List<Asset> assets = queue.toList();
+    Map<String, int> totals = MapOps<String, Asset>.countBy(assets, contentType);
+    List<List<Asset>> batches = ListOps<Asset>.chunked(assets, 2);
+    for (int i = 0; i < batches.length; i++) {
+        List<Asset> batch = batches[i];
+        for (int j = 0; j < batch.length; j++) {
+            Asset item = batch[j];
+            String media = contentType(item);
+            print(Path.url.basename(item.url) + "  " + media + "  " + totals[media].toString());
+        }
+    }
+    return 0;
+}

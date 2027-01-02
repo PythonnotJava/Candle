@@ -1,3 +1,5 @@
+import process.info;
+
 /// 标准库：子进程。
 ///
 /// 跑一个命令并收 stdout / stderr / 退出码。`exec` 不带 shell（参数分开传，
@@ -16,6 +18,28 @@ class ExecResult {
 }
 
 class Process {
+    /// Whether this host exposes process snapshots. False in browsers.
+    static bool supported() => ProcessSnapshot.currentId() >= 0;
+
+    /// PID of the current host or -1 on unsupported targets.
+    static int id() => ProcessSnapshot.currentId();
+
+    /// Capture all visible processes, retaining per-row and snapshot error codes.
+    static ProcessSnapshot snapshot({bool details = false}) {
+        return ProcessSnapshot.capture(-1, details);
+    }
+
+    /// Lightweight enumeration. Request details only for paths and account data.
+    static List<ProcessInfo> list({bool details = false}) {
+        return ProcessSnapshot.capture(-1, details).rows;
+    }
+
+    /// Look up one PID. Detailed results may contain sensitive command lines.
+    static ProcessInfo? find(int pid, {bool details = true}) {
+        if (pid < 0) { return null; }
+        return ProcessSnapshot.capture(pid, details).find(pid);
+    }
+
     /// 跑命令（不设超时）。返回退出码。
     ///
     /// `args` 列表会按原样作为 argv（不含程序名本身）。

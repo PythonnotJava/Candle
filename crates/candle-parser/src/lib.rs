@@ -429,6 +429,35 @@ mod tests {
     }
 
     #[test]
+    fn scientific_notation_is_a_double_including_subnormals() {
+        for (source, expected) in [
+            ("1e100", 1e100_f64),
+            ("2E+3", 2000.0),
+            ("1.2e-6", 0.0000012),
+            ("1_0.5_0E-0_1", 1.05),
+            ("5e-324", f64::from_bits(1)),
+            ("0e-9999", 0.0),
+            ("1.7976931348623157e308", f64::MAX),
+        ] {
+            let lexed = lex(FileId(0), source);
+            assert!(lexed.diagnostics.is_empty(), "{source}");
+            let mut parser = Parser::new(source, &lexed.tokens);
+            let Some(Expression::Float { value, .. }) = parser.parse_expression() else {
+                panic!("expected float for {source}");
+            };
+            assert_eq!(value.to_bits(), expected.to_bits(), "{source}");
+        }
+    }
+
+    #[test]
+    fn scientific_literals_outside_double_range_are_rejected() {
+        for literal in ["1e309", "1.8E+308", "1.0e-400"] {
+            let parsed = parse_source(&format!("double value() => {literal};"));
+            assert!(parsed.diagnostics.iter().any(|d| d.code == Some("P0061")), "{literal}");
+        }
+    }
+
+    #[test]
     fn tool_annotations_preserve_docs_named_options_and_function_spans() {
         let parsed = parse_source(concat!(
             "/// Calculate cost.\n@register(name: \"cost\", timeout: 2000)\n",
@@ -701,13 +730,16 @@ sync* int statements(Stream<int> stream) {
         }
     }
 
+    // Includes the package metadata reader in grammar_template/pkgs/main.candle.
+    const GRAMMAR_TEMPLATE_COUNT: usize = 47;
+
     #[test]
     fn production_parser_handles_all_grammar_templates() {
         let root = repo_dir("../../grammar_template");
         let mut files = Vec::new();
         collect_candle_files(&root, &mut files);
         files.sort();
-        assert_eq!(files.len(), 46);
+        assert_eq!(files.len(), GRAMMAR_TEMPLATE_COUNT);
         for path in files {
             let source = fs::read_to_string(&path).expect("read grammar template");
             let lexed = lex(FileId(0), &source);
@@ -761,7 +793,7 @@ sync* int statements(Stream<int> stream) {
         files.sort();
         assert_eq!(
             files.len(),
-            46,
+            GRAMMAR_TEMPLATE_COUNT,
             "grammar template count changed; review the new/removed templates and update this regression baseline"
         );
         let mut failures = Vec::new();

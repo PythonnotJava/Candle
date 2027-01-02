@@ -1,4 +1,5 @@
 import typed_data;
+import mime;
 import web.bytes;
 import web.dom;
 import web.native;
@@ -48,7 +49,9 @@ final class WebFiles {
     }
 
     /// Request a download. Call from a user action, such as a button click.
-    static void download(String name, Uint8List data, {String contentType = "application/octet-stream"}) {
-        cweb_download(name, contentType, data.buffer.storage, data.offsetInBytes, data.length);
+    /// An omitted type is inferred from the file name. Explicit types always win.
+    static void download(String name, Uint8List data, {String contentType = ""}) {
+        String media = contentType.isEmpty ? Mime.lookup(name, literal: true) : contentType;
+        cweb_download(name, media, data.buffer.storage, data.offsetInBytes, data.length);
     }
 }

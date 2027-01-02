@@ -1,0 +1,33 @@
+/// Exercise row tails, column tails and boundaries between worker partitions.
+void checkMatrix(int rows, int inner, int cols) {
+    Array<double> a = Array<double>.zeros([rows,inner]);
+    Array<double> b = Array<double>.zeros([inner,cols]);
+    for (int i=0; i<rows*inner; i++) { a._set_flat(i, (i%11-5)*0.25); }
+    for (int j=0; j<inner*cols; j++) { b._set_flat(j, (j%7-3)*0.5); }
+    Array<double> result = a.matmul(b);
+    Array<double> fast = a.matmulFast(b);
+    if (result.size != rows*cols) { throw StateError("Incorrect shape"); }
+    for (int i=0; i<rows; i++) {
+        for (int j=0; j<cols; j++) {
+            double value = 0.0;
+            for (int k=0; k<inner; k++) {
+                value += ((i*inner+k)%11-5)*0.25 * (((k*cols+j)%7-3)*0.5);
+            }
+            if (result._get_flat(i*cols+j) != value || fast._get_flat(i*cols+j) != value) {
+                throw StateError("Incorrect matrix product");
+            }
+        }
+    }
+}
+
+int main() {
+    checkMatrix(1,11,1);
+    checkMatrix(2,9,3);
+    checkMatrix(3,0,5);
+    checkMatrix(3,7,0);
+    checkMatrix(0,7,2);
+    checkMatrix(5,8,64);
+    checkMatrix(33,17,131);
+    print("Dense tile checks passed");
+    return 0;
+}

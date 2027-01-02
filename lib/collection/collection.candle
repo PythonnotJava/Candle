@@ -1,3 +1,9 @@
+import collection.algorithms;
+import collection.mapping;
+import collection.structures;
+
+export { Collection, ListOps, ListOrder, MapOps, Deque, Queue, Stack, PriorityQueue };
+
 /// 表示具有有限长度的 `T` 元素集合。
 ///
 /// `T` 是集合中的元素类型。

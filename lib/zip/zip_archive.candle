@@ -435,8 +435,8 @@ final class ZipArchive {
     /// Return verified bytes without widening the decoded data into a List<int>.
     Uint8List readPacked(String name) => this.readPackedEntry(this.entryChecked(name));
 
-    /// Verify the local header, output length and CRC before returning a packed result.
-    Uint8List readPackedEntry(ZipEntry entry) {
+    /// Validate local metadata before either decoding or copying a compressed payload.
+    private int payloadOffset(ZipEntry entry) {
         if (entry == null) { throw ZipError("ZIP entry cannot be null"); }
         if (entry.isEncrypted() || entry.isStrongEncrypted()) {
             throw ZipError("encrypted ZIP entries are not supported: " + entry.name);
@@ -499,7 +499,24 @@ final class ZipArchive {
         if (entry.compressionMethod == 0 && entry.compressedSize != entry.uncompressedSize) {
             throw ZipError("stored ZIP entry sizes differ: " + entry.name);
         }
-        Uint8List packed = Uint8List.fromList(Bytes.slice(this.data, dataOffset, dataOffset + entry.compressedSize));
+        return dataOffset;
+    }
+
+    /// Copy a stored or deflated payload without inflating it or verifying the decoded CRC.
+    List<int> compressedEntry(ZipEntry entry) {
+        int start = this.payloadOffset(entry);
+        return Bytes.slice(this.data, start, start + entry.compressedSize);
+    }
+
+    /// Copy the original local extra fields, which can differ from the central fields.
+    List<int> localExtra(ZipEntry entry) {
+        int start = this.payloadOffset(entry);
+        return Bytes.slice(this.data, entry.localHeaderOffset + 30 + entry.nameLength, start);
+    }
+
+    /// Verify the local header, output length and CRC before returning a packed result.
+    Uint8List readPackedEntry(ZipEntry entry) {
+        Uint8List packed = Uint8List.fromList(this.compressedEntry(entry));
         Uint8List output = packed;
         if (entry.compressionMethod == 8) {
             int limit = this.maxOutput;

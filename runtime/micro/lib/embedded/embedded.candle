@@ -1,0 +1,43 @@
+/// Clock and console APIs are independent of board pin numbering.
+ellipsis int cm_micros();
+ellipsis void cm_delay_us(int us);
+ellipsis int cm_pool_high_water();
+ellipsis int cm_gc_count();
+ellipsis int cm_pool_size();
+ellipsis int cm_uart_read(int timeoutMs);
+ellipsis void cm_uart_write(int code);
+ellipsis int cm_pin_mode(int pin, int mode);
+ellipsis int cm_digital_write(int pin, bool high);
+ellipsis int cm_digital_read(int pin);
+ellipsis int cm_pwm(int pin, int hz, int duty, int channel);
+
+/// Monotonic elapsed time. The blocking delay is intended for synchronous code.
+int micros() => cm_micros();
+int millis() => cm_micros() ~/ 1000;
+void delayMs(int ms) { if (ms > 0) { cm_delay_us(ms * 1000); } }
+void delayUs(int us) { cm_delay_us(us); }
+
+final class Micro {
+    static int poolSize() => cm_pool_size();
+    static int poolHighWater() => cm_pool_high_water();
+    static int collections() => cm_gc_count();
+}
+
+/// Serial console. Read returns a byte, -1 on timeout or -2 on driver failure.
+final class Serial {
+    static int read({int timeout = 0}) => cm_uart_read(timeout);
+    static void write(int value) { cm_uart_write(value); }
+}
+
+/// Pin numbers are assigned by the platform. All operations return driver status.
+final class Gpio {
+    static final int input = 0;
+    static final int output = 1;
+    static final int pullUp = 2;
+    static final int pullDown = 3;
+    static int mode(int pin, int mode) => cm_pin_mode(pin, mode);
+    static int write(int pin, bool high) => cm_digital_write(pin, high);
+    static int read(int pin) => cm_digital_read(pin);
+    static int pwm(int pin, int hz, int duty, {int channel = 0}) => cm_pwm(pin, hz, duty, channel);
+}
+export { Micro, Serial, Gpio, micros, millis, delayMs, delayUs };

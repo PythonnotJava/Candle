@@ -1,0 +1,54 @@
+import concurrent;
+
+void ensure(bool ok, String why) {
+    if (!ok) { throw StateError(why); }
+}
+
+int failTask() { throw StateError("expected failure"); }
+
+Future<int> main() async {
+    TaskPool<int> pool = TaskPool<int>(workers: 4);
+    int errors = 0;
+    try { pool.start(sliceMs: -1); } catch (RangeError error) { errors++; }
+    try { pool.start(maxPerSlice: -1); } catch (RangeError error) { errors++; }
+    ensure(errors == 2 && !pool.isBusy(), "invalid arguments leave pool idle");
+
+    AtomicInt visited = AtomicInt(0);
+    for (int i = 0; i < 48; i++) {
+        pool.submit(lambda () => visited.fetchAdd(1));
+    }
+    Future<int> batch = pool.start(sliceMs: 0, maxPerSlice: 3);
+    try { pool.start(); } catch (StateError error) { errors++; }
+    try { pool.submit(lambda () => 7); } catch (StateError error) { errors++; }
+    ensure(errors == 4 && pool.isBusy(), "gate remains closed between turns");
+    await Future.delayed(Duration());
+    ensure(pool.finished() == visited.load(), "published progress");
+    int cancelled = pool.cancelPending();
+    int finished = await batch;
+    ensure(finished == pool.finished(), "batch progress");
+    ensure(finished == visited.load() && finished + cancelled == 48, "accounting");
+    ensure(finished > 0 && finished < 48 && finished % 3 == 0, "timer interleaves with slices");
+    ensure(!pool.isBusy() && pool.pending() == 0 && pool.running() == 0, "cancellation cleanup");
+    List<TaskHandle<int>> handles = [];
+    for (int j = 0; j < 61; j++) {
+        int number = j;
+        TaskHandle<int> h = pool.submit(lambda () => number * number);
+        if (j % 4 == 0) { h.cancel(); }
+        handles.add(h);
+    }
+    TaskHandle<int> failure = pool.submit(failTask);
+    TaskHandle<int> finalJob = pool.submit(lambda () => 42);
+    int count = await pool.start(maxPerSlice: 5);
+    ensure(count == 47 && pool.finished() == 47 && failure.failed() && finalJob.result() == 42, "partial tail and failure isolation");
+    for (int index = 0; index < handles.length; index++) {
+        if (index % 4 == 0) { ensure(handles[index].cancelled(), "cancelled"); }
+        else { ensure(handles[index].result() == index * index, "no skipped slot"); }
+    }
+    pool.submit(lambda () => 11);
+    int unsliced = await pool.start(sliceMs: 0);
+    ensure(unsliced == 1, "single uninterrupted batch");
+    int empty = await pool.start();
+    ensure(empty == 0 && pool.finished() == 0 && pool.shutdown() == 0, "empty");
+    print("TaskPool slice checks passed");
+    return 0;
+}

@@ -7,32 +7,48 @@
 ```text
 lib/
 ├── core/          Object、Type、String 与 Prelude 全局函数
-├── collection/    Iterable、Iterator、Collection、List、Set、Map
-├── typed_data/   定长数值列表、二进制视图与向量
+├── collection/    基础集合、泛型队列、栈、排序与分组工具
+├── path/          Windows、POSIX 与 URL 路径处理
+├── mime/          文件类型查询、文件头识别与媒体类型解析
+├── typed_data/   定宽标量、紧凑列表、二进制视图与向量
 ├── csv/          表格读写
 ├── toml/         TOML 配置读写
 ├── yaml/         YAML 文档读写
 ├── html/         HTML 片段、属性、元素与实体解析
 ├── xml/          文档树、事件流与路径查询
 ├── zlib/         二进制压缩、解压与校验
-├── zip/          ZIP 与 ZIP64 归档读取
+├── zip/          ZIP 与 ZIP64 读写、增删条目和修改归档
+├── tar/          TAR、USTAR、PAX 和 TAR.GZ 读写
+├── crypto/       摘要、消息认证、密钥派生、认证加密和签名
 ├── web/          浏览器 DOM、Canvas、Fetch、存储与事件
 ├── wasm/         WebAssembly 模块、运行实例、线性内存与宿主函数
 ├── io/            文件与流
+├── system/        操作系统信息、CPU、内存、磁盘、网卡和后台采样
+├── process/       进程快照、父子关系、资源统计与实例管理
 ├── cli/           命令行参数、子命令、帮助和终端输入输出
-├── concurrent/    Future、Stream、Task 与 parallel 支撑 API
+├── concurrent/    Future、Stream、TaskPool、AsyncTaskPool 与 parallel 支撑 API
 ├── panum/         多维数组、统计、线性代数、频谱与随机采样
 ├── net/           Socket、ServerSocket、UdpSocket 与 WebSocket
-└── http/          HTTP 客户端请求、响应与异常 API
+└── http/          HTTP 客户端和 HTTP/1.x 服务端、路由、上传、静态文件与 SSE
 ```
 
 常用的类型和扩展由编译器随 Prelude 自动加载，无需 `import`。
+
+`import system;` 提供[系统信息与后台采样](system/README.md)。`import process;` 提供[进程快照与管理](process/README.md)。两者均独立于第三方库。原有的 `Process.exec` 等调用仍可直接使用。
+
+`import collection;` 提供[泛型容器与算法](collection/README.md)，包括双端队列、稳定优先队列、二分查找、滑动窗口和按键分组。
+
+`import path;` 提供 [Windows、POSIX 和 URL 路径操作](path/README.md)。`import mime;` 提供[扩展名查询、文件头识别和 Content-Type 解析](mime/README.md)。[文件队列示例](collection/examples/file_queue.candle) 演示这三个库的组合用法。
+
+`import crypto;` 提供基于 `Uint8List` 的[密码学接口](crypto/README.md)。[加密归档示例](crypto/examples/sealed_archive.candle) 组合了 ZIP、AES-GCM 和 TAR.GZ，支持原生、解释器和浏览器。
 
 `import cli;` 提供 [Cli、CliResult 和 Console](cli/README.md)，支持子命令、类型校验、自动帮助、管道和交互式提示。
 
 用 `import html;` 加载 [HTML 片段解析器](html/README.md)，读取标签、属性、实体和文本节点。
 
 网络库按需导入。`import net.socket;` 提供 [TCP 和 UDP](net/README.md)，`import net.websocket;` 提供 [WebSocket 客户端和服务端](net/WEBSOCKET.md)。两个模块可一起使用。
+
+`import http;` 提供 [HTTP 服务端](http/README.md)，支持路径参数、中间件、表单和文件上传、静态目录、分块传输及 SSE。只需要服务端时也可以用 `import http.server;`。
 
 ## 字符串、数值和集合
 
@@ -81,7 +97,7 @@ int main() {
 | `Encode` | `core/encode_ext.candle` | base64 / base64url / hex / url / urlPath / query / sha256 / sha1 / hmac / uuid / 随机数 / gzip |
 | `Time` / `DateTime` | `core/time_ext.candle` | epoch 毫秒 ↔ 年月日、格式化、ISO-8601 解析、时长文本 |
 | `Regex` / `RegexMatch` | `core/regex_ext.candle` | matches / find / findAll / replaceAll / replaceFirst / split / count（模式缓存） |
-| `Process` / `ExecResult` / `CancelToken` | `core/process_ext.candle` | exec / execTimeout / **execEnv（环境变量 + 取消令牌）** / spawn / kill |
+| `Process` / `ExecResult` / `CancelToken` | `core/process_ext.candle` | exec / execTimeout / execEnv（环境变量 + 取消令牌）以及进程快照入口 |
 | `HttpStream` / `Http` | `core/http_ext.candle` | SSE 流式（poll/done/stop/status）、一次性 GET/POST（可设 header、**默认 60s 超时**）、`getTimeout` / `postTimeout`、`postJson`、`getRetry` / `postRetry` |
 | `Config` / `Transcript` / `Secrets` / `AppDir` | `core/persist_ext.candle` | JSON 配置、JSONL 会话记录、凭据（env → secrets.json）、用户目录 |
 | `Log` / `Diff` / `MsgQueue` / `Tokens` | `core/agent_ext.candle` | 分级日志、统一 diff、消息通道、token 估算与截断 |
@@ -192,7 +208,11 @@ int main() {
 
 原生后端读取 `candle.json` 的 `parallel.max_workers`，也可通过 `CANDLE_CONFIG` 指定文件。0 表示使用系统报告的可用并行度。Panum 和 Parallel 在已有工作线程内直接执行内层计算。解释器按下标顺序执行。详见[完整示例](../examples/stdlib_parallel.candle)、[调度规则](../spec/PARALLEL_1.md)和[实测数据](../benchmarks/panum/README.md)。
 
+需要限制任务数量、取消排队任务或分开收集结果时，可使用 [TaskPool 和 AsyncTaskPool](concurrent/README.md)。`import concurrent;` 后即可创建 CPU 任务池或异步 I/O 任务池。
+
 ## Panum 数值数组
+
+[定宽标量](typed_data/README.md)可以作为张量元素类型。`Array<Int8>` 每个元素使用 1 字节，`Array<Float16>` 和 `Array<BFloat16>` 每个元素使用 2 字节。矩阵乘法分别返回 `Array<Int32>` 和 `Array<Float32>`。
 
 [Panum](panum/README.md) 中的 `Array<double>` 可直接使用。可用 `import panum;` 加载全部模块，或单独导入 `panum.stats`、`panum.linalg`、`panum.fft` 和 `panum.random`。大数组的四则运算、点积、方差、矩阵乘法和转置会自动选择并行路径，`parallelMap` 与 `parallelReduce` 接受自定义回调。
 
@@ -217,7 +237,8 @@ int main() {
 | [yaml](yaml/README.md) | YAML 1.2 核心模式子集，支持多文档、锚点和别名 |
 | [xml](xml/README.md) | 文档树、路径查询、流式读取与写出 |
 | [zlib](zlib/README.md) | zlib、gzip 和裸 DEFLATE，支持分块、字典、CRC-32 和 Adler-32 |
-| [zip](zip/README.md) | ZIP 与 ZIP64 目录、元数据和条目解压 |
+| [zip](zip/README.md) | 创建、编辑和读取 ZIP 与 ZIP64，支持存储和 DEFLATE 压缩 |
+| [tar](tar/README.md) | V7、USTAR、PAX 和 gzip 包装的 TAR 归档 |
 
 可直接使用 `import csv;` 等简写。原有的 `import csv.csv;` 和 `import yaml.yaml;` 等写法仍然可用。上述模块无需配置 `CANDLE_LIB`。
 

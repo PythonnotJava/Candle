@@ -1,0 +1,35 @@
+import embedded;
+
+/// A board-independent interactive monitor. No GPIO is driven on boot.
+int fibonacci(int n) {
+    int a = 0;
+    int b = 1;
+    for (int i = 0; i < n; i++) {
+        int sum = a + b;
+        a = b;
+        b = sum;
+    }
+    return a;
+}
+
+void help() {
+    print("Candle Micro | serial console");
+    print("p ping    t uptime    f fibonacci    m memory    ? help");
+}
+
+int main() {
+    help();
+    when (true) {
+        int key = Serial.read(timeout: 250);
+        if (key == 112) { print("pong"); }
+        else if (key == 116) { print(f"uptime {millis()} ms"); }
+        else if (key == 102) { print(f"fib(20) = {fibonacci(20)}"); }
+        else if (key == 109) {
+            print(f"pool {Micro.poolHighWater()} / {Micro.poolSize()} B | collections {Micro.collections()}");
+        }
+        else if (key == 63) { help(); }
+        else if (key >= 32 && key < 127) { Serial.write(key); Serial.write(10); }
+        else if (key == -2) { return 2; }
+    }
+    return 0;
+}

@@ -1,0 +1,237 @@
+/// Dynamic double-ended queues, FIFO queues, stacks and stable binary heaps.
+/// All instances are mutable. Synchronize access when sharing with parallel workers.
+export { Deque, Queue, Stack, PriorityQueue };
+
+/// A vacant slot is null. A populated slot can itself contain a nullable T.
+final class DequeSlot<T> {
+    final T value;
+    DequeSlot(this.value);
+}
+
+/// A circular buffer with amortized constant-time insertion at both ends.
+/// Popped values are released immediately. Use clear() to release the buffer too.
+final class Deque<T> {
+    private List<DequeSlot<T>?> slots = [];
+    private int head = 0;
+    private int count = 0;
+
+    int length() => this.count;
+    bool isEmpty() => this.count == 0;
+
+    /// The capacity is zero or a power of two, so wrapping needs no division.
+    private int position(int i) => (this.head + i) & (this.slots.length - 1);
+
+    private void ensureSpace() {
+        if (this.count < this.slots.length) { return; }
+        int capacity = this.count == 0 ? 8 : this.count * 2;
+        List<DequeSlot<T>?> next = [];
+        for (int i = 0; i < this.count; i++) { next.add(this.slots[this.position(i)]); }
+        when (next.length < capacity) { next.add(null); }
+        this.slots = next;
+        this.head = 0;
+    }
+
+    /// Insert before the current first item.
+    void addFirst(T value) {
+        this.ensureSpace();
+        this.head = this.position(-1);
+        this.slots[this.head] = DequeSlot<T>(value);
+        this.count++;
+    }
+
+    /// Insert after the current last item.
+    void addLast(T value) {
+        this.ensureSpace();
+        this.slots[this.position(this.count)] = DequeSlot<T>(value);
+        this.count++;
+    }
+
+    /// Append items in list order.
+    void addAll(List<T> values) {
+        for (int i = 0; i < values.length; i++) { this.addLast(values[i]); }
+    }
+
+    /// Read a zero-based position from the front in constant time.
+    T at(int index) {
+        if (index < 0 || index >= this.count) { throw RangeError("Deque index out of range"); }
+        return this.slots[this.position(index)]!.value;
+    }
+
+    /// Read the front item without removing it. Throws StateError if empty.
+    T first() {
+        if (this.count == 0) { throw StateError("Cannot read an empty deque"); }
+        return this.slots[this.head]!.value;
+    }
+
+    /// Read the back item without removing it. Throws StateError if empty.
+    T last() {
+        if (this.count == 0) { throw StateError("Cannot read an empty deque"); }
+        return this.slots[this.position(this.count - 1)]!.value;
+    }
+
+    /// Remove and return the front item. Throws StateError if empty.
+    T removeFirst() {
+        T value = this.first();
+        this.slots[this.head] = null;
+        this.head = this.position(1);
+        this.count--;
+        return value;
+    }
+
+    /// Remove and return the back item. Throws StateError if empty.
+    T removeLast() {
+        T value = this.last();
+        this.count--;
+        this.slots[this.position(this.count)] = null;
+        return value;
+    }
+
+    /// A shallow snapshot from front to back.
+    List<T> toList() {
+        List<T> result = [];
+        for (int i = 0; i < this.count; i++) { result.add(this.at(i)); }
+        return result;
+    }
+
+    /// Remove all entries and free the reserved slots.
+    void clear() {
+        this.slots = [];
+        this.count = 0;
+        this.head = 0;
+    }
+}
+
+/// First-in, first-out queue. Reading or removing from an empty queue throws StateError.
+final class Queue<T> {
+    private Deque<T> items = Deque<T>();
+
+    int length() => this.items.length();
+    bool isEmpty() => this.items.isEmpty();
+    void enqueue(T value) { this.items.addLast(value); }
+    void enqueueAll(List<T> values) { this.items.addAll(values); }
+    T peek() => this.items.first();
+    T dequeue() => this.items.removeFirst();
+    /// Returns a shallow snapshot in dequeue order.
+    List<T> toList() => this.items.toList();
+    void clear() { this.items.clear(); }
+}
+
+/// Last-in, first-out stack. Reading or removing from an empty stack throws StateError.
+final class Stack<T> {
+    private Deque<T> items = Deque<T>();
+
+    int length() => this.items.length();
+    bool isEmpty() => this.items.isEmpty();
+    void push(T value) { this.items.addLast(value); }
+    void pushAll(List<T> values) { this.items.addAll(values); }
+    T peek() => this.items.last();
+    T pop() => this.items.removeLast();
+    /// Returns a shallow snapshot in pop order, starting at the top.
+    List<T> toList() {
+        List<T> result = [];
+        for (int i = this.items.length() - 1; i >= 0; i--) { result.add(this.items.at(i)); }
+        return result;
+    }
+    void clear() { this.items.clear(); }
+}
+
+/// Store insertion order separately so equal priorities are served FIFO.
+final class PrioritySlot<T> {
+    final T value;
+    final int sequence;
+    PrioritySlot(this.value, this.sequence);
+}
+
+/// A stable priority queue with O(1) peek and O(log n) enqueue and dequeue.
+/// compare(a, b) < 0 means a should be dequeued first. The comparator must
+/// provide a consistent ordering and must not mutate the queue or its priorities.
+final class PriorityQueue<T> {
+    private final int Function(T, T) compare;
+    // One-based heap. The two children of node k have indices 2k and 2k + 1.
+    private List<PrioritySlot<T>?> heap = [null];
+    private int count = 0;
+    private int nextSequence = 0;
+
+    PriorityQueue(this.compare);
+
+    int length() => this.count;
+    bool isEmpty() => this.count == 0;
+
+    private bool before(PrioritySlot<T> a, PrioritySlot<T> b) {
+        int Function(T, T) order = this.compare;
+        int result = order(a.value, b.value);
+        return result < 0 || (result == 0 && a.sequence < b.sequence);
+    }
+
+    /// Find the destination before mutating the heap, so comparator errors
+    /// do not leave partially shifted entries behind.
+    void enqueue(T value) {
+        PrioritySlot<T> entry = PrioritySlot<T>(value, this.nextSequence);
+        int target = this.count + 1;
+        when (target > 1 && this.before(entry, this.heap[target >> 1]!)) { target = target >> 1; }
+        int index = this.count + 1;
+        if (index == this.heap.length) { this.heap.add(null); }
+        when (index > target) {
+            this.heap[index] = this.heap[index >> 1];
+            index = index >> 1;
+        }
+        this.heap[target] = entry;
+        this.nextSequence++;
+        this.count++;
+    }
+
+    /// Read the next item. Throws StateError if empty.
+    T peek() {
+        if (this.count == 0) { throw StateError("Cannot read an empty priority queue"); }
+        return this.heap[1]!.value;
+    }
+
+    /// Remove the next item. Throws StateError if empty.
+    T dequeue() {
+        T value = this.peek();
+        PrioritySlot<T> tail = this.heap[this.count]!;
+        int target = 1;
+        int bit = 1;
+        // Exclude the tail from both child comparisons. Do all comparisons
+        // first, as in enqueue, before changing the heap.
+        when (target * 2 < this.count) {
+            int child = target * 2;
+            if (child + 1 < this.count && this.before(this.heap[child + 1]!, this.heap[child]!)) {
+                child++;
+            }
+            if (!this.before(this.heap[child]!, tail)) { break; }
+            target = child;
+            bit = bit << 1;
+        }
+        // In a one-based heap the bits below the leading 1 of target encode
+        // the path from the root: 0 goes left and 1 goes right.
+        int index = 1;
+        when (bit > 1) {
+            bit = bit >> 1;
+            int child = index * 2 + ((target & bit) == 0 ? 0 : 1);
+            this.heap[index] = this.heap[child];
+            index = child;
+        }
+        this.heap[target] = tail;
+        this.heap[this.count] = null;
+        this.count--;
+        if (this.count == 0) { this.nextSequence = 0; }
+        return value;
+    }
+
+    /// A non-destructive snapshot in priority order. O(n log n) time, O(n) extra space.
+    List<T> toList() {
+        PriorityQueue<T> copy = PriorityQueue<T>(this.compare);
+        for (int i = 1; i <= this.count; i++) { copy.heap.add(this.heap[i]); }
+        copy.count = this.count;
+        List<T> result = [];
+        when (!copy.isEmpty()) { result.add(copy.dequeue()); }
+        return result;
+    }
+
+    void clear() {
+        this.heap = [null];
+        this.count = 0;
+        this.nextSequence = 0;
+    }
+}

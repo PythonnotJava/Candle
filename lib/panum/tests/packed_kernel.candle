@@ -1,0 +1,124 @@
+import typed_data;
+import panum;
+
+void verify(bool ok, String message) {
+    if (!ok) { throw StateError(message); }
+}
+
+/// Exercise input views, byte-exact transpose, row stride, ownership, and
+/// explicitly widened product results, including alignment at a nonzero offset.
+void testViews() {
+    Uint8List raw = Uint8List(48);
+    raw.fillRange(0, raw.length, 165);
+    Array<Int16> left = Array<Int16>.view(Uint8List.sublistView(raw, start: 2, end: 14), [2, 3]);
+    Array<Int16> right = Array<Int16>.view(Uint8List.sublistView(raw, start: 16, end: 28), [3, 2]);
+    for (int i = 0; i < 6; i++) {
+        left.setFlat(i, Int16(i-2));
+        right.setFlat(i, Int16(i+2));
+    }
+    Array<Int16> c = left.matmul(right);
+    verify(c.getFlat(0) == -8 && c.getFlat(1) == -11 && c.getFlat(2) == 28 && c.getFlat(3) == 34, "two offset views");
+    verify(left.sum() == 3 && left.dot(left) == 19 && left.add(left).sum() == 6, "offset reductions");
+    Array<Int16> tr = left.transpose();
+    verify(tr.getFlat(1) == 1 && tr.getFlat(2) == -1 && tr.getFlat(5) == 3, "offset transpose");
+    tr.setFlat(0, 0);
+    verify(left.getFlat(0) == -2 && raw[0] == 165 && raw[15] == 165 && raw[28] == 165, "input isolation");
+    Uint32List bits = Uint32List.fromList([0, 2147483648, 2143289345, 1, 4294967295, 7, 11, 19]);
+    Array<Float32> f = Array<Float32>.view(Uint8List.sublistView(bits, start: 1, end: 7), [2, 3]);
+    Uint8List back = f.transpose().transpose().asBytes();
+    for (int i = 0; i < back.length; i++) {
+        verify(back[i] == f.asBytes()[i], "transpose lost signed zero, subnormal or NaN payload");
+    }
+    verify(Array<Int8>.zeros([0, 7]).transpose().shape[0] == 7, "zero rows");
+    verify(Array<Int8>.zeros([4, 0]).matmul(Array<Int8>.zeros([0, 5])).sum() == 0, "zero inner");
+}
+
+/// Reject an overflow at the exact multiplication or intermediate addition.
+/// In particular a later cancellation must not hide an invalid partial sum.
+void testRanges() {
+    int errors = 0;
+    try { Array<Int16>.fromList([200, 200]).dot(Array<Int16>.fromList([200, -200])); }
+    catch (MathRangeError e) { errors++; }
+    try { Array<Int32>.fromList([2147483647, 1, -1]).dot(Array<Int32>.ones([3])); }
+    catch (MathRangeError e) { errors++; }
+    Array<Uint32> wide = Array<Uint32>.full([2], 4294967295);
+    try { wide.mul(wide); } catch (MathRangeError e) { errors++; }
+    try { wide.dot(wide); } catch (MathRangeError e) { errors++; }
+    try { Array<Int64>.fromList([9223372036854775807, 1]).sum(); } catch (MathRangeError e) { errors++; }
+    try { Array<Uint64>.fromList([-1, 1]).sum(); } catch (MathRangeError e) { errors++; }
+    try { Array<Uint64>.fromList([-1]).dot(Array<Uint64>.fromList([2])); } catch (MathRangeError e) { errors++; }
+    try { Array<Int8>.ones([5]).div(Array<Int8>.zeros([5])); } catch (MathRangeError e) { errors++; }
+    try { Array<Int8>.full([3], 127).add(Array<Int8>.ones([3])); } catch (MathRangeError e) { errors++; }
+    verify(errors == 9 && wide.sum() == 8589934590, "checked integer arithmetic");
+    verify(Array<Uint8>.full([2], 255).dot(Array<Uint8>.full([2], 255)) == 130050, "Uint8 widening");
+    verify(Array<Uint16>.fromList([255]).dot(Array<Uint16>.fromList([255])) == 65025, "Uint16");
+    verify(Array<Int8>.full([3], -128).dot(Array<Int8>.full([3], -128)) == 49152, "Int8 widening");
+}
+
+/// Check f32 round-to-nearest at each arithmetic step. Reassociating or
+/// accumulating in f64 would incorrectly produce 1.0 in the first test.
+void testFloats() {
+    Array<Float32> f = Array<Float32>.fromList([16777216.0, 1.0, -16777216.0], shape: [1, 3]);
+    verify(f.sum() == 0.0 && f.dot(Array<Float32>.ones([1, 3])) == 0.0, "strict sum and dot");
+    verify(f.matmul(Array<Float32>.ones([3, 1])).getFlat(0) == 0.0, "strict product");
+    Array<Float32> x = Array<Float32>.fromList([-1.0, 1.00000011920928955078125]);
+    Array<Float32> y = Array<Float32>.fromList([1.0, 0.99999988079071044921875]);
+    verify(x.dot(y) == 0.0, "strict multiplication rounding before add");
+    Array<Float16> h = Array<Float16>.fromList([4096.0, 4096.0, 0.5]);
+    verify(h.sum() == 8192.5 && h.dot(h) == 33554432.0, "Float16 widening");
+    Array<BFloat16> bf = Array<BFloat16>.fromList([2.0, 3.0, -1.0]);
+    verify(bf.mul(bf).sum() == 14.0 && bf.dot(bf) == 14.0, "BFloat16");
+    Array<Float64> d = Array<Float64>.fromList([0.25, 2.25, 4.0]);
+    verify(d.sum() == 6.5 && d.dot(d) == 21.125, "Float64");
+    verify(d.add(d).sub(d).mul(d).div(d).sum() == 6.5, "f64 elementwise");
+}
+
+/// Odd dimensions exercise every tile tail. Validate every output, not only
+/// a checksum; a misplaced tile can leave the sum unchanged.
+void testTiles() {
+    int m = 123;
+    int k = 133;
+    int n = 137;
+    Array<Int8> a = Array<Int8>.zeros([m, k]);
+    Array<Int8> b = Array<Int8>.zeros([k, n]);
+    for (int i = 0; i < m*k; i++) { a.setFlat(i, Int8(i ~/ k % 11 - 5)); }
+    for (int j = 0; j < k*n; j++) { b.setFlat(j, Int8(j % n % 7 - 3)); }
+    Array<Int32> out = a.matmul(b);
+    for (int p = 0; p < m*n; p++) {
+        int value = (p ~/ n % 11 - 5) * (p % n % 7 - 3) * k;
+        verify(out.getFlat(p) == value, "irregular i8 tiles");
+    }
+    Array<Float32> x = Array<Float32>.full([m, k], 0.5);
+    Array<Float32> y = Array<Float32>.full([k, n], 0.25);
+    Array<Float32> z = x.matmulFast(y);
+    verify(z.sum() == 0.125*m*n*k && z.getFlat(m*n-1) == 0.125*k, "irregular f32 tiles");
+    Array<Float32> tr = z.transpose();
+    verify(tr.shape[0] == n && tr.shape[1] == m && tr.sum() == z.sum(), "large transpose");
+}
+
+/// A worker already in a team must not wait on another dispatch. Two
+/// tasks reverse the order of the shared inputs to exercise lock ordering.
+void testWorkers() {
+    Array<Int16> left = Array<Int16>.full([64, 64], 2);
+    Array<Int16> right = Array<Int16>.full([64, 64], 3);
+    AtomicInt completed = AtomicInt(0);
+    Parallel.forRange(0, 4, lambda (int i) {
+        Array<Int16> result = i%2 == 0 ? left.matmul(right) : right.matmul(left);
+        if (result.getFlat(4095) == 384) { completed.add(1); }
+    }, grainSize: 1);
+    verify(completed.load() == 4, "nested matrix work");
+    bool failed = false;
+    try { Array<Int16>.full([64, 64], 32767).matmul(right); }
+    catch (MathRangeError e) { failed = true; }
+    verify(failed && left.matmul(right).getFlat(4095) == 384, "overflow recovery");
+}
+
+int main() {
+    testViews();
+    testRanges();
+    testFloats();
+    testTiles();
+    testWorkers();
+    print("Packed tensor kernel checks passed");
+    return 0;
+}

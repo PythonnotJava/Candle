@@ -1,0 +1,49 @@
+import typed_data.scalars;
+import typed_data.native;
+import typed_data.fixed_ops;
+
+/// Operations on the little-endian storage shared by native and Web tensors.
+/// The caller checks element indices before entering this low-level helper.
+final class PackedLanes {
+    static int width(int kind) {
+        if (kind < 1 || kind > 12) { throw MathRangeError("Invalid packed tensor type"); }
+        if (kind < 9) { return 1 << ((kind - 1) >> 1); }
+        if (kind < 11) { return 2; }
+        return kind == 11 ? 4 : 8;
+    }
+    static int productKind(int kind) {
+        if (kind == 1 || kind == 2) { return 5; }
+        if (kind == 9 || kind == 10) { return 11; }
+        return kind;
+    }
+    static int sumKind(int kind) {
+        if (kind < 8) { return 7; }
+        return PackedLanes.productKind(kind);
+    }
+    static int integer(Uint8List bytes, int kind, int index) {
+        int stride = PackedLanes.width(kind);
+        int signedStride = (kind & 1) == 1 ? -stride : stride;
+        return td_get_i(bytes.buffer.storage, bytes.offsetInBytes + index * stride, signedStride, 1);
+    }
+    static void writeInt(Uint8List bytes, int kind, int index, int value) {
+        int stride = PackedLanes.width(kind);
+        if (kind < 7) { value = FixedOps.cast(value, 7, kind, 0); }
+        td_put_i(bytes.buffer.storage, bytes.offsetInBytes + index * stride, stride, 1, value);
+    }
+    static double real(Uint8List bytes, int kind, int index) {
+        if (kind == 9 || kind == 10) {
+            int bits = td_get_i(bytes.buffer.storage, bytes.offsetInBytes + index * 2, 2, 1);
+            return FixedOps.bitsFloat(bits, kind);
+        }
+        int stride = PackedLanes.width(kind);
+        return td_get_f(bytes.buffer.storage, bytes.offsetInBytes + index * stride, stride, 1);
+    }
+    static void writeReal(Uint8List bytes, int kind, int index, double value) {
+        if (kind == 9 || kind == 10) {
+            td_put_i(bytes.buffer.storage, bytes.offsetInBytes + index * 2, 2, 1, FixedOps.floatBits(value, kind));
+        } else {
+            int stride = PackedLanes.width(kind);
+            td_put_f(bytes.buffer.storage, bytes.offsetInBytes + index * stride, stride, 1, value);
+        }
+    }
+}

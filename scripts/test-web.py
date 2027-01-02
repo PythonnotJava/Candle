@@ -93,6 +93,17 @@ def run_suite(browser, cc, work, full, fallback, threads):
     assert run(native, pure, work=work).strip() == "42"
     assert run(native, console, "run", work=work).strip() == ASYNC["async_await"][1].strip()
     print("PASS Candle -> Wasm -> Candle, with and without WASI", flush=True)
+    for name, case, expected in [
+        ("system_sandbox", "system/tests/sandbox.candle", "System sandbox checks passed"),
+        ("process_sandbox", "process/tests/snapshot.candle", "process sandbox passed"),
+        ("process_monitor", "process/tests/monitor.candle", "process monitor sandbox passed"),
+    ]:
+        build(name, src=ROOT / "lib" / case)
+        with check(name, expected + "\n"):
+            pass
+        standalone = build(name, src=ROOT / "lib" / case, target="wasm")
+        assert run(native, standalone, "run", work=work).strip() == expected
+        print(f"PASS standalone {name}")
     for name, src, expected in [
         ("json", ROOT / "runtime/web/tests/json.candle", "json-ok"),
         ("handles", ROOT / "examples/parallel_handles.candle", "42\n49\n7"),
@@ -189,6 +200,24 @@ Future<int> main() async {
     for origin, n in [(full, 2), (fallback, 1)]:
         with check("packed", "typed-data-ok\n", count=n, origin=origin):
             pass
+
+    # A simple calculation must not start a pool just because a different
+    # tensor method knows how to dispatch a matrix partition.
+    vectors = build("tensor_vectors", src=ROOT / "lib/panum/tests/packed_vectors.candle")
+    assert not (vectors / "main.mt.wasm").exists()
+    with check("tensor_vectors", "Packed vector checks passed\n"):
+        pass
+    for name, src, expected in [
+        ("tensor_tiles", "panum/tests/packed_kernel", "Packed tensor kernel checks passed"),
+        ("dense_tiles", "panum/tests/dense_tiles", "Dense tile checks passed"),
+        ("checksums", "zlib/tests/checksum_views", "Checksum views passed"),
+        ("task_slices", "concurrent/tests/task_slices", "TaskPool slice checks passed"),
+    ]:
+        build(name, "--threads", str(threads), src=ROOT / "lib" / (src + ".candle"))
+        for origin, n in [(full, threads), (fallback, 1)]:
+            with check(name, expected+"\n", count=n, origin=origin) as page:
+                if name in ("tensor_tiles", "dense_tiles") and n > 1:
+                    assert page.evaluate("Module._candle_web_worker_jobs()") > 0
 
     build("parallel", "--threads", str(threads))
     build("parallel_recovery")

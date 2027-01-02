@@ -1,0 +1,79 @@
+import core.process_ext;
+import process.info;
+import system.binding;
+
+export { Process, ProcessInfo, ProcessSnapshot, ProcessMonitor, ProcessPriority, ProcessError, ExecResult, CancelToken };
+
+/// Stable negative codes. Positive errors come from the operating system.
+final class ProcessError {
+    static final int unsupported = -1;
+    static final int stale = -2;
+    static final int protectedTarget = -3;
+    static final int invalid = -4;
+}
+
+/// Windows priority classes accepted by ProcessInfo.setPriority.
+final class ProcessPriority {
+    static final int idle = 64;
+    static final int belowNormal = 16384;
+    static final int normal = 32;
+    static final int aboveNormal = 32768;
+    static final int high = 128;
+}
+
+/// Sample in a dedicated native worker. Only the latest unread lightweight
+/// observation is kept, so a slow UI cannot build up a queue of stale data.
+final class ProcessMonitor {
+    private int handle = 0;
+    private bool decoding = false;
+
+    /// Start immediately and sample on a fixed interval in milliseconds.
+    ProcessMonitor({int intervalMs = 1000}) {
+        if (intervalMs < 50 || intervalMs > 3600000) {
+            throw RangeError("ProcessMonitor interval must be 50 to 3600000 ms");
+        }
+        this.handle = csys_process_start(intervalMs);
+        if (this.handle <= 0) { throw StateError("Process sampler unavailable or full"); }
+    }
+
+    /// Return null if closed, busy or waiting for a fresh observation.
+    /// Decodes ready rows synchronously without waiting on the sampler.
+    ProcessSnapshot? poll() {
+        if (this.handle == 0 || this.decoding) { return null; }
+        String raw = csys_poll(this.handle);
+        if (raw == "") { return null; }
+        return ProcessDecoder(raw).finish();
+    }
+
+    /// Yield between row batches so pending UI events can run. Only one
+    /// decode may be in progress for this monitor. Close cancels its result.
+    Future<ProcessSnapshot?> pollAsync({int rowsPerSlice = 64}) async {
+        if (rowsPerSlice <= 0 || rowsPerSlice > 65536) {
+            throw RangeError("rowsPerSlice must be 1 to 65536");
+        }
+        if (this.handle == 0 || this.decoding) { return null; }
+        String raw = csys_poll(this.handle);
+        if (raw == "") { return null; }
+        ProcessDecoder decoder = ProcessDecoder(raw);
+        this.decoding = true;
+        try {
+            when (this.handle != 0 && !decoder.take(rowsPerSlice)) {
+                Future<int> turn = Future.delayed(Duration());
+                await turn;
+            }
+        } final {
+            decoder.close();
+            this.decoding = false;
+        }
+        if (this.handle == 0) { return null; }
+        return decoder.shot;
+    }
+
+    /// Stop the worker and release its single buffered snapshot. Idempotent.
+    void close() {
+        if (this.handle != 0) {
+            csys_close(this.handle);
+            this.handle = 0;
+        }
+    }
+}

@@ -1,0 +1,136 @@
+import typed_data.buffer;
+import typed_data.native;
+import typed_data.fixed_ops;
+
+export { Float16List, BFloat16List };
+
+/// Half formats share two-byte storage but use different layouts and rounding.
+class HalfList inherit TypedData {
+    private final int kind;
+    HalfList(int count, ByteBuffer? buffer, int start, this.kind) : super(count, 2, buffer, start);
+
+    /// Decode one lane without changing any neighboring bits.
+    @operator
+    double __get__(int index) {
+        if (index < 0 || index >= this.length) { throw RangeError("Half read outside view"); }
+        int raw = td_get_i(this.buffer.storage, this.offsetInBytes + index * 2, 2, 1);
+        return FixedOps.bitsFloat(raw, this.kind);
+    }
+
+    /// Round to this list's 16-bit format when storing a value.
+    @operator
+    void __set__(int index, double value) {
+        if (index < 0 || index >= this.length) { throw RangeError("Half write outside view"); }
+        td_put_i(this.buffer.storage, this.offsetInBytes + index * 2, 2, 1, FixedOps.floatBits(value, this.kind));
+    }
+
+    /// Fill a half-open range, converting the scalar just once.
+    void fillRange(int start, int end, double value) {
+        this.byteCount(start, end);
+        td_fill_i(this.buffer.storage, this.offsetInBytes + start * 2, end - start, 2, FixedOps.floatBits(value, this.kind));
+    }
+
+    /// Materialize decoded values as ordinary doubles.
+    List<double> toList() {
+        List<double> result = [];
+        for (int i = 0; i < this.length; i++) { result.add(this[i]); }
+        return result;
+    }
+
+    /// Accumulate in double precision.
+    double sum() {
+        double value = 0.0;
+        for (int i = 0; i < this.length; i++) { value += this[i]; }
+        return value;
+    }
+
+    /// Multiply in double precision and round each stored result.
+    void scaleInPlace(double factor) {
+        for (int i = 0; i < this.length; i++) { this[i] = this[i] * factor; }
+    }
+}
+
+/// Fixed-length Float16 storage, two bytes per element.
+final class Float16List inherit HalfList {
+    Float16List(int count, {ByteBuffer? buffer = null, int offsetInBytes = 0})
+        : super(count, buffer, offsetInBytes, 9);
+
+    /// View a byte-aligned offset that begins on a 16-bit boundary.
+    static Float16List view(ByteBuffer buffer, {int offsetInBytes = 0, int length = -1}) {
+        int n = TypedData.countView(buffer, offsetInBytes, 2, length);
+        return Float16List(n, buffer: buffer, offsetInBytes: offsetInBytes);
+    }
+
+    /// Share the selected elements of the source, reinterpreting their bits.
+    static Float16List sublistView(TypedData data, {int start = 0, int end = -1}) {
+        int bytes = data.byteCount(start, end == -1 ? data.length : end);
+        int offset = data.offsetInBytes + start * data.elementSizeInBytes;
+        return Float16List(TypedData.countBytes(bytes, 2), buffer: data.buffer, offsetInBytes: offset);
+    }
+
+    /// Copy and round double-precision input.
+    static Float16List fromList(List<double> values) {
+        Float16List out = Float16List(values.length);
+        for (int i = 0; i < values.length; i++) { out[i] = values[i]; }
+        return out;
+    }
+
+    /// Copy raw bits to independent storage.
+    Float16List sublist(int start, int end) {
+        int bytes = this.byteCount(start, end);
+        Float16List out = Float16List(bytes ~/ 2);
+        out.copyElements(0, out.length, this, start);
+        return out;
+    }
+
+    /// Overlapping ranges preserve the original source values.
+    void setRange(int start, int end, Float16List source, {int skip = 0}) {
+        this.copyElements(start, end, source, skip);
+    }
+}
+
+/// Fixed-length BFloat16 storage, two bytes per element.
+final class BFloat16List inherit HalfList {
+    BFloat16List(int count, {ByteBuffer? buffer = null, int offsetInBytes = 0})
+        : super(count, buffer, offsetInBytes, 10);
+
+    /// View a byte-aligned offset that begins on a 16-bit boundary.
+    static BFloat16List view(ByteBuffer buffer, {int offsetInBytes = 0, int length = -1}) {
+        int n = TypedData.countView(buffer, offsetInBytes, 2, length);
+        return BFloat16List(n, buffer: buffer, offsetInBytes: offsetInBytes);
+    }
+
+    /// Share the selected elements of the source, reinterpreting their bits.
+    static BFloat16List sublistView(TypedData data, {int start = 0, int end = -1}) {
+        int bytes = data.byteCount(start, end == -1 ? data.length : end);
+        int offset = data.offsetInBytes + start * data.elementSizeInBytes;
+        return BFloat16List(TypedData.countBytes(bytes, 2), buffer: data.buffer, offsetInBytes: offset);
+    }
+
+    /// Copy and round double-precision input.
+    static BFloat16List fromList(List<double> values) {
+        BFloat16List out = BFloat16List(values.length);
+        for (int i = 0; i < values.length; i++) { out[i] = values[i]; }
+        return out;
+    }
+
+    /// Copy raw bits to independent storage.
+    BFloat16List sublist(int start, int end) {
+        int bytes = this.byteCount(start, end);
+        BFloat16List out = BFloat16List(bytes ~/ 2);
+        out.copyElements(0, out.length, this, start);
+        return out;
+    }
+
+    /// Overlapping ranges preserve the original source values.
+    void setRange(int start, int end, BFloat16List source, {int skip = 0}) {
+        this.copyElements(start, end, source, skip);
+    }
+}
+
+reflect ByteBuffer {
+    /// Interpret this allocation as IEEE binary16.
+    Float16List asFloat16List() => Float16List.view(this);
+    /// Interpret this allocation as bfloat16.
+    BFloat16List asBFloat16List() => BFloat16List.view(this);
+}

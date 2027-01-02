@@ -11,6 +11,7 @@ fn unit() -> Module {
         generator_resume: false,
         generator_close: false,
         generator_dispatch: vec![],
+        native_abi: Vec::new(),
         generator_reference_mask: 0,
         parameters: vec![Parameter {
             name: "n".into(),

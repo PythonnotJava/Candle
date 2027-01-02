@@ -1,0 +1,2 @@
+@register(timeout: 100)
+int undocumented(int n) => n;

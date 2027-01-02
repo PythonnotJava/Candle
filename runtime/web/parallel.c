@@ -143,6 +143,17 @@ void cw_team_work(void) {}
 
 int64_t candle_rt_parallel_max_workers(void) { return available(); }
 
+// Binding availability must be queryable without starting a pthread team.
+// Dedicated compute Workers own a full instance. Only the team's secondary
+// pthreads lack page-side package imports.
+bool cw_is_worker(void) {
+#if THREADED
+    return worker != NULL;
+#else
+    return false;
+#endif
+}
+
 unsigned cw_team_run(uint64_t requested, CWPartition execute, void *context) {
     if (!requested || candle_rt_exception_has()) return 0;
     unsigned count = requested > 1 ? available() : 1;

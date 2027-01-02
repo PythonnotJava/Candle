@@ -1,0 +1,725 @@
+import panum.packed_base;
+import panum.packed_lanes;
+import typed_data.scalars;
+import typed_data.half;
+
+export { Int8Tensor, Uint8Tensor, Int16Tensor, Uint16Tensor, Int32Tensor, Uint32Tensor, Int64Tensor, Uint64Tensor, Float16Tensor, BFloat16Tensor, Float32Tensor, Float64Tensor };
+
+/// Each concrete layout has the same Array API. The compiler selects it before
+/// generic lowering, retaining the element type even when its arithmetic carrier
+/// is an int or double. See packed_base for common accessors and packed_kernel
+/// for backend-specific bulk operations.
+
+/// Compact Int8 tensor. Matrix products use Int32Tensor outputs.
+final class Int8Tensor inherit IntegerTensor {
+    Int8Tensor(List<int> dims, Uint8List bytes) : super(1, dims, bytes);
+    static Int8Tensor zeros(List<int> shape) => Int8Tensor(shape, TensorLayout.allocate(shape, 1));
+    static Int8Tensor view(Uint8List bytes, List<int> shape) => Int8Tensor(shape, bytes);
+    Int8List asTypedList() => Int8List.view(this.storage.buffer, offsetInBytes: this.storage.offsetInBytes, length: this.size);
+    static Int8Tensor full(List<int> shape, int value) {
+        Int8Tensor result = Int8Tensor.zeros(shape);
+        if (result.size != 0) {
+            result.setFlat(0, value);
+            result.asTypedList().fillRange(0, result.size, value);
+        }
+        return result;
+    }
+    static Int8Tensor ones(List<int> shape) => Int8Tensor.full(shape, 1);
+    static Int8Tensor eye(int n) {
+        Int8Tensor result = Int8Tensor.zeros([n, n]);
+        for (int i = 0; i < n; i++) { result.setFlat(i*n+i, 1); }
+        return result;
+    }
+    static Int8Tensor fromList(List<int> data, {List<int>? shape = null}) {
+        List<int> dims = TensorLayout.resolveShape(data.length, shape, 1);
+        Int8Tensor result = Int8Tensor.zeros(dims);
+        for (int i = 0; i < data.length; i++) { result.setFlat(i, data[i]); }
+        return result;
+    }
+    static Int8Tensor from_list(List<int> data) => Int8Tensor.fromList(data);
+    static Int8Tensor from_nested(List<List<int>> rows) {
+        int cols = rows.length == 0 ? 0 : rows[0].length;
+        Int8Tensor out = Int8Tensor.zeros([rows.length, cols]);
+        for (int i = 0; i < rows.length; i++) {
+            List<int> row = rows[i];
+            if (row.length != cols) { throw MathRangeError("Ragged tensor rows"); }
+            for (int j = 0; j < cols; j++) { out.setFlat(i*cols+j, row[j]); }
+        }
+        return out;
+    }
+    Int8Tensor copy() => Int8Tensor(this.shapeCopy(), this.toBytes());
+    Int8Tensor reshape(List<int> shape) => Int8Tensor(TensorLayout.resolveShape(this.size, shape, 1), this.toBytes());
+    Int8Tensor reshapeView(List<int> shape) => Int8Tensor(shape, this.storage);
+    Int8Tensor flatten() => this.reshape([this.size]);
+    Int8Tensor transpose() => Int8Tensor(this.transposedShape(), this.operation(this, 8));
+    Int8Tensor add(Int8Tensor other) => Int8Tensor(this.shapeCopy(), this.binaryData(other, 0));
+    Int8Tensor sub(Int8Tensor other) => Int8Tensor(this.shapeCopy(), this.binaryData(other, 1));
+    Int8Tensor mul(Int8Tensor other) => Int8Tensor(this.shapeCopy(), this.binaryData(other, 2));
+    Int8Tensor div(Int8Tensor other) => Int8Tensor(this.shapeCopy(), this.binaryData(other, 3));
+    Int8Tensor parallelMap(int Function(int) fn) {
+        Int8Tensor out = Int8Tensor.zeros(this.shapeCopy());
+        this.mapInto(out, fn);
+        return out;
+    }
+    int dot(Int8Tensor other) => PackedLanes.integer(this.operation(other, 5), PackedLanes.productKind(1), 0);
+    Int32Tensor matmul(Int8Tensor other) => Int32Tensor(this.matrixShape(other), this.operation(other, 6));
+    Int32Tensor matmulFast(Int8Tensor other) => Int32Tensor(this.matrixShape(other), this.operation(other, 7));
+}
+
+reflect Int8Tensor {
+    List<int> shape => this.shapeCopy();
+}
+
+/// Compact Uint8 tensor. Matrix products use Int32Tensor outputs.
+final class Uint8Tensor inherit IntegerTensor {
+    Uint8Tensor(List<int> dims, Uint8List bytes) : super(2, dims, bytes);
+    static Uint8Tensor zeros(List<int> shape) => Uint8Tensor(shape, TensorLayout.allocate(shape, 2));
+    static Uint8Tensor view(Uint8List bytes, List<int> shape) => Uint8Tensor(shape, bytes);
+    Uint8List asTypedList() => Uint8List.view(this.storage.buffer, offsetInBytes: this.storage.offsetInBytes, length: this.size);
+    static Uint8Tensor full(List<int> shape, int value) {
+        Uint8Tensor result = Uint8Tensor.zeros(shape);
+        if (result.size != 0) {
+            result.setFlat(0, value);
+            result.asTypedList().fillRange(0, result.size, value);
+        }
+        return result;
+    }
+    static Uint8Tensor ones(List<int> shape) => Uint8Tensor.full(shape, 1);
+    static Uint8Tensor eye(int n) {
+        Uint8Tensor result = Uint8Tensor.zeros([n, n]);
+        for (int i = 0; i < n; i++) { result.setFlat(i*n+i, 1); }
+        return result;
+    }
+    static Uint8Tensor fromList(List<int> data, {List<int>? shape = null}) {
+        List<int> dims = TensorLayout.resolveShape(data.length, shape, 2);
+        Uint8Tensor result = Uint8Tensor.zeros(dims);
+        for (int i = 0; i < data.length; i++) { result.setFlat(i, data[i]); }
+        return result;
+    }
+    static Uint8Tensor from_list(List<int> data) => Uint8Tensor.fromList(data);
+    static Uint8Tensor from_nested(List<List<int>> rows) {
+        int cols = rows.length == 0 ? 0 : rows[0].length;
+        Uint8Tensor out = Uint8Tensor.zeros([rows.length, cols]);
+        for (int i = 0; i < rows.length; i++) {
+            List<int> row = rows[i];
+            if (row.length != cols) { throw MathRangeError("Ragged tensor rows"); }
+            for (int j = 0; j < cols; j++) { out.setFlat(i*cols+j, row[j]); }
+        }
+        return out;
+    }
+    Uint8Tensor copy() => Uint8Tensor(this.shapeCopy(), this.toBytes());
+    Uint8Tensor reshape(List<int> shape) => Uint8Tensor(TensorLayout.resolveShape(this.size, shape, 2), this.toBytes());
+    Uint8Tensor reshapeView(List<int> shape) => Uint8Tensor(shape, this.storage);
+    Uint8Tensor flatten() => this.reshape([this.size]);
+    Uint8Tensor transpose() => Uint8Tensor(this.transposedShape(), this.operation(this, 8));
+    Uint8Tensor add(Uint8Tensor other) => Uint8Tensor(this.shapeCopy(), this.binaryData(other, 0));
+    Uint8Tensor sub(Uint8Tensor other) => Uint8Tensor(this.shapeCopy(), this.binaryData(other, 1));
+    Uint8Tensor mul(Uint8Tensor other) => Uint8Tensor(this.shapeCopy(), this.binaryData(other, 2));
+    Uint8Tensor div(Uint8Tensor other) => Uint8Tensor(this.shapeCopy(), this.binaryData(other, 3));
+    Uint8Tensor parallelMap(int Function(int) fn) {
+        Uint8Tensor out = Uint8Tensor.zeros(this.shapeCopy());
+        this.mapInto(out, fn);
+        return out;
+    }
+    int dot(Uint8Tensor other) => PackedLanes.integer(this.operation(other, 5), PackedLanes.productKind(2), 0);
+    Int32Tensor matmul(Uint8Tensor other) => Int32Tensor(this.matrixShape(other), this.operation(other, 6));
+    Int32Tensor matmulFast(Uint8Tensor other) => Int32Tensor(this.matrixShape(other), this.operation(other, 7));
+}
+
+reflect Uint8Tensor {
+    List<int> shape => this.shapeCopy();
+}
+
+/// Compact Int16 tensor. Matrix products use Int16Tensor outputs.
+final class Int16Tensor inherit IntegerTensor {
+    Int16Tensor(List<int> dims, Uint8List bytes) : super(3, dims, bytes);
+    static Int16Tensor zeros(List<int> shape) => Int16Tensor(shape, TensorLayout.allocate(shape, 3));
+    static Int16Tensor view(Uint8List bytes, List<int> shape) => Int16Tensor(shape, bytes);
+    Int16List asTypedList() => Int16List.view(this.storage.buffer, offsetInBytes: this.storage.offsetInBytes, length: this.size);
+    static Int16Tensor full(List<int> shape, int value) {
+        Int16Tensor result = Int16Tensor.zeros(shape);
+        if (result.size != 0) {
+            result.setFlat(0, value);
+            result.asTypedList().fillRange(0, result.size, value);
+        }
+        return result;
+    }
+    static Int16Tensor ones(List<int> shape) => Int16Tensor.full(shape, 1);
+    static Int16Tensor eye(int n) {
+        Int16Tensor result = Int16Tensor.zeros([n, n]);
+        for (int i = 0; i < n; i++) { result.setFlat(i*n+i, 1); }
+        return result;
+    }
+    static Int16Tensor fromList(List<int> data, {List<int>? shape = null}) {
+        List<int> dims = TensorLayout.resolveShape(data.length, shape, 3);
+        Int16Tensor result = Int16Tensor.zeros(dims);
+        for (int i = 0; i < data.length; i++) { result.setFlat(i, data[i]); }
+        return result;
+    }
+    static Int16Tensor from_list(List<int> data) => Int16Tensor.fromList(data);
+    static Int16Tensor from_nested(List<List<int>> rows) {
+        int cols = rows.length == 0 ? 0 : rows[0].length;
+        Int16Tensor out = Int16Tensor.zeros([rows.length, cols]);
+        for (int i = 0; i < rows.length; i++) {
+            List<int> row = rows[i];
+            if (row.length != cols) { throw MathRangeError("Ragged tensor rows"); }
+            for (int j = 0; j < cols; j++) { out.setFlat(i*cols+j, row[j]); }
+        }
+        return out;
+    }
+    Int16Tensor copy() => Int16Tensor(this.shapeCopy(), this.toBytes());
+    Int16Tensor reshape(List<int> shape) => Int16Tensor(TensorLayout.resolveShape(this.size, shape, 3), this.toBytes());
+    Int16Tensor reshapeView(List<int> shape) => Int16Tensor(shape, this.storage);
+    Int16Tensor flatten() => this.reshape([this.size]);
+    Int16Tensor transpose() => Int16Tensor(this.transposedShape(), this.operation(this, 8));
+    Int16Tensor add(Int16Tensor other) => Int16Tensor(this.shapeCopy(), this.binaryData(other, 0));
+    Int16Tensor sub(Int16Tensor other) => Int16Tensor(this.shapeCopy(), this.binaryData(other, 1));
+    Int16Tensor mul(Int16Tensor other) => Int16Tensor(this.shapeCopy(), this.binaryData(other, 2));
+    Int16Tensor div(Int16Tensor other) => Int16Tensor(this.shapeCopy(), this.binaryData(other, 3));
+    Int16Tensor parallelMap(int Function(int) fn) {
+        Int16Tensor out = Int16Tensor.zeros(this.shapeCopy());
+        this.mapInto(out, fn);
+        return out;
+    }
+    int dot(Int16Tensor other) => PackedLanes.integer(this.operation(other, 5), PackedLanes.productKind(3), 0);
+    Int16Tensor matmul(Int16Tensor other) => Int16Tensor(this.matrixShape(other), this.operation(other, 6));
+    Int16Tensor matmulFast(Int16Tensor other) => Int16Tensor(this.matrixShape(other), this.operation(other, 7));
+}
+
+reflect Int16Tensor {
+    List<int> shape => this.shapeCopy();
+}
+
+/// Compact Uint16 tensor. Matrix products use Uint16Tensor outputs.
+final class Uint16Tensor inherit IntegerTensor {
+    Uint16Tensor(List<int> dims, Uint8List bytes) : super(4, dims, bytes);
+    static Uint16Tensor zeros(List<int> shape) => Uint16Tensor(shape, TensorLayout.allocate(shape, 4));
+    static Uint16Tensor view(Uint8List bytes, List<int> shape) => Uint16Tensor(shape, bytes);
+    Uint16List asTypedList() => Uint16List.view(this.storage.buffer, offsetInBytes: this.storage.offsetInBytes, length: this.size);
+    static Uint16Tensor full(List<int> shape, int value) {
+        Uint16Tensor result = Uint16Tensor.zeros(shape);
+        if (result.size != 0) {
+            result.setFlat(0, value);
+            result.asTypedList().fillRange(0, result.size, value);
+        }
+        return result;
+    }
+    static Uint16Tensor ones(List<int> shape) => Uint16Tensor.full(shape, 1);
+    static Uint16Tensor eye(int n) {
+        Uint16Tensor result = Uint16Tensor.zeros([n, n]);
+        for (int i = 0; i < n; i++) { result.setFlat(i*n+i, 1); }
+        return result;
+    }
+    static Uint16Tensor fromList(List<int> data, {List<int>? shape = null}) {
+        List<int> dims = TensorLayout.resolveShape(data.length, shape, 4);
+        Uint16Tensor result = Uint16Tensor.zeros(dims);
+        for (int i = 0; i < data.length; i++) { result.setFlat(i, data[i]); }
+        return result;
+    }
+    static Uint16Tensor from_list(List<int> data) => Uint16Tensor.fromList(data);
+    static Uint16Tensor from_nested(List<List<int>> rows) {
+        int cols = rows.length == 0 ? 0 : rows[0].length;
+        Uint16Tensor out = Uint16Tensor.zeros([rows.length, cols]);
+        for (int i = 0; i < rows.length; i++) {
+            List<int> row = rows[i];
+            if (row.length != cols) { throw MathRangeError("Ragged tensor rows"); }
+            for (int j = 0; j < cols; j++) { out.setFlat(i*cols+j, row[j]); }
+        }
+        return out;
+    }
+    Uint16Tensor copy() => Uint16Tensor(this.shapeCopy(), this.toBytes());
+    Uint16Tensor reshape(List<int> shape) => Uint16Tensor(TensorLayout.resolveShape(this.size, shape, 4), this.toBytes());
+    Uint16Tensor reshapeView(List<int> shape) => Uint16Tensor(shape, this.storage);
+    Uint16Tensor flatten() => this.reshape([this.size]);
+    Uint16Tensor transpose() => Uint16Tensor(this.transposedShape(), this.operation(this, 8));
+    Uint16Tensor add(Uint16Tensor other) => Uint16Tensor(this.shapeCopy(), this.binaryData(other, 0));
+    Uint16Tensor sub(Uint16Tensor other) => Uint16Tensor(this.shapeCopy(), this.binaryData(other, 1));
+    Uint16Tensor mul(Uint16Tensor other) => Uint16Tensor(this.shapeCopy(), this.binaryData(other, 2));
+    Uint16Tensor div(Uint16Tensor other) => Uint16Tensor(this.shapeCopy(), this.binaryData(other, 3));
+    Uint16Tensor parallelMap(int Function(int) fn) {
+        Uint16Tensor out = Uint16Tensor.zeros(this.shapeCopy());
+        this.mapInto(out, fn);
+        return out;
+    }
+    int dot(Uint16Tensor other) => PackedLanes.integer(this.operation(other, 5), PackedLanes.productKind(4), 0);
+    Uint16Tensor matmul(Uint16Tensor other) => Uint16Tensor(this.matrixShape(other), this.operation(other, 6));
+    Uint16Tensor matmulFast(Uint16Tensor other) => Uint16Tensor(this.matrixShape(other), this.operation(other, 7));
+}
+
+reflect Uint16Tensor {
+    List<int> shape => this.shapeCopy();
+}
+
+/// Compact Int32 tensor. Matrix products use Int32Tensor outputs.
+final class Int32Tensor inherit IntegerTensor {
+    Int32Tensor(List<int> dims, Uint8List bytes) : super(5, dims, bytes);
+    static Int32Tensor zeros(List<int> shape) => Int32Tensor(shape, TensorLayout.allocate(shape, 5));
+    static Int32Tensor view(Uint8List bytes, List<int> shape) => Int32Tensor(shape, bytes);
+    Int32List asTypedList() => Int32List.view(this.storage.buffer, offsetInBytes: this.storage.offsetInBytes, length: this.size);
+    static Int32Tensor full(List<int> shape, int value) {
+        Int32Tensor result = Int32Tensor.zeros(shape);
+        if (result.size != 0) {
+            result.setFlat(0, value);
+            result.asTypedList().fillRange(0, result.size, value);
+        }
+        return result;
+    }
+    static Int32Tensor ones(List<int> shape) => Int32Tensor.full(shape, 1);
+    static Int32Tensor eye(int n) {
+        Int32Tensor result = Int32Tensor.zeros([n, n]);
+        for (int i = 0; i < n; i++) { result.setFlat(i*n+i, 1); }
+        return result;
+    }
+    static Int32Tensor fromList(List<int> data, {List<int>? shape = null}) {
+        List<int> dims = TensorLayout.resolveShape(data.length, shape, 5);
+        Int32Tensor result = Int32Tensor.zeros(dims);
+        for (int i = 0; i < data.length; i++) { result.setFlat(i, data[i]); }
+        return result;
+    }
+    static Int32Tensor from_list(List<int> data) => Int32Tensor.fromList(data);
+    static Int32Tensor from_nested(List<List<int>> rows) {
+        int cols = rows.length == 0 ? 0 : rows[0].length;
+        Int32Tensor out = Int32Tensor.zeros([rows.length, cols]);
+        for (int i = 0; i < rows.length; i++) {
+            List<int> row = rows[i];
+            if (row.length != cols) { throw MathRangeError("Ragged tensor rows"); }
+            for (int j = 0; j < cols; j++) { out.setFlat(i*cols+j, row[j]); }
+        }
+        return out;
+    }
+    Int32Tensor copy() => Int32Tensor(this.shapeCopy(), this.toBytes());
+    Int32Tensor reshape(List<int> shape) => Int32Tensor(TensorLayout.resolveShape(this.size, shape, 5), this.toBytes());
+    Int32Tensor reshapeView(List<int> shape) => Int32Tensor(shape, this.storage);
+    Int32Tensor flatten() => this.reshape([this.size]);
+    Int32Tensor transpose() => Int32Tensor(this.transposedShape(), this.operation(this, 8));
+    Int32Tensor add(Int32Tensor other) => Int32Tensor(this.shapeCopy(), this.binaryData(other, 0));
+    Int32Tensor sub(Int32Tensor other) => Int32Tensor(this.shapeCopy(), this.binaryData(other, 1));
+    Int32Tensor mul(Int32Tensor other) => Int32Tensor(this.shapeCopy(), this.binaryData(other, 2));
+    Int32Tensor div(Int32Tensor other) => Int32Tensor(this.shapeCopy(), this.binaryData(other, 3));
+    Int32Tensor parallelMap(int Function(int) fn) {
+        Int32Tensor out = Int32Tensor.zeros(this.shapeCopy());
+        this.mapInto(out, fn);
+        return out;
+    }
+    int dot(Int32Tensor other) => PackedLanes.integer(this.operation(other, 5), PackedLanes.productKind(5), 0);
+    Int32Tensor matmul(Int32Tensor other) => Int32Tensor(this.matrixShape(other), this.operation(other, 6));
+    Int32Tensor matmulFast(Int32Tensor other) => Int32Tensor(this.matrixShape(other), this.operation(other, 7));
+}
+
+reflect Int32Tensor {
+    List<int> shape => this.shapeCopy();
+}
+
+/// Compact Uint32 tensor. Matrix products use Uint32Tensor outputs.
+final class Uint32Tensor inherit IntegerTensor {
+    Uint32Tensor(List<int> dims, Uint8List bytes) : super(6, dims, bytes);
+    static Uint32Tensor zeros(List<int> shape) => Uint32Tensor(shape, TensorLayout.allocate(shape, 6));
+    static Uint32Tensor view(Uint8List bytes, List<int> shape) => Uint32Tensor(shape, bytes);
+    Uint32List asTypedList() => Uint32List.view(this.storage.buffer, offsetInBytes: this.storage.offsetInBytes, length: this.size);
+    static Uint32Tensor full(List<int> shape, int value) {
+        Uint32Tensor result = Uint32Tensor.zeros(shape);
+        if (result.size != 0) {
+            result.setFlat(0, value);
+            result.asTypedList().fillRange(0, result.size, value);
+        }
+        return result;
+    }
+    static Uint32Tensor ones(List<int> shape) => Uint32Tensor.full(shape, 1);
+    static Uint32Tensor eye(int n) {
+        Uint32Tensor result = Uint32Tensor.zeros([n, n]);
+        for (int i = 0; i < n; i++) { result.setFlat(i*n+i, 1); }
+        return result;
+    }
+    static Uint32Tensor fromList(List<int> data, {List<int>? shape = null}) {
+        List<int> dims = TensorLayout.resolveShape(data.length, shape, 6);
+        Uint32Tensor result = Uint32Tensor.zeros(dims);
+        for (int i = 0; i < data.length; i++) { result.setFlat(i, data[i]); }
+        return result;
+    }
+    static Uint32Tensor from_list(List<int> data) => Uint32Tensor.fromList(data);
+    static Uint32Tensor from_nested(List<List<int>> rows) {
+        int cols = rows.length == 0 ? 0 : rows[0].length;
+        Uint32Tensor out = Uint32Tensor.zeros([rows.length, cols]);
+        for (int i = 0; i < rows.length; i++) {
+            List<int> row = rows[i];
+            if (row.length != cols) { throw MathRangeError("Ragged tensor rows"); }
+            for (int j = 0; j < cols; j++) { out.setFlat(i*cols+j, row[j]); }
+        }
+        return out;
+    }
+    Uint32Tensor copy() => Uint32Tensor(this.shapeCopy(), this.toBytes());
+    Uint32Tensor reshape(List<int> shape) => Uint32Tensor(TensorLayout.resolveShape(this.size, shape, 6), this.toBytes());
+    Uint32Tensor reshapeView(List<int> shape) => Uint32Tensor(shape, this.storage);
+    Uint32Tensor flatten() => this.reshape([this.size]);
+    Uint32Tensor transpose() => Uint32Tensor(this.transposedShape(), this.operation(this, 8));
+    Uint32Tensor add(Uint32Tensor other) => Uint32Tensor(this.shapeCopy(), this.binaryData(other, 0));
+    Uint32Tensor sub(Uint32Tensor other) => Uint32Tensor(this.shapeCopy(), this.binaryData(other, 1));
+    Uint32Tensor mul(Uint32Tensor other) => Uint32Tensor(this.shapeCopy(), this.binaryData(other, 2));
+    Uint32Tensor div(Uint32Tensor other) => Uint32Tensor(this.shapeCopy(), this.binaryData(other, 3));
+    Uint32Tensor parallelMap(int Function(int) fn) {
+        Uint32Tensor out = Uint32Tensor.zeros(this.shapeCopy());
+        this.mapInto(out, fn);
+        return out;
+    }
+    int dot(Uint32Tensor other) => PackedLanes.integer(this.operation(other, 5), PackedLanes.productKind(6), 0);
+    Uint32Tensor matmul(Uint32Tensor other) => Uint32Tensor(this.matrixShape(other), this.operation(other, 6));
+    Uint32Tensor matmulFast(Uint32Tensor other) => Uint32Tensor(this.matrixShape(other), this.operation(other, 7));
+}
+
+reflect Uint32Tensor {
+    List<int> shape => this.shapeCopy();
+}
+
+/// Compact Int64 tensor. Matrix products use Int64Tensor outputs.
+final class Int64Tensor inherit IntegerTensor {
+    Int64Tensor(List<int> dims, Uint8List bytes) : super(7, dims, bytes);
+    static Int64Tensor zeros(List<int> shape) => Int64Tensor(shape, TensorLayout.allocate(shape, 7));
+    static Int64Tensor view(Uint8List bytes, List<int> shape) => Int64Tensor(shape, bytes);
+    Int64List asTypedList() => Int64List.view(this.storage.buffer, offsetInBytes: this.storage.offsetInBytes, length: this.size);
+    static Int64Tensor full(List<int> shape, int value) {
+        Int64Tensor result = Int64Tensor.zeros(shape);
+        if (result.size != 0) {
+            result.setFlat(0, value);
+            result.asTypedList().fillRange(0, result.size, value);
+        }
+        return result;
+    }
+    static Int64Tensor ones(List<int> shape) => Int64Tensor.full(shape, 1);
+    static Int64Tensor eye(int n) {
+        Int64Tensor result = Int64Tensor.zeros([n, n]);
+        for (int i = 0; i < n; i++) { result.setFlat(i*n+i, 1); }
+        return result;
+    }
+    static Int64Tensor fromList(List<int> data, {List<int>? shape = null}) {
+        List<int> dims = TensorLayout.resolveShape(data.length, shape, 7);
+        Int64List entries = Int64List.fromList(data);
+        return Int64Tensor(dims, Uint8List.view(entries.buffer));
+    }
+    static Int64Tensor from_list(List<int> data) => Int64Tensor.fromList(data);
+    static Int64Tensor from_nested(List<List<int>> rows) {
+        int cols = rows.length == 0 ? 0 : rows[0].length;
+        Int64Tensor out = Int64Tensor.zeros([rows.length, cols]);
+        for (int i = 0; i < rows.length; i++) {
+            List<int> row = rows[i];
+            if (row.length != cols) { throw MathRangeError("Ragged tensor rows"); }
+            for (int j = 0; j < cols; j++) { out.setFlat(i*cols+j, row[j]); }
+        }
+        return out;
+    }
+    Int64Tensor copy() => Int64Tensor(this.shapeCopy(), this.toBytes());
+    Int64Tensor reshape(List<int> shape) => Int64Tensor(TensorLayout.resolveShape(this.size, shape, 7), this.toBytes());
+    Int64Tensor reshapeView(List<int> shape) => Int64Tensor(shape, this.storage);
+    Int64Tensor flatten() => this.reshape([this.size]);
+    Int64Tensor transpose() => Int64Tensor(this.transposedShape(), this.operation(this, 8));
+    Int64Tensor add(Int64Tensor other) => Int64Tensor(this.shapeCopy(), this.binaryData(other, 0));
+    Int64Tensor sub(Int64Tensor other) => Int64Tensor(this.shapeCopy(), this.binaryData(other, 1));
+    Int64Tensor mul(Int64Tensor other) => Int64Tensor(this.shapeCopy(), this.binaryData(other, 2));
+    Int64Tensor div(Int64Tensor other) => Int64Tensor(this.shapeCopy(), this.binaryData(other, 3));
+    Int64Tensor parallelMap(int Function(int) fn) {
+        Int64Tensor out = Int64Tensor.zeros(this.shapeCopy());
+        this.mapInto(out, fn);
+        return out;
+    }
+    int dot(Int64Tensor other) => PackedLanes.integer(this.operation(other, 5), PackedLanes.productKind(7), 0);
+    Int64Tensor matmul(Int64Tensor other) => Int64Tensor(this.matrixShape(other), this.operation(other, 6));
+    Int64Tensor matmulFast(Int64Tensor other) => Int64Tensor(this.matrixShape(other), this.operation(other, 7));
+}
+
+reflect Int64Tensor {
+    List<int> shape => this.shapeCopy();
+}
+
+/// Compact Uint64 tensor. Matrix products use Uint64Tensor outputs.
+final class Uint64Tensor inherit IntegerTensor {
+    Uint64Tensor(List<int> dims, Uint8List bytes) : super(8, dims, bytes);
+    static Uint64Tensor zeros(List<int> shape) => Uint64Tensor(shape, TensorLayout.allocate(shape, 8));
+    static Uint64Tensor view(Uint8List bytes, List<int> shape) => Uint64Tensor(shape, bytes);
+    Uint64List asTypedList() => Uint64List.view(this.storage.buffer, offsetInBytes: this.storage.offsetInBytes, length: this.size);
+    static Uint64Tensor full(List<int> shape, int value) {
+        Uint64Tensor result = Uint64Tensor.zeros(shape);
+        if (result.size != 0) {
+            result.setFlat(0, value);
+            result.asTypedList().fillRange(0, result.size, value);
+        }
+        return result;
+    }
+    static Uint64Tensor ones(List<int> shape) => Uint64Tensor.full(shape, 1);
+    static Uint64Tensor eye(int n) {
+        Uint64Tensor result = Uint64Tensor.zeros([n, n]);
+        for (int i = 0; i < n; i++) { result.setFlat(i*n+i, 1); }
+        return result;
+    }
+    static Uint64Tensor fromList(List<int> data, {List<int>? shape = null}) {
+        List<int> dims = TensorLayout.resolveShape(data.length, shape, 8);
+        Uint64List entries = Uint64List.fromList(data);
+        return Uint64Tensor(dims, Uint8List.view(entries.buffer));
+    }
+    static Uint64Tensor from_list(List<int> data) => Uint64Tensor.fromList(data);
+    static Uint64Tensor from_nested(List<List<int>> rows) {
+        int cols = rows.length == 0 ? 0 : rows[0].length;
+        Uint64Tensor out = Uint64Tensor.zeros([rows.length, cols]);
+        for (int i = 0; i < rows.length; i++) {
+            List<int> row = rows[i];
+            if (row.length != cols) { throw MathRangeError("Ragged tensor rows"); }
+            for (int j = 0; j < cols; j++) { out.setFlat(i*cols+j, row[j]); }
+        }
+        return out;
+    }
+    Uint64Tensor copy() => Uint64Tensor(this.shapeCopy(), this.toBytes());
+    Uint64Tensor reshape(List<int> shape) => Uint64Tensor(TensorLayout.resolveShape(this.size, shape, 8), this.toBytes());
+    Uint64Tensor reshapeView(List<int> shape) => Uint64Tensor(shape, this.storage);
+    Uint64Tensor flatten() => this.reshape([this.size]);
+    Uint64Tensor transpose() => Uint64Tensor(this.transposedShape(), this.operation(this, 8));
+    Uint64Tensor add(Uint64Tensor other) => Uint64Tensor(this.shapeCopy(), this.binaryData(other, 0));
+    Uint64Tensor sub(Uint64Tensor other) => Uint64Tensor(this.shapeCopy(), this.binaryData(other, 1));
+    Uint64Tensor mul(Uint64Tensor other) => Uint64Tensor(this.shapeCopy(), this.binaryData(other, 2));
+    Uint64Tensor div(Uint64Tensor other) => Uint64Tensor(this.shapeCopy(), this.binaryData(other, 3));
+    Uint64Tensor parallelMap(int Function(int) fn) {
+        Uint64Tensor out = Uint64Tensor.zeros(this.shapeCopy());
+        this.mapInto(out, fn);
+        return out;
+    }
+    int dot(Uint64Tensor other) => PackedLanes.integer(this.operation(other, 5), PackedLanes.productKind(8), 0);
+    Uint64Tensor matmul(Uint64Tensor other) => Uint64Tensor(this.matrixShape(other), this.operation(other, 6));
+    Uint64Tensor matmulFast(Uint64Tensor other) => Uint64Tensor(this.matrixShape(other), this.operation(other, 7));
+}
+
+reflect Uint64Tensor {
+    List<int> shape => this.shapeCopy();
+}
+
+/// Compact Float16 tensor. Matrix products use Float32Tensor outputs.
+final class Float16Tensor inherit RealTensor {
+    Float16Tensor(List<int> dims, Uint8List bytes) : super(9, dims, bytes);
+    static Float16Tensor zeros(List<int> shape) => Float16Tensor(shape, TensorLayout.allocate(shape, 9));
+    static Float16Tensor view(Uint8List bytes, List<int> shape) => Float16Tensor(shape, bytes);
+    Float16List asTypedList() => Float16List.view(this.storage.buffer, offsetInBytes: this.storage.offsetInBytes, length: this.size);
+    static Float16Tensor full(List<int> shape, double value) {
+        Float16Tensor result = Float16Tensor.zeros(shape);
+        if (result.size != 0) {
+            result.setFlat(0, value);
+            result.asTypedList().fillRange(0, result.size, value);
+        }
+        return result;
+    }
+    static Float16Tensor ones(List<int> shape) => Float16Tensor.full(shape, 1.0);
+    static Float16Tensor eye(int n) {
+        Float16Tensor result = Float16Tensor.zeros([n, n]);
+        for (int i = 0; i < n; i++) { result.setFlat(i*n+i, 1.0); }
+        return result;
+    }
+    static Float16Tensor fromList(List<double> data, {List<int>? shape = null}) {
+        List<int> dims = TensorLayout.resolveShape(data.length, shape, 9);
+        Float16List entries = Float16List.fromList(data);
+        return Float16Tensor(dims, Uint8List.view(entries.buffer));
+    }
+    static Float16Tensor from_list(List<double> data) => Float16Tensor.fromList(data);
+    static Float16Tensor from_nested(List<List<double>> rows) {
+        int cols = rows.length == 0 ? 0 : rows[0].length;
+        Float16Tensor out = Float16Tensor.zeros([rows.length, cols]);
+        for (int i = 0; i < rows.length; i++) {
+            List<double> row = rows[i];
+            if (row.length != cols) { throw MathRangeError("Ragged tensor rows"); }
+            for (int j = 0; j < cols; j++) { out.setFlat(i*cols+j, row[j]); }
+        }
+        return out;
+    }
+    Float16Tensor copy() => Float16Tensor(this.shapeCopy(), this.toBytes());
+    Float16Tensor reshape(List<int> shape) => Float16Tensor(TensorLayout.resolveShape(this.size, shape, 9), this.toBytes());
+    Float16Tensor reshapeView(List<int> shape) => Float16Tensor(shape, this.storage);
+    Float16Tensor flatten() => this.reshape([this.size]);
+    Float16Tensor transpose() => Float16Tensor(this.transposedShape(), this.operation(this, 8));
+    Float16Tensor add(Float16Tensor other) => Float16Tensor(this.shapeCopy(), this.binaryData(other, 0));
+    Float16Tensor sub(Float16Tensor other) => Float16Tensor(this.shapeCopy(), this.binaryData(other, 1));
+    Float16Tensor mul(Float16Tensor other) => Float16Tensor(this.shapeCopy(), this.binaryData(other, 2));
+    Float16Tensor div(Float16Tensor other) => Float16Tensor(this.shapeCopy(), this.binaryData(other, 3));
+    Float16Tensor parallelMap(double Function(double) fn) {
+        Float16Tensor out = Float16Tensor.zeros(this.shapeCopy());
+        this.mapInto(out, fn);
+        return out;
+    }
+    double dot(Float16Tensor other) => PackedLanes.real(this.operation(other, 5), PackedLanes.productKind(9), 0);
+    Float32Tensor matmul(Float16Tensor other) => Float32Tensor(this.matrixShape(other), this.operation(other, 6));
+    Float32Tensor matmulFast(Float16Tensor other) => Float32Tensor(this.matrixShape(other), this.operation(other, 7));
+}
+
+reflect Float16Tensor {
+    List<int> shape => this.shapeCopy();
+}
+
+/// Compact BFloat16 tensor. Matrix products use Float32Tensor outputs.
+final class BFloat16Tensor inherit RealTensor {
+    BFloat16Tensor(List<int> dims, Uint8List bytes) : super(10, dims, bytes);
+    static BFloat16Tensor zeros(List<int> shape) => BFloat16Tensor(shape, TensorLayout.allocate(shape, 10));
+    static BFloat16Tensor view(Uint8List bytes, List<int> shape) => BFloat16Tensor(shape, bytes);
+    BFloat16List asTypedList() => BFloat16List.view(this.storage.buffer, offsetInBytes: this.storage.offsetInBytes, length: this.size);
+    static BFloat16Tensor full(List<int> shape, double value) {
+        BFloat16Tensor result = BFloat16Tensor.zeros(shape);
+        if (result.size != 0) {
+            result.setFlat(0, value);
+            result.asTypedList().fillRange(0, result.size, value);
+        }
+        return result;
+    }
+    static BFloat16Tensor ones(List<int> shape) => BFloat16Tensor.full(shape, 1.0);
+    static BFloat16Tensor eye(int n) {
+        BFloat16Tensor result = BFloat16Tensor.zeros([n, n]);
+        for (int i = 0; i < n; i++) { result.setFlat(i*n+i, 1.0); }
+        return result;
+    }
+    static BFloat16Tensor fromList(List<double> data, {List<int>? shape = null}) {
+        List<int> dims = TensorLayout.resolveShape(data.length, shape, 10);
+        BFloat16List entries = BFloat16List.fromList(data);
+        return BFloat16Tensor(dims, Uint8List.view(entries.buffer));
+    }
+    static BFloat16Tensor from_list(List<double> data) => BFloat16Tensor.fromList(data);
+    static BFloat16Tensor from_nested(List<List<double>> rows) {
+        int cols = rows.length == 0 ? 0 : rows[0].length;
+        BFloat16Tensor out = BFloat16Tensor.zeros([rows.length, cols]);
+        for (int i = 0; i < rows.length; i++) {
+            List<double> row = rows[i];
+            if (row.length != cols) { throw MathRangeError("Ragged tensor rows"); }
+            for (int j = 0; j < cols; j++) { out.setFlat(i*cols+j, row[j]); }
+        }
+        return out;
+    }
+    BFloat16Tensor copy() => BFloat16Tensor(this.shapeCopy(), this.toBytes());
+    BFloat16Tensor reshape(List<int> shape) => BFloat16Tensor(TensorLayout.resolveShape(this.size, shape, 10), this.toBytes());
+    BFloat16Tensor reshapeView(List<int> shape) => BFloat16Tensor(shape, this.storage);
+    BFloat16Tensor flatten() => this.reshape([this.size]);
+    BFloat16Tensor transpose() => BFloat16Tensor(this.transposedShape(), this.operation(this, 8));
+    BFloat16Tensor add(BFloat16Tensor other) => BFloat16Tensor(this.shapeCopy(), this.binaryData(other, 0));
+    BFloat16Tensor sub(BFloat16Tensor other) => BFloat16Tensor(this.shapeCopy(), this.binaryData(other, 1));
+    BFloat16Tensor mul(BFloat16Tensor other) => BFloat16Tensor(this.shapeCopy(), this.binaryData(other, 2));
+    BFloat16Tensor div(BFloat16Tensor other) => BFloat16Tensor(this.shapeCopy(), this.binaryData(other, 3));
+    BFloat16Tensor parallelMap(double Function(double) fn) {
+        BFloat16Tensor out = BFloat16Tensor.zeros(this.shapeCopy());
+        this.mapInto(out, fn);
+        return out;
+    }
+    double dot(BFloat16Tensor other) => PackedLanes.real(this.operation(other, 5), PackedLanes.productKind(10), 0);
+    Float32Tensor matmul(BFloat16Tensor other) => Float32Tensor(this.matrixShape(other), this.operation(other, 6));
+    Float32Tensor matmulFast(BFloat16Tensor other) => Float32Tensor(this.matrixShape(other), this.operation(other, 7));
+}
+
+reflect BFloat16Tensor {
+    List<int> shape => this.shapeCopy();
+}
+
+/// Compact Float32 tensor. Matrix products use Float32Tensor outputs.
+final class Float32Tensor inherit RealTensor {
+    Float32Tensor(List<int> dims, Uint8List bytes) : super(11, dims, bytes);
+    static Float32Tensor zeros(List<int> shape) => Float32Tensor(shape, TensorLayout.allocate(shape, 11));
+    static Float32Tensor view(Uint8List bytes, List<int> shape) => Float32Tensor(shape, bytes);
+    Float32List asTypedList() => Float32List.view(this.storage.buffer, offsetInBytes: this.storage.offsetInBytes, length: this.size);
+    static Float32Tensor full(List<int> shape, double value) {
+        Float32Tensor result = Float32Tensor.zeros(shape);
+        if (result.size != 0) {
+            result.setFlat(0, value);
+            result.asTypedList().fillRange(0, result.size, value);
+        }
+        return result;
+    }
+    static Float32Tensor ones(List<int> shape) => Float32Tensor.full(shape, 1.0);
+    static Float32Tensor eye(int n) {
+        Float32Tensor result = Float32Tensor.zeros([n, n]);
+        for (int i = 0; i < n; i++) { result.setFlat(i*n+i, 1.0); }
+        return result;
+    }
+    static Float32Tensor fromList(List<double> data, {List<int>? shape = null}) {
+        List<int> dims = TensorLayout.resolveShape(data.length, shape, 11);
+        Float32List entries = Float32List.fromList(data);
+        return Float32Tensor(dims, Uint8List.view(entries.buffer));
+    }
+    static Float32Tensor from_list(List<double> data) => Float32Tensor.fromList(data);
+    static Float32Tensor from_nested(List<List<double>> rows) {
+        int cols = rows.length == 0 ? 0 : rows[0].length;
+        Float32Tensor out = Float32Tensor.zeros([rows.length, cols]);
+        for (int i = 0; i < rows.length; i++) {
+            List<double> row = rows[i];
+            if (row.length != cols) { throw MathRangeError("Ragged tensor rows"); }
+            for (int j = 0; j < cols; j++) { out.setFlat(i*cols+j, row[j]); }
+        }
+        return out;
+    }
+    Float32Tensor copy() => Float32Tensor(this.shapeCopy(), this.toBytes());
+    Float32Tensor reshape(List<int> shape) => Float32Tensor(TensorLayout.resolveShape(this.size, shape, 11), this.toBytes());
+    Float32Tensor reshapeView(List<int> shape) => Float32Tensor(shape, this.storage);
+    Float32Tensor flatten() => this.reshape([this.size]);
+    Float32Tensor transpose() => Float32Tensor(this.transposedShape(), this.operation(this, 8));
+    Float32Tensor add(Float32Tensor other) => Float32Tensor(this.shapeCopy(), this.binaryData(other, 0));
+    Float32Tensor sub(Float32Tensor other) => Float32Tensor(this.shapeCopy(), this.binaryData(other, 1));
+    Float32Tensor mul(Float32Tensor other) => Float32Tensor(this.shapeCopy(), this.binaryData(other, 2));
+    Float32Tensor div(Float32Tensor other) => Float32Tensor(this.shapeCopy(), this.binaryData(other, 3));
+    Float32Tensor parallelMap(double Function(double) fn) {
+        Float32Tensor out = Float32Tensor.zeros(this.shapeCopy());
+        this.mapInto(out, fn);
+        return out;
+    }
+    double dot(Float32Tensor other) => PackedLanes.real(this.operation(other, 5), PackedLanes.productKind(11), 0);
+    Float32Tensor matmul(Float32Tensor other) => Float32Tensor(this.matrixShape(other), this.operation(other, 6));
+    Float32Tensor matmulFast(Float32Tensor other) => Float32Tensor(this.matrixShape(other), this.operation(other, 7));
+}
+
+reflect Float32Tensor {
+    List<int> shape => this.shapeCopy();
+}
+
+/// Compact Float64 tensor. Matrix products use Float64Tensor outputs.
+final class Float64Tensor inherit RealTensor {
+    Float64Tensor(List<int> dims, Uint8List bytes) : super(12, dims, bytes);
+    static Float64Tensor zeros(List<int> shape) => Float64Tensor(shape, TensorLayout.allocate(shape, 12));
+    static Float64Tensor view(Uint8List bytes, List<int> shape) => Float64Tensor(shape, bytes);
+    Float64List asTypedList() => Float64List.view(this.storage.buffer, offsetInBytes: this.storage.offsetInBytes, length: this.size);
+    static Float64Tensor full(List<int> shape, double value) {
+        Float64Tensor result = Float64Tensor.zeros(shape);
+        if (result.size != 0) {
+            result.setFlat(0, value);
+            result.asTypedList().fillRange(0, result.size, value);
+        }
+        return result;
+    }
+    static Float64Tensor ones(List<int> shape) => Float64Tensor.full(shape, 1.0);
+    static Float64Tensor eye(int n) {
+        Float64Tensor result = Float64Tensor.zeros([n, n]);
+        for (int i = 0; i < n; i++) { result.setFlat(i*n+i, 1.0); }
+        return result;
+    }
+    static Float64Tensor fromList(List<double> data, {List<int>? shape = null}) {
+        List<int> dims = TensorLayout.resolveShape(data.length, shape, 12);
+        Float64List entries = Float64List.fromList(data);
+        return Float64Tensor(dims, Uint8List.view(entries.buffer));
+    }
+    static Float64Tensor from_list(List<double> data) => Float64Tensor.fromList(data);
+    static Float64Tensor from_nested(List<List<double>> rows) {
+        int cols = rows.length == 0 ? 0 : rows[0].length;
+        Float64Tensor out = Float64Tensor.zeros([rows.length, cols]);
+        for (int i = 0; i < rows.length; i++) {
+            List<double> row = rows[i];
+            if (row.length != cols) { throw MathRangeError("Ragged tensor rows"); }
+            for (int j = 0; j < cols; j++) { out.setFlat(i*cols+j, row[j]); }
+        }
+        return out;
+    }
+    Float64Tensor copy() => Float64Tensor(this.shapeCopy(), this.toBytes());
+    Float64Tensor reshape(List<int> shape) => Float64Tensor(TensorLayout.resolveShape(this.size, shape, 12), this.toBytes());
+    Float64Tensor reshapeView(List<int> shape) => Float64Tensor(shape, this.storage);
+    Float64Tensor flatten() => this.reshape([this.size]);
+    Float64Tensor transpose() => Float64Tensor(this.transposedShape(), this.operation(this, 8));
+    Float64Tensor add(Float64Tensor other) => Float64Tensor(this.shapeCopy(), this.binaryData(other, 0));
+    Float64Tensor sub(Float64Tensor other) => Float64Tensor(this.shapeCopy(), this.binaryData(other, 1));
+    Float64Tensor mul(Float64Tensor other) => Float64Tensor(this.shapeCopy(), this.binaryData(other, 2));
+    Float64Tensor div(Float64Tensor other) => Float64Tensor(this.shapeCopy(), this.binaryData(other, 3));
+    Float64Tensor parallelMap(double Function(double) fn) {
+        Float64Tensor out = Float64Tensor.zeros(this.shapeCopy());
+        this.mapInto(out, fn);
+        return out;
+    }
+    double dot(Float64Tensor other) => PackedLanes.real(this.operation(other, 5), PackedLanes.productKind(12), 0);
+    Float64Tensor matmul(Float64Tensor other) => Float64Tensor(this.matrixShape(other), this.operation(other, 6));
+    Float64Tensor matmulFast(Float64Tensor other) => Float64Tensor(this.matrixShape(other), this.operation(other, 7));
+}
+
+reflect Float64Tensor {
+    List<int> shape => this.shapeCopy();
+}

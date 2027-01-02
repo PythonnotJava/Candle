@@ -176,6 +176,20 @@ impl Snapshot {
             if !path.is_file() || digest(&fs::read(&path).ok()?) != node.digest {
                 return None;
             }
+            // The fixed-width loader can add storage modules after parsing
+            // the entry graph. They have no import edge. Only traverse the
+            // two known locations relative to a freshly resolved fixed module.
+            // Every source that determined whether to load them is hashed
+            // below, so a change to that decision invalidates this snapshot.
+            if path.ends_with("lib/typed_data/fixed.candle") {
+                let lib = path.parent()?.parent()?;
+                for relative in ["typed_data/packed.candle", "panum/packed.candle"] {
+                    let candidate = lib.join(relative);
+                    if let Some(target) = self.nodes.iter().position(|n| n.path == candidate) {
+                        pending.push((target, normalize(&candidate).ok()?));
+                    }
+                }
+            }
             for (parts, target) in &node.imports {
                 if parts
                     .iter()
@@ -228,6 +242,35 @@ mod tests {
 
     fn digest(bytes: &[u8]) -> String {
         String::from_utf8_lossy(bytes).into_owned()
+    }
+
+    #[test]
+    fn implicit_storage_is_traversed_and_revalidated() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = env::temp_dir().join(format!("candle-storage-{}-{stamp}", std::process::id()));
+        let sdk = dir.join("sdk");
+        let typed = sdk.join("lib/typed_data");
+        let panum = sdk.join("lib/panum");
+        fs::create_dir_all(&typed).unwrap();
+        fs::create_dir_all(&panum).unwrap();
+        let main = dir.join("main.candle");
+        fs::write(&main, "import typed_data.fixed; int main() {return 0;} // Int8 Array").unwrap();
+        fs::write(typed.join("fixed.candle"), "class Int8 {}").unwrap();
+        let storage = typed.join("packed.candle");
+        let array = panum.join("packed.candle");
+        fs::write(&storage, "int bits() {return 8;}").unwrap();
+        fs::write(&array, "int stride() {return 1;}").unwrap();
+        let graph = super::super::load_with_sdk(&main, &sdk).unwrap();
+        assert!(graph.diagnostics.is_empty());
+        let snapshot = Snapshot::capture(&graph, digest).unwrap();
+        assert!(snapshot.matches(&main, &sdk, digest));
+        fs::write(&storage, "int bits() {return 4;}").unwrap();
+        assert!(!snapshot.matches(&main, &sdk, digest));
+        fs::write(&storage, "int bits() {return 8;}").unwrap();
+        fs::remove_file(array).unwrap();
+        assert!(!snapshot.matches(&main, &sdk, digest));
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

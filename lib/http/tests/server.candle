@@ -1,0 +1,156 @@
+import http;
+import net.socket;
+import mime;
+
+/// Run from the SDK root. All traffic stays on an ephemeral loopback port.
+void verify(bool ok, String test) {
+    if (!ok) { throw StateError("HTTP check failed: " + test); }
+}
+
+String exchange(HttpServer server, String wire) {
+    Socket client = Socket.connect("127.0.0.1", server.port(), timeoutMs: 3000);
+    StringBuffer out = StringBuffer();
+    try {
+        client.writeBytes(Bytes.fromRaw(wire));
+        client.shutdownWrite();
+        server.serveOnce();
+        when (true) {
+            List<int> block = client.read(4096);
+            if (block.length == 0) { break; }
+            out.write(Bytes.toRaw(block));
+        }
+    } final { client.close(); }
+    return out.toString();
+}
+
+String callLocal(HttpServer server, String line, String extra) {
+    return exchange(server, line + " HTTP/1.1\r\nHost: local\r\nConnection: close\r\n" + extra + "\r\n");
+}
+
+void setup(HttpRouter router) {
+    router.use(lambda (HttpContext c) {
+        c.response.headers.set("X-App", "Candle");
+        if (c.request.path == "/blocked") {
+            c.response.statusCode = 403;
+            c.response.empty();
+        }
+    });
+    router.get("/item/:id", lambda (HttpContext c) {
+        c.response.cookie(HttpCookie("a", "1"));
+        c.response.cookie(HttpCookie("b", "2"));
+        c.response.text(c.request.param("id") + "|" + c.request.query.all("k").joinWith(",") +
+            "|" + c.request.cookies.get("token"));
+    });
+    router.get("/item/literal", lambda (HttpContext c) { c.response.text("literal"); });
+    router.get("/blocked", lambda (HttpContext c) { c.response.text("unreachable"); });
+    router.post("/form", lambda (HttpContext c) { c.response.text(c.request.form().get("a")); });
+    router.post("/upload", lambda (HttpContext c) {
+        List<HttpPart> parts = c.request.multipart();
+        verify(parts.length == 1 && parts[0].filename == "a;b.bin" && parts[0].name == "f", "part metadata");
+        c.response.bytes(parts[0].bytes());
+    });
+    router.post("/echo", lambda (HttpContext c) {
+        c.response.headers.set("X-Trailer", c.request.trailers.get("x-end"));
+        c.response.raw(c.request.rawBody);
+    });
+    router.get("/events", lambda (HttpContext c) {
+        HttpServerResponse res = c.response;
+        res.event("a\r\nb\n", event: "note", id: "7", retry: 3000);
+        res.event("done");
+    });
+    router.get("/throw", lambda (HttpContext c) { throw StateError("private diagnostic"); });
+    router.get("/broken", lambda (HttpContext c) {
+        c.response.write("begin");
+        throw StateError("late diagnostic");
+    });
+    router.mount("/assets", "lib/http/tests");
+    MimeRegistry local = MimeRegistry();
+    local.register(".candle", "application/x-custom");
+    router.mount("/custom", "lib/http/tests", registry: local);
+}
+
+void routes(HttpServer s) {
+    String r = callLocal(s, "GET /item/%E7%83%9B?k=1&k=a+b", "cOoKiE: token=a=b\r\n");
+    verify(r.startsWith("HTTP/1.1 200 ") && r.contains("x-app: Candle"), "middleware");
+    verify(r.contains("set-cookie: a=1;") && r.contains("set-cookie: b=2;"), "multiple cookies");
+    verify(Utf8.decode(Bytes.fromRaw(r)).endsWith("烛|1,a b|a=b"), "path, repeated fields, cookie");
+    verify(callLocal(s, "GET /item/literal", "").endsWith("\r\n\r\nliteral"), "literal precedence");
+    r = callLocal(s, "HEAD /item/literal", "");
+    verify(r.contains("Content-Length: 7\r\n") && r.endsWith("\r\n\r\n"), "implicit HEAD");
+    verify(callLocal(s, "GET /blocked", "").startsWith("HTTP/1.1 403 "), "middleware stop");
+    verify(callLocal(s, "GET /missing", "").startsWith("HTTP/1.1 404 "), "missing route");
+    r = callLocal(s, "PUT /item/7", "");
+    verify(r.startsWith("HTTP/1.1 405 ") && r.contains("allow: GET, HEAD, OPTIONS"), "method mismatch");
+    verify(callLocal(s, "OPTIONS *", "").startsWith("HTTP/1.1 204 "), "OPTIONS");
+    r = callLocal(s, "GET /throw", "");
+    verify(r.startsWith("HTTP/1.1 500 ") && !r.contains("diagnostic"), "hide internal errors");
+    r = callLocal(s, "GET /broken", "");
+    verify(r.endsWith("5\r\nbegin\r\n") && !r.contains("500"), "close a failed stream");
+}
+
+void bodies(HttpServer s) {
+    String r = exchange(s, "POST /form HTTP/1.1\r\nHost: a\r\nContent-Type: application/x-www-form-urlencoded\r\n" +
+        "Content-Length: 9\r\nExpect: 100-continue\r\n\r\na=x%2By+z");
+    verify(r.startsWith("HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 ") && r.endsWith("x+y z"), "form and expect");
+    String content = Bytes.toRaw([0, 255, 128, 32]) + "\r\n--xyz-not-the-end";
+    String body = "--xyz\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a;b.bin\"\r\n\r\n" +
+        content + "\r\n--xyz--\r\n";
+    r = exchange(s, "POST /upload HTTP/1.1\r\nHost: a\r\nContent-Type: multipart/form-data; boundary=\"xyz\"\r\n" +
+        "Content-Length: " + body.length.toString() + "\r\n\r\n" + body);
+    verify(r.endsWith("\r\n\r\n" + content), "multipart binary preservation");
+    r = exchange(s, "POST /echo HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n" +
+        "2;a=1\r\nab\r\n1\r\nc\r\n0\r\nX-End: yes\r\n\r\nGET /item/literal HTTP/1.1\r\nHost: b\r\n\r\n");
+    verify(r.contains("x-trailer: yes") && r.contains("keep-alive\r\n\r\nabcHTTP/1.1 200 ") &&
+        r.endsWith("close\r\n\r\nliteral"), "chunked, trailers, pipeline and reuse limit");
+    r = callLocal(s, "GET /events", "");
+    verify(r.contains("Transfer-Encoding: chunked") && r.contains("text/event-stream") &&
+        r.contains("event: note\nid: 7\nretry: 3000\ndata: a\ndata: b\ndata: \n\n") &&
+        r.endsWith("data: done\n\n\r\n0\r\n\r\n"), "SSE");
+    r = exchange(s, "GET /events HTTP/1.0\r\n\r\n");
+    verify(r.startsWith("HTTP/1.0 200 ") && !r.contains("chunked") && r.endsWith("data: done\n\n"), "HTTP/1.0 stream");
+}
+
+void rejection(HttpServer s) {
+    String prefix = "POST /echo HTTP/1.1\r\nHost: a\r\n";
+    verify(exchange(s, "GET / HTTP/1.1\r\n\r\n").startsWith("HTTP/1.1 400 "), "Host required");
+    verify(exchange(s, prefix + "Host: b\r\n\r\n").startsWith("HTTP/1.1 400 "), "multiple Host");
+    verify(exchange(s, prefix + "Content-Length: 0\r\nTransfer-Encoding: chunked\r\n\r\n").startsWith("HTTP/1.1 400 "), "ambiguous size");
+    verify(exchange(s, prefix + "Content-Length: 0\r\nContent-Length: 0\r\n\r\n").startsWith("HTTP/1.1 400 "), "duplicate length");
+    verify(exchange(s, prefix + "Content-Length: 3\r\n\r\na").startsWith("HTTP/1.1 400 "), "truncated body");
+    verify(exchange(s, prefix + "Content-Length: 257\r\n\r\n").startsWith("HTTP/1.1 413 "), "length limit");
+    verify(exchange(s, prefix + "Transfer-Encoding: chunked\r\n\r\n101\r\n").startsWith("HTTP/1.1 413 "), "chunk limit");
+    verify(exchange(s, prefix + "X: " + "a".repeat(1024) + "\r\n\r\n").startsWith("HTTP/1.1 431 "), "header limit");
+    verify(callLocal(s, "GET /%2e%2e/path", "").startsWith("HTTP/1.1 400 "), "dot segment");
+    verify(callLocal(s, "GET /item/a%2Fb", "").startsWith("HTTP/1.1 400 "), "encoded slash");
+    verify(callLocal(s, "GET /item/%FF", "").startsWith("HTTP/1.1 400 "), "bad UTF-8");
+    bool rejected = false;
+    try { HttpHeaders().set("foo", "ok\r\nbad: header"); } catch (HttpProtocolError invalid) { rejected = true; }
+    verify(rejected, "header injection");
+}
+
+void files(HttpServer s) {
+    String r = callLocal(s, "GET /assets/server.candle", "Range: bytes=0-5\r\n");
+    verify(r.startsWith("HTTP/1.1 206 ") && r.endsWith("\r\n\r\nimport"), "static range");
+    verify(r.contains("content-type: text/x-candle; charset=utf-8"), "Candle type");
+    verify(callLocal(s, "HEAD /custom/server.candle", "").contains("content-type: application/x-custom\r\n"), "mount registry");
+    verify(callLocal(s, "POST /upload", "Content-Type: multipart/form-data; boundary=a; boundary=b\r\n")
+        .startsWith("HTTP/1.1 400 "), "ambiguous boundary");
+    verify(callLocal(s, "GET /assets/server.candle", "Range: bytes=-0\r\n").startsWith("HTTP/1.1 416 "), "bad range");
+    verify(callLocal(s, "GET /assets/server.candle", "If-None-Match: *\r\n").startsWith("HTTP/1.1 304 "), "conditional");
+    verify(callLocal(s, "GET /assets/.git/config", "").startsWith("HTTP/1.1 403 "), "hidden file");
+    verify(callLocal(s, "GET /assets/missing", "").startsWith("HTTP/1.1 404 "), "missing file");
+}
+
+int main() {
+    HttpServer s = HttpServer.bind("127.0.0.1", 0, timeoutMs: 2000, maxHeaderBytes: 1024,
+        maxBodyBytes: 256, maxRequestsPerConnection: 2);
+    try {
+        setup(s.router);
+        routes(s);
+        bodies(s);
+        rejection(s);
+        files(s);
+    } final { s.close(); }
+    print("HTTP server checks passed");
+    return 0;
+}

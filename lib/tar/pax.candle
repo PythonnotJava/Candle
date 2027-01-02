@@ -1,0 +1,120 @@
+import typed_data;
+import tar.types;
+
+/// POSIX extended records use byte lengths, including the digits and newline.
+final class TarPax {
+    private Map<String, String> globalValues = Map<String, String>();
+    private Map<String, String> localValues = Map<String, String>();
+    bool pending = false;
+
+    /// Preserve a local deletion until the attached member has been parsed.
+    void set(String key, String value, bool shared) {
+        if (key.startsWith("GNU.sparse") || key == "SCHILY.realsize" || key == "SCHILY.filetype") {
+            throw TarError("Sparse and special PAX entries are unsupported");
+        }
+        if (key == "hdrcharset" && value != "" && value != "ISO-IR 10646 2000 UTF-8" && value != "UTF-8") {
+            throw TarError("Only UTF-8 PAX metadata is supported");
+        }
+        if (key != "path" && key != "linkpath" && key != "size" && key != "mtime" &&
+            key != "uid" && key != "gid" && key != "uname" && key != "gname") { return; }
+        if (shared) {
+            if (value.isEmpty) { this.globalValues.remove(key); }
+            else { this.globalValues[key] = value; }
+        } else { this.localValues[key] = value; }
+    }
+
+    String get(String key, String fallback) {
+        if (this.localValues.containsKey(key)) {
+            String value = this.localValues[key];
+            return value.isEmpty ? fallback : value;
+        }
+        if (this.globalValues.containsKey(key)) { return this.globalValues[key]; }
+        return fallback;
+    }
+
+    void nextEntry() {
+        if (this.pending) {
+            this.localValues = Map<String, String>();
+            this.pending = false;
+        }
+    }
+
+    /// Reject invalid UTF-8 rather than silently changing a member name.
+    static String text(Uint8List bytes, int start, int end) {
+        if (end <= start) { return ""; }
+        Uint8List view = Uint8List.sublistView(bytes, start: start, end: end);
+        try { return view.toUtf8(); }
+        catch (StateError error) { throw TarError("Invalid UTF-8 in tar field", offset: start); }
+    }
+
+    /// Consume the complete payload. No record may run into the next member.
+    void parse(Uint8List bytes, int start, int end, bool shared) {
+        int at = start;
+        when (at < end) {
+            int pos = at;
+            int length = 0;
+            when (pos < end && bytes[pos] >= 48 && bytes[pos] <= 57) {
+                length = length * 10 + bytes[pos] - 48;
+                if (length > end - at) { throw TarError("PAX length exceeds header", offset: at); }
+                pos++;
+            }
+            int next = at + length;
+            if (pos == at || next - pos < 4 || bytes[pos] != 32 || bytes[next - 1] != 10) {
+                throw TarError("Invalid PAX record", offset: at);
+            }
+            int key = pos + 1;
+            pos = key;
+            when (pos < next - 1 && bytes[pos] != 61) {
+                if (bytes[pos] <= 32 || bytes[pos] > 126) { throw TarError("Invalid PAX keyword", offset: pos); }
+                pos++;
+            }
+            if (pos == key || pos >= next - 1) { throw TarError("Missing PAX keyword or '='", offset: at); }
+            String name = TarPax.text(bytes, key, pos);
+            // Vendor-specific binary xattrs are not used for reconstruction.
+            if (!name.startsWith("SCHILY.xattr.") && !name.startsWith("LIBARCHIVE.xattr.")) {
+                for (int i = pos + 1; i < next - 1; i++) {
+                    if (bytes[i] == 0) { throw TarError("Embedded NUL in PAX value", offset: i); }
+                }
+                String value = TarPax.text(bytes, pos + 1, next - 1);
+                this.set(name, value, shared);
+            }
+            at = next;
+        }
+        if (!shared) { this.pending = true; }
+    }
+
+    /// Parse nonnegative decimal attributes or the integral part of a signed timestamp.
+    static int decimal(String value, bool time) {
+        if (value.isEmpty || value.length > 128) { throw TarError("Invalid PAX number"); }
+        bool negative = time && value.startsWith("-");
+        int first = negative ? 1 : 0;
+        int dot = value.indexOf(".");
+        int stop = dot < 0 ? value.length : dot;
+        if (stop <= first || (dot >= 0 && (!time || dot == value.length - 1))) {
+            throw TarError("Invalid PAX number");
+        }
+        int number = 0;
+        for (int i = first; i < value.length; i++) {
+            if (i == dot) { continue; }
+            int digit = ord(value[i]) - 48;
+            if (digit < 0 || digit > 9) { throw TarError("Invalid PAX digit"); }
+            if (i < stop) {
+                // Accumulate negatively so the most negative 64-bit time fits.
+                if (number < -922337203685477580 || (number == -922337203685477580 && digit > (negative ? 8 : 7))) {
+                    throw TarError("PAX integer overflow");
+                }
+                number = number * 10 - digit;
+            }
+        }
+        return negative ? number : -number;
+    }
+
+    /// Re-evaluate the field width when the decimal prefix gains a digit.
+    static String record(String key, String value) {
+        String suffix = " " + key + "=" + value + "\n";
+        int width = Utf8.byteLength(suffix);
+        int size = width + 1;
+        when (size != width + size.toString().length) { size = width + size.toString().length; }
+        return size.toString() + suffix;
+    }
+}

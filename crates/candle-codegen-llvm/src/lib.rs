@@ -1,5 +1,7 @@
 //! Textual LLVM IR backend for typed Candle IR.
 
+mod fixed;
+mod native_abi;
 mod roots;
 mod wasm;
 pub use wasm::emit_wasm_llvm;

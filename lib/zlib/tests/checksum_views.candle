@@ -1,0 +1,23 @@
+import zlib;
+import typed_data;
+
+/// Check against externally calculated vectors, including a nonzero
+/// view offset and a split just before the Adler reduction boundary.
+int main() {
+    Uint8List raw = Uint8List(8211);
+    raw.fillRange(0,raw.length,255);
+    Uint8List bytes = Uint8List.sublistView(raw,start:5,end:8204);
+    for (int i=0; i<bytes.length; i++) { bytes[i] = ((i*71)^97)&255; }
+    Uint8List left = Uint8List.sublistView(bytes,end:4095);
+    Uint8List right = Uint8List.sublistView(bytes,start:4095);
+    if (Zlib.crc32(bytes) != 1591102485 || Zlib.adler32(bytes) != 1964045398 ||
+        Zlib.crc32(right, initial:Zlib.crc32(left, initial:2882400018)) != 1173309200 ||
+        Zlib.adler32(right, initial:Zlib.adler32(left, initial:22242962)) != 618945270) {
+        throw StateError("Checksum of offset view or continuation changed");
+    }
+    Uint8List empty = Uint8List.sublistView(raw, start:8211);
+    if (Zlib.crc32(empty, initial:7) != 7 || Zlib.adler32(empty,initial:8) != 8 ||
+        raw[4] != 255 || raw[8204] != 255) { throw StateError("Invalid view access"); }
+    print("Checksum views passed");
+    return 0;
+}

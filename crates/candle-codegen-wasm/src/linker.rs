@@ -12,6 +12,8 @@ pub(super) struct Link {
     pub target: Target,
     pub sp: u32,
     pub inline: HashMap<String, B>,
+    pub fixed: HashMap<String, fixed::Method>,
+    unused_partitions: Vec<u32>,
     pub scalar: bool,
     pub base: u32,
     pub statics: HashMap<String, u32>,
@@ -103,6 +105,8 @@ impl Link {
         Ok(Self {
             scalar: false,
             inline: HashMap::new(),
+            fixed: HashMap::new(),
+            unused_partitions: Vec::new(),
             returns_value: HashSet::new(),
             target,
             first,
@@ -186,6 +190,22 @@ impl Link {
             slot
         }))
     }
+    /// The runtime function table is also used by JS workers. Preserve its
+    /// slot numbers but omit the bodies of private matrix callbacks when
+    /// their only possible callers are absent from the application's graph.
+    pub fn select_partitions(&mut self, live: &HashSet<String>) {
+        for (owner, callback) in [
+            ("td_matmul", "cw_matrix_partition"),
+            ("td_transpose", "cw_transpose_partition"),
+        ] {
+            if !live.contains(owner) && !live.contains(callback) {
+                if let Some(id) = self.ids.get(callback) {
+                    self.unused_partitions.push(*id);
+                }
+            }
+        }
+    }
+
     pub fn literal(&mut self, data: &[u8]) -> u32 {
         if let Some(&addr) = self.strings.get(data) {
             return addr;
@@ -290,7 +310,18 @@ impl Reencode for Link {
         Ok(())
     }
     fn parse_code_section(&mut self, s: &mut enc::CodeSection, r: p::CodeSectionReader<'_>) -> R {
-        reencode::utils::parse_code_section(self, s, r)?;
+        let base = self.original_imports + self.host.len() as u32;
+        for (i, body) in r.into_iter().enumerate() {
+            let body = body?;
+            if self.unused_partitions.contains(&(base + i as u32)) {
+                let mut stub = enc::Function::new([]);
+                stub.instruction(&enc::Instruction::Unreachable);
+                stub.instruction(&enc::Instruction::End);
+                s.function(&stub);
+            } else {
+                self.parse_function_body(s, body)?;
+            }
+        }
         for f in &self.bodies {
             s.function(f);
         }

@@ -1,0 +1,77 @@
+/// Byte-level interoperability checks for native, interpreter and WebAssembly.
+import typed_data;
+import zlib;
+
+void verifyCodec(bool condition, String label) {
+    if (!condition) { throw StateError("zlib portable regression: " + label); }
+}
+
+void wrapperTests() {
+    Uint8List sample = Uint8List.fromUtf8("Hello, Candle! 🕯".repeat(200));
+    Uint8List dict = sample.sublist(0, 19);
+    for (int mode = 0; mode <= 2; mode++) {
+        for (int strategy = 0; strategy <= 4; strategy++) {
+            Uint8List packed = Zlib.compress(sample, format: mode, level: 8, strategy: strategy);
+            Uint8List output = Zlib.decompress(packed, format: mode, maxOutputBytes: sample.length);
+            verifyCodec(Bytes.equals(output.toList(), sample.toList()), "wrapper and strategy");
+        }
+        Uint8List empty = Zlib.compress(Uint8List(0), format: mode, level: 0);
+        verifyCodec(Zlib.decompress(empty, format: mode, maxOutputBytes: 0).length == 0, "empty stream");
+        ZlibEncoder encoder = ZlibEncoder(format: mode);
+        ZlibDecoder decoder = ZlibDecoder(format: mode == 2 ? mode : ZlibFormat.auto);
+        BytesBuilder received = BytesBuilder();
+        received.add(decoder.add(encoder.add(sample)));
+        received.add(decoder.add(encoder.flush()));
+        verifyCodec(received.length == sample.length, "sync flush");
+        received.add(decoder.finish(input: encoder.finish(input: sample)));
+        verifyCodec(received.takeBytes().toUtf8() == sample.toUtf8().repeat(2), "stream finish");
+        verifyCodec(encoder.isClosed() && decoder.isClosed(), "stream closed");
+        if (mode != 1) {
+            Uint8List compressed = Zlib.compress(sample, format: mode, dictionary: dict);
+            Uint8List result = Zlib.decompress(compressed, format: mode, dictionary: dict);
+            verifyCodec(result.toUtf8() == sample.toUtf8(), "preset dictionary");
+        }
+    }
+}
+
+void foreignStreams() {
+    // RFC 1950 stream produced independently with Python zlib.compress. The first
+    // DEFLATE block is dynamic and the decoded length is 13,350 bytes.
+    Uint8List compressed = Uint8List.fromList([
+        120, 156, 237, 204, 59, 18, 194, 48, 12, 0, 209, 171, 232, 4, 12, 225, 19, 160, 206, 73, 76,
+        44, 24, 205, 196, 118, 198, 82, 1, 183, 199, 167, 160, 218, 114, 139, 125, 75, 170, 121, 83, 89,
+        91, 217, 187, 186, 107, 150, 156, 34, 201, 171, 117, 9, 245, 176, 250, 150, 172, 161, 189, 88, 181,
+        145, 171, 116, 221, 53, 44, 172, 85, 57, 78, 167, 243, 229, 58, 223, 238, 15, 25, 138, 20, 251,
+        140, 221, 191, 229, 217, 54, 63, 44, 192, 192, 192, 192, 192, 192, 192, 192, 192, 192, 192, 192, 192,
+        192, 192, 192, 192, 192, 192, 192, 192, 192, 192, 192, 192, 192, 192, 192, 192, 192, 192, 192, 192, 192,
+        192, 192, 192, 192, 192, 192, 192, 192, 192, 192, 192, 192, 192, 192, 192, 192, 192, 255, 129, 127, 191,
+        166, 174, 79]);
+    Uint8List decoded = Zlib.decompress(compressed, format: ZlibFormat.auto);
+    verifyCodec(decoded.length == 13350 && Zlib.crc32(decoded) == 1231995406, "dynamic Huffman");
+    Uint8List a = decoded.sublist(0, 3000);
+    Uint8List b = decoded.sublist(3000, decoded.length);
+    verifyCodec(Zlib.crc32Combine(Zlib.crc32(a), Zlib.crc32(b), b.length) == Zlib.crc32(decoded), "combined CRC");
+    verifyCodec(Zlib.adler32Combine(Zlib.adler32(a), Zlib.adler32(b), b.length) == Zlib.adler32(decoded), "combined Adler");
+    BytesBuilder joined = BytesBuilder();
+    joined.add(Zlib.gzip(a));
+    joined.add(Zlib.gzip(b));
+    Uint8List members = joined.takeBytes();
+    verifyCodec(Bytes.equals(Zlib.gunzip(members).toList(), decoded.toList()), "concatenated gzip");
+    int rejected = 0;
+    try { Zlib.gunzip(members, maxOutputBytes: decoded.length - 1); } catch (ZlibError e) { rejected++; }
+    members[members.length - 8] = members[members.length - 8] ^ 1;
+    try { Zlib.gunzip(members); } catch (ZlibError e) { rejected++; }
+    try { Zlib.inflate(Uint8List.fromList([7])); } catch (ZlibError e) { rejected++; }
+    try { Zlib.inflate(Uint8List.fromList([1, 8, 0, 247, 255, 1])); } catch (ZlibError e) { rejected++; }
+    try { Zlib.decompress(compressed, maxOutputBytes: 13349); } catch (ZlibError e) { rejected++; }
+    compressed[compressed.length - 1] = compressed[compressed.length - 1] ^ 1;
+    try { Zlib.decompress(compressed); } catch (ZlibError e) { rejected++; }
+    verifyCodec(rejected == 6, "invalid stream rejection");
+}
+
+int main() {
+    wrapperTests();
+    foreignStreams();
+    print("zlib-portable-ok");
+    return 0;
+}

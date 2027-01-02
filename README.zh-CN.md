@@ -4,7 +4,11 @@
 
 [English](README.md) · **简体中文** · [官网](https://www.robot-shadow.cn/extend/candle/) · [在线运行](https://www.robot-shadow.cn/extend/candle/docs/#hello) · [下载 Windows x64 SDK](https://github.com/Spiritst/Candle/releases/latest/download/Candle-windows-x86_64.zip)
 
-Candle（烛）是一门面向原生应用和 Web 的静态类型编程语言，支持 LLVM 和 WebAssembly 后端。你可以用 `parallel` 分配多核任务，把带文档注释的函数注册成 MCP 工具，也可以把第三方库作为智能体技能分发。
+Candle（烛）是一门支持原生应用、Web 和嵌入式开发的静态类型编程语言。你可以用 `parallel` 分配多核任务，把带文档注释的函数注册成 MCP 工具，也可以把第三方库作为智能体技能分发。
+
+## 嵌入式开发
+
+[打开 Candle Micro 网页串口工作台](https://www.robot-shadow.cn/extend/candle/micro/)，无需安装 SDK 即可编写、编译和仿真程序。支持 ESP32-C3 和 STM32F103C6/C8。桌面 Chrome 或 Edge 可授权串口，直接烧录和查看设备输出。单步执行仅限仿真。Windows SDK 同时提供 [Micro 命令行工具和示例](runtime/micro/README.md)。
 
 ## 运行第一个程序
 

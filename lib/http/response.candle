@@ -1,0 +1,194 @@
+import net.socket;
+import http.headers;
+import http.cookie;
+
+/// One response per request. The server owns the framing and closes unfinished streams.
+final class HttpServerResponse {
+    private Socket socket;
+    private bool headOnly;
+    private String version;
+    private bool chunked = false;
+    private bool sendBody = false;
+    int statusCode = 200;
+    HttpHeaders headers = HttpHeaders();
+    bool keepAlive;
+    bool started = false;
+    bool ended = false;
+
+    HttpServerResponse(this.socket, this.headOnly, this.keepAlive, this.version);
+
+    static String reason(int code) {
+        if (code == 200) { return "OK"; }
+        if (code == 201) { return "Created"; }
+        if (code == 202) { return "Accepted"; }
+        if (code == 204) { return "No Content"; }
+        if (code == 205) { return "Reset Content"; }
+        if (code == 206) { return "Partial Content"; }
+        if (code == 301) { return "Moved Permanently"; }
+        if (code == 302) { return "Found"; }
+        if (code == 303) { return "See Other"; }
+        if (code == 304) { return "Not Modified"; }
+        if (code == 307) { return "Temporary Redirect"; }
+        if (code == 308) { return "Permanent Redirect"; }
+        if (code == 400) { return "Bad Request"; }
+        if (code == 401) { return "Unauthorized"; }
+        if (code == 403) { return "Forbidden"; }
+        if (code == 404) { return "Not Found"; }
+        if (code == 405) { return "Method Not Allowed"; }
+        if (code == 408) { return "Request Timeout"; }
+        if (code == 409) { return "Conflict"; }
+        if (code == 413) { return "Content Too Large"; }
+        if (code == 414) { return "URI Too Long"; }
+        if (code == 415) { return "Unsupported Media Type"; }
+        if (code == 416) { return "Range Not Satisfiable"; }
+        if (code == 417) { return "Expectation Failed"; }
+        if (code == 422) { return "Unprocessable Content"; }
+        if (code == 429) { return "Too Many Requests"; }
+        if (code == 431) { return "Request Header Fields Too Large"; }
+        if (code == 500) { return "Internal Server Error"; }
+        if (code == 501) { return "Not Implemented"; }
+        if (code == 502) { return "Bad Gateway"; }
+        if (code == 503) { return "Service Unavailable"; }
+        if (code == 504) { return "Gateway Timeout"; }
+        if (code == 505) { return "HTTP Version Not Supported"; }
+        return "";
+    }
+
+    void cookie(HttpCookie value) {
+        if (this.started) { throw HttpProtocolError(500, "Response already sent"); }
+        this.headers.add("Set-Cookie", value.serialize());
+    }
+
+    /// Format an IMF-fixdate in GMT, independent of the process locale.
+    private static String dateHeader() {
+        DateTime dt = Time.nowUtc();
+        List<String> months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+        return dt.format("E").substring(0, 3) + ", " + dt.format("dd") + " " + months[dt.month() - 1] +
+            " " + dt.format("yyyy HH:mm:ss") + " GMT";
+    }
+
+    /// length = -1 selects a streaming response. Never trust user-supplied framing.
+    private void begin(int length, String contentType) {
+        if (this.started || this.statusCode < 200 || this.statusCode > 599) {
+            throw HttpProtocolError(500, "Invalid response state");
+        }
+        int code = this.statusCode;
+        bool allowLength = code != 204 && code != 304;
+        if (code == 205) { length = 0; }
+        this.sendBody = allowLength && !this.headOnly && code != 205;
+        this.chunked = this.sendBody && length < 0 && this.version == "HTTP/1.1";
+        if (this.headers.hasToken("connection", "close") || (this.sendBody && length < 0 && !this.chunked)) {
+            this.keepAlive = false;
+        }
+        if (!contentType.isEmpty) { this.headers.set("Content-Type", contentType); }
+        StringBuffer head = StringBuffer();
+        head.write(this.version + " " + code.toString() + " " + HttpServerResponse.reason(code) + "\r\n");
+        if (!this.headers.has("date")) { head.write("Date: " + HttpServerResponse.dateHeader() + "\r\n"); }
+        for (int i = 0; i < this.headers.count(); i++) {
+            String name = this.headers.nameAt(i);
+            if (name == "connection" || name == "content-length" || name == "transfer-encoding") { continue; }
+            head.write(name + ": " + this.headers.valueAt(i) + "\r\n");
+        }
+        if (this.chunked) { head.write("Transfer-Encoding: chunked\r\n"); }
+        else if (allowLength && length >= 0) { head.write("Content-Length: " + length.toString() + "\r\n"); }
+        if (this.keepAlive) { head.write("Connection: keep-alive\r\n\r\n"); }
+        else { head.write("Connection: close\r\n\r\n"); }
+        this.started = true;
+        this.socket.write(head.toString());
+    }
+
+    void bytes(List<int> data, {String contentType = "application/octet-stream"}) {
+        this.begin(data.length, contentType);
+        if (this.sendBody && data.length > 0) { this.socket.writeBytes(data); }
+        this.ended = true;
+    }
+
+    /// Send a byte string (Fs.readBytes) in bounded blocks, also useful for ranges.
+    void raw(String data, {String contentType = "application/octet-stream"}) {
+        this.begin(data.length, contentType);
+        if (this.sendBody) {
+            for (int i = 0; i < data.length; i += 65536) {
+                this.socket.writeBytes(Bytes.fromRaw(data.substring(i, (i + 65536).clamp(i, data.length))));
+            }
+        }
+        this.ended = true;
+    }
+
+    void text(String value, {String contentType = "text/plain; charset=utf-8"}) {
+        this.bytes(Utf8.encode(value), contentType: contentType);
+    }
+
+    void html(String value) { this.text(value, contentType: "text/html; charset=utf-8"); }
+
+    /// Pass serialized JSON, for example Json.object output.
+    void json(String value) { this.text(value, contentType: "application/json; charset=utf-8"); }
+
+    /// HEAD for a known-size asset without reading its body.
+    void headOnlyFile(int length, String contentType) {
+        if (!this.headOnly || length < 0) { throw HttpProtocolError(500, "Invalid HEAD response"); }
+        this.begin(length, contentType);
+        this.ended = true;
+    }
+
+    void empty() {
+        this.begin(0, "");
+        this.ended = true;
+    }
+
+    void redirect(String location, {int status = 302}) {
+        this.statusCode = status;
+        this.headers.set("Location", location);
+        this.empty();
+    }
+
+    void startStream({String contentType = "application/octet-stream"}) { this.begin(-1, contentType); }
+
+    void writeBytes(List<int> data) {
+        if (this.ended) { throw HttpProtocolError(500, "Response finished"); }
+        if (!this.started) { this.startStream(); }
+        if (data.length == 0 || !this.sendBody) { return; }
+        if (this.chunked) { this.socket.write(HttpSyntax.hex(data.length) + "\r\n"); }
+        this.socket.writeBytes(data);
+        if (this.chunked) { this.socket.write("\r\n"); }
+    }
+
+    void write(String value) {
+        if (!this.started) { this.startStream(contentType: "text/plain; charset=utf-8"); }
+        this.writeBytes(Utf8.encode(value));
+    }
+
+    /// Emit one SSE message immediately. Prefix every data line, including a trailing empty line.
+    void event(String data, {String event = "", String id = "", int retry = -1}) {
+        if (!HttpSyntax.fieldValue(event) || !HttpSyntax.fieldValue(id)) {
+            throw HttpProtocolError(500, "Invalid SSE metadata");
+        }
+        if (!this.started) {
+            this.headers.set("Cache-Control", "no-cache");
+            this.headers.set("X-Accel-Buffering", "no");
+            this.startStream(contentType: "text/event-stream; charset=utf-8");
+        }
+        StringBuffer lines = StringBuffer();
+        if (!event.isEmpty) { lines.writeln("event: " + event); }
+        if (!id.isEmpty) { lines.writeln("id: " + id); }
+        if (retry >= 0) { lines.writeln("retry: " + retry.toString()); }
+        String normalized = data.replaceAll("\r\n", "\n").replaceAll("\r", "\n");
+        lines.write("data: " + normalized.replaceAll("\n", "\ndata: ") + "\n\n");
+        this.write(lines.toString());
+    }
+
+    void finish() {
+        if (this.ended) { return; }
+        if (!this.started) { this.empty(); return; }
+        if (this.chunked) { this.socket.write("0\r\n\r\n"); }
+        this.ended = true;
+    }
+
+    /// Errors after commitment must close the connection without a second status line.
+    void fail(int status) {
+        this.keepAlive = false;
+        if (this.started) { return; }
+        this.headers = HttpHeaders();
+        this.statusCode = status;
+        this.text(HttpServerResponse.reason(status));
+    }
+}

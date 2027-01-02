@@ -1,0 +1,50 @@
+import process;
+
+void check(bool ok, String label) {
+    if (!ok) { throw StateError(label); }
+}
+
+Future<int> main() async {
+    bool invalid = false;
+    try { ProcessMonitor fast = ProcessMonitor(intervalMs: 0); fast.close(); }
+    catch (RangeError failure) { invalid = true; }
+    check(invalid, "invalid interval");
+    if (!Process.supported()) {
+        bool rejected = false;
+        try { ProcessMonitor blocked = ProcessMonitor(); blocked.close(); }
+        catch (StateError failure) { rejected = true; }
+        check(rejected, "sandbox rejects native sampling");
+        print("process monitor sandbox passed");
+        return 0;
+    }
+    ProcessMonitor monitor = ProcessMonitor(intervalMs: 200);
+    try {
+        int id = Process.id();
+        int deadline = now() + 10000;
+        ProcessSnapshot? first = monitor.poll();
+        when (first == null && now() < deadline) {
+            await Future.delayed(Duration(milliseconds: 10));
+            first = monitor.poll();
+        }
+        check(first != null && first!.error == 0, "first observation");
+        ProcessInfo? me = first!.find(id);
+        check(me != null && me!.executable == "", "lightweight observation");
+        ProcessSnapshot? second = await monitor.pollAsync(rowsPerSlice: 16);
+        when (second == null && now() < deadline) {
+            await Future.delayed(Duration(milliseconds: 10));
+            second = await monitor.pollAsync(rowsPerSlice: 16);
+        }
+        check(second != null && second!.error == 0, "sliced observation");
+        ProcessInfo? updated = second!.find(id);
+        check(updated != null && updated!.sameInstance(me!), "consistent identity");
+        check(updated!.cpuUsage >= 0.0 && updated!.cpuUsage <= 100.0, "background rate");
+    } final {
+        monitor.close();
+    }
+    monitor.close();
+    check(monitor.poll() == null, "idempotent close");
+    ProcessSnapshot? closed = await monitor.pollAsync();
+    check(closed == null, "closed async poll");
+    print("process monitor passed");
+    return 0;
+}

@@ -1,0 +1,222 @@
+import process.binding;
+
+/// A single observation. Missing numeric counters are -1. Text may be
+/// unavailable because of access restrictions or a lightweight snapshot.
+final class ProcessInfo {
+    /// The numeric PID can be reused. Always pair it with the creation key.
+    final int pid;
+    /// Parent PID as observed in this snapshot.
+    final int parentPid;
+    /// Native process creation key. Zero means that identity is unknown.
+    final int creationKey;
+    /// Creation time since the Unix epoch, in milliseconds.
+    final int startedMillis;
+    /// Image name, without directory components.
+    final String name;
+    /// Absolute image path when requested and accessible.
+    final String executable;
+    /// Account name, or numeric UID if the Linux account is unavailable.
+    final String user;
+    /// Raw command line on Windows or joined argv on Linux. May contain secrets.
+    final String commandLine;
+    /// Active threads at enumeration time.
+    final int threadCount;
+    /// Windows handle count or Linux open file descriptor count.
+    final int handleCount;
+    /// Session identifier.
+    final int sessionId;
+    /// Windows priority class or Linux nice value.
+    final int priority;
+    /// Native Windows CPU affinity bitset. Zero means unavailable.
+    final int affinityMask;
+    /// Resident memory in bytes, including shared pages.
+    final int memoryUsage;
+    /// Peak resident memory in bytes.
+    final int peakMemory;
+    /// Windows private committed bytes, when available.
+    final int privateBytes;
+    /// Accumulated CPU time in user mode, in microseconds.
+    final int userMicros;
+    /// Accumulated CPU time in kernel mode, in microseconds.
+    final int kernelMicros;
+    /// Cumulative read transfer bytes, including non-disk I/O.
+    final int readBytes;
+    /// Cumulative write transfer bytes, including non-disk I/O.
+    final int writeBytes;
+    /// Read bytes per second since the previous sample.
+    final int readBytesPerSecond;
+    /// Write bytes per second since the previous sample.
+    final int writeBytesPerSecond;
+    /// CPU percent of total logical CPU capacity, or -1 without a baseline.
+    final double cpuUsage;
+    /// Failure opening this process or reading its identity. Zero on success.
+    final int queryError;
+    /// Status of the last liveness check or management request.
+    int lastError = 0;
+
+    /// All identity and counter fields are frozen for the lifetime of this row.
+    ProcessInfo(this.name, this.executable, this.user, this.commandLine,
+        this.pid, this.parentPid, this.creationKey, this.startedMillis,
+        this.threadCount, this.handleCount, this.sessionId, this.priority,
+        this.affinityMask, this.memoryUsage, this.peakMemory, this.privateBytes,
+        this.userMicros, this.kernelMicros, this.readBytes, this.writeBytes,
+        this.queryError, this.cpuUsage, this.readBytesPerSecond, this.writeBytesPerSecond);
+
+    /// Decode a packed row before the owning JSON document is released.
+    static ProcessInfo decode(int doc, int row) {
+        int data = jsonAt(doc, row, 4);
+        int basis = jsonAsInt(doc, jsonAt(doc, data, 17));
+        return ProcessInfo(
+            jsonAsString(doc, jsonAt(doc, row, 0)), jsonAsString(doc, jsonAt(doc, row, 1)),
+            jsonAsString(doc, jsonAt(doc, row, 2)), jsonAsString(doc, jsonAt(doc, row, 3)),
+            jsonAsInt(doc, jsonAt(doc, data, 0)), jsonAsInt(doc, jsonAt(doc, data, 1)),
+            jsonAsInt(doc, jsonAt(doc, data, 2)), jsonAsInt(doc, jsonAt(doc, data, 3)),
+            jsonAsInt(doc, jsonAt(doc, data, 4)), jsonAsInt(doc, jsonAt(doc, data, 5)),
+            jsonAsInt(doc, jsonAt(doc, data, 6)), jsonAsInt(doc, jsonAt(doc, data, 7)),
+            jsonAsInt(doc, jsonAt(doc, data, 8)), jsonAsInt(doc, jsonAt(doc, data, 9)),
+            jsonAsInt(doc, jsonAt(doc, data, 10)), jsonAsInt(doc, jsonAt(doc, data, 11)),
+            jsonAsInt(doc, jsonAt(doc, data, 12)), jsonAsInt(doc, jsonAt(doc, data, 13)),
+            jsonAsInt(doc, jsonAt(doc, data, 14)), jsonAsInt(doc, jsonAt(doc, data, 15)),
+            jsonAsInt(doc, jsonAt(doc, data, 16)), basis < 0 ? -1.0 : basis / 100.0,
+            jsonAsInt(doc, jsonAt(doc, data, 18)), jsonAsInt(doc, jsonAt(doc, data, 19)));
+    }
+
+    /// Compare the kernel creation key as well as the PID.
+    bool sameInstance(ProcessInfo other) {
+        return this.pid == other.pid && this.creationKey > 0 && this.creationKey == other.creationKey;
+    }
+
+    /// Read the current parent. For trees use snapshot.parentOf instead.
+    ProcessInfo? parent() {
+        if (this.parentPid <= 0 || this.parentPid == this.pid) { return null; }
+        return ProcessSnapshot.capture(this.parentPid, false).parentOf(this);
+    }
+
+    /// Enumerate current children. For trees reuse snapshot.childrenOf.
+    List<ProcessInfo> children() => ProcessSnapshot.capture(-1, false).childrenOf(this);
+
+    private bool apply(int op, int value) {
+        this.lastError = process_control(this.pid, this.creationKey, op, value);
+        return this.lastError == 0;
+    }
+
+    /// Check whether this specific instance is still alive and accessible.
+    bool isAlive() => this.apply(0, 0);
+
+    /// Request forced termination. Completion may be asynchronous.
+    bool terminate({int exitCode = 1}) => this.apply(1, exitCode);
+
+    /// Request a pause when permitted by the OS.
+    bool suspend() => this.apply(2, 0);
+
+    /// Resume an instance previously paused by the caller.
+    bool resume() => this.apply(3, 0);
+
+    /// Apply a Windows priority class. Real-time priority is excluded.
+    bool setPriority(int priorityClass) => this.apply(4, priorityClass);
+
+    /// Restrict a Windows process to a nonempty native CPU mask.
+    bool setAffinity(int mask) => this.apply(5, mask);
+}
+
+/// A point-in-time view. Parent and child queries on this object do not
+/// access the OS or retain a graph of cross-referenced ProcessInfo objects.
+final class ProcessSnapshot {
+    /// Captured rows, including inaccessible processes where possible.
+    final List<ProcessInfo> rows = [];
+    /// Zero on success. Per-process failures appear in ProcessInfo.queryError.
+    int error = 0;
+
+    /// Host PID, or -1 on unsupported targets.
+    static int currentId() => process_id();
+
+    /// Internal adapter. Use Process.snapshot, Process.list or Process.find.
+    static ProcessSnapshot capture(int pid, bool details) {
+        if (process_id() < 0) {
+            ProcessSnapshot shot = ProcessSnapshot();
+            shot.error = -1; // ProcessError.unsupported
+            return shot;
+        }
+        return ProcessDecoder(process_snapshot(pid, details ? 1 : 0)).finish();
+    }
+
+    /// Return the row with this PID, or null when absent.
+    ProcessInfo? find(int pid) {
+        for (int i = 0; i < this.rows.length; i++) {
+            if (this.rows[i].pid == pid) { return this.rows[i]; }
+        }
+        return null;
+    }
+
+    /// Ignore recycled PIDs whose newer owner cannot be the parent.
+    ProcessInfo? parentOf(ProcessInfo child) {
+        if (child.parentPid <= 0 || child.pid == child.parentPid) { return null; }
+        ProcessInfo? parent = this.find(child.parentPid);
+        if (parent == null || parent!.creationKey <= 0 || parent!.creationKey > child.creationKey) {
+            return null;
+        }
+        return parent;
+    }
+
+    /// Direct children whose creation times are consistent with this parent.
+    List<ProcessInfo> childrenOf(ProcessInfo parent) {
+        List<ProcessInfo> children = [];
+        if (parent.pid <= 0 || parent.creationKey <= 0) { return children; }
+        for (int i = 0; i < this.rows.length; i++) {
+            ProcessInfo p = this.rows[i];
+            if (p.parentPid == parent.pid && p.pid != parent.pid && p.creationKey >= parent.creationKey) {
+                children.add(p);
+            }
+        }
+        return children;
+    }
+}
+
+/// Own a single JSON document until all rows have been decoded. A monitor
+/// can yield between batches without issuing another native sampling call.
+final class ProcessDecoder {
+    final ProcessSnapshot shot = ProcessSnapshot();
+    int doc = 0;
+    int items = 0;
+    int count = 0;
+    int index = 0;
+
+    ProcessDecoder(String raw) {
+        this.doc = jsonParse(raw);
+        if (this.doc <= 0) {
+            this.shot.error = -4; // ProcessError.invalid
+        } else {
+            int root = jsonRoot(this.doc);
+            this.shot.error = jsonAsInt(this.doc, jsonAt(this.doc, root, 0));
+            this.items = jsonAt(this.doc, root, 1);
+            this.count = jsonCount(this.doc, this.items);
+        }
+    }
+
+    /// Append at most limit rows. True means the snapshot is complete.
+    bool take(int limit) {
+        int end = this.index + limit;
+        if (end > this.count) { end = this.count; }
+        int handle = this.doc;
+        int array = this.items;
+        for (int i = this.index; i < end; i++) {
+            this.shot.rows.add(ProcessInfo.decode(handle, jsonAt(handle, array, i)));
+        }
+        this.index = end;
+        return end == this.count;
+    }
+
+    /// Synchronous convenience for direct lookups and small snapshots.
+    ProcessSnapshot finish() {
+        try { this.take(this.count); } final { this.close(); }
+        return this.shot;
+    }
+
+    /// Release the JSON document once, including when a poll is cancelled.
+    void close() {
+        if (this.doc > 0) {
+            jsonRelease(this.doc);
+            this.doc = 0;
+        }
+    }
+}

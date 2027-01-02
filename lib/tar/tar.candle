@@ -1,0 +1,37 @@
+import typed_data;
+import tar.types;
+import tar.reader;
+import tar.writer;
+
+export { Tar, TarArchive, TarEntry, TarError, TarFormat, TarMetadata, TarWriter };
+
+/// Read and write tar archives, including gzip-wrapped .tar.gz and .tgz files.
+final class Tar {
+    /// Use PAX by default, emitting extended records only when needed.
+    static TarWriter create({String format = "pax", int maxOutputBytes = 67108864}) {
+        return TarWriter(format: format, maxOutputBytes: maxOutputBytes);
+    }
+
+    /// Detect gzip automatically and bound the complete uncompressed archive.
+    static TarArchive openPacked(Uint8List bytes, {int maxEntries = 100000,
+            int maxOutputBytes = 67108864, int maxMetadataBytes = 4194304}) {
+        return TarArchive.open(bytes, maxEntries, maxOutputBytes, maxMetadataBytes);
+    }
+
+    /// Validate integer byte values before conversion to packed storage.
+    static TarArchive openBytes(List<int> bytes, {int maxEntries = 100000,
+            int maxOutputBytes = 67108864, int maxMetadataBytes = 4194304}) {
+        TarChecks.budget(maxOutputBytes);
+        if (bytes.length > 536870912 || (bytes.length > maxOutputBytes &&
+            (bytes[0] != 31 || bytes[1] != 139))) { throw TarError("Tar exceeds size limit"); }
+        return TarArchive.open(TarChecks.pack(bytes), maxEntries, maxOutputBytes, maxMetadataBytes, copy: false);
+    }
+
+    /// Read a local archive. The input limit applies before the file is loaded.
+    static TarArchive openFile(String path, {int maxEntries = 100000,
+            int maxOutputBytes = 67108864, int maxMetadataBytes = 4194304, int maxInputBytes = 134217728}) {
+        if (maxInputBytes < 0 || maxInputBytes > 536870912) { throw TarError("Invalid maxInputBytes"); }
+        TarChecks.budget(maxOutputBytes);
+        return TarArchive.open(TarChecks.file(path, maxInputBytes), maxEntries, maxOutputBytes, maxMetadataBytes, copy: false);
+    }
+}

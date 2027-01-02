@@ -26,6 +26,7 @@ pub(super) fn build(options: &BuildOptions) -> Result<PathBuf, String> {
         false,
         options.exports.is_empty(),
         web.then_some(&mut packages),
+        true,
     )?;
     let module = lower(&unit).map_err(|e| format!("CIR lowering failed: {}", e.message))?;
     let workers = compute::entries(&unit, &module, &options.exports);

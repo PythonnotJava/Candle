@@ -1,0 +1,41 @@
+// Multiply square 256 x 256 matrices. Warm up once and report the total
+// milliseconds for 32 multiplications, including result allocation and sum.
+// Each result fits exactly in int32 and float32.
+import typed_data;
+import panum;
+int main() {
+    int n = 256;
+    int repeats = 32;
+    Array<Int8> a = Array<Int8>.zeros([n, n]);
+    Array<Float16> h = Array<Float16>.zeros([n, n]);
+    Array<Float32> x = Array<Float32>.zeros([n, n]);
+    Array<double> y = Array<double>.zeros([n, n]);
+    for (int i = 0; i < n*n; i++) {
+        int v = (7*(i ~/ n)+3*(i%n)) % 11 - 5;
+        a.setFlat(i, Int8(v));
+        h.setFlat(i, Float16(v*1.0));
+        x.setFlat(i, Float32(v*1.0));
+        y._set_flat(i, v*1.0);
+    }
+    int ref = a.matmulFast(a).sum();
+    if (ref != 558 || h.matmulFast(h).sum() != ref || x.matmulFast(x).sum() != ref || y.matmulFast(y).sum() != ref) {
+        throw StateError("Inconsistent matrix product");
+    }
+    int c = 0;
+    int t = now();
+    for (int rep = 0; rep < repeats; rep++) { c += a.matmulFast(a).sum(); }
+    print("i8-i32 " + (now() - t).toString() + " " + c.toString());
+    double f = 0.0;
+    t = now();
+    for (int rep = 0; rep < repeats; rep++) { f += h.matmulFast(h).sum(); }
+    print("f16-f32 " + (now() - t).toString() + " " + f.toString());
+    f = 0.0;
+    t = now();
+    for (int rep = 0; rep < repeats; rep++) { f += x.matmulFast(x).sum(); }
+    print("f32 " + (now() - t).toString() + " " + f.toString());
+    f = 0.0;
+    t = now();
+    for (int rep = 0; rep < repeats; rep++) { f += y.matmulFast(y).sum(); }
+    print("f64 " + (now() - t).toString() + " " + f.toString());
+    return 0;
+}

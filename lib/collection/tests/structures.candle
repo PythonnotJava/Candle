@@ -1,0 +1,149 @@
+/// Portable regression test: no files, networking or platform-dependent data.
+import collection.structures;
+
+void verify(bool ok, String name) {
+    if (!ok) { throw StateError("Collection structures: " + name); }
+}
+
+void ringBuffer() {
+    Deque<int> d = Deque<int>();
+    verify(d.isEmpty(), "initial deque");
+    for (int i = 0; i < 8; i++) { d.addLast(i); }
+    for (int i = 0; i < 5; i++) { verify(d.removeFirst() == i, "move head"); }
+    // The first growth happens while the buffer wraps around.
+    for (int i = 8; i < 25; i++) { d.addLast(i); }
+    for (int i = 4; i >= -75; i--) { d.addFirst(i); }
+    verify(d.first() == -75 && d.last() == 24 && d.length() == 100, "both ends");
+    List<int> values = d.toList();
+    for (int i = 0; i < 100; i++) {
+        verify(d.at(i) == i - 75 && values[i] == i - 75, "wrapped snapshot");
+    }
+    values[0] = 99;
+    verify(d.first() == -75, "snapshot independence");
+    for (int i = 0; i < 50; i++) {
+        verify(d.removeLast() == 24 - i && d.removeFirst() == i - 75, "alternate ends");
+    }
+    verify(d.isEmpty() && d.length() == 0, "drained deque");
+    d.addAll([10,20]);
+    d.clear();
+    d.addFirst(3);
+    verify(d.removeLast() == 3 && d.isEmpty(), "deque reuse");
+    int errors = 0;
+    try { d.removeFirst(); } catch (StateError e) { errors++; }
+    try { d.removeLast(); } catch (StateError e) { errors++; }
+    try { d.at(-1); } catch (RangeError e) { errors++; }
+    try { d.at(0); } catch (RangeError e) { errors++; }
+    verify(errors == 4 && d.isEmpty(), "empty and index errors");
+}
+
+void queuesAndStacks() {
+    Queue<String> q = Queue<String>();
+    q.enqueue("中");
+    q.enqueueAll(["文", "🌿", "文"]);
+    verify(q.length() == 4 && q.peek() == "中" && q.dequeue() == "中", "FIFO");
+    verify(q.toList().joinWith(" ") == "文 🌿 文", "queue snapshot");
+    Stack<String> s = Stack<String>();
+    s.pushAll(q.toList());
+    s.push("top");
+    verify(s.length() == 4 && s.peek() == "top", "stack peek");
+    verify(s.toList().joinWith(" ") == "top 文 🌿 文", "stack order");
+    verify(s.pop() == "top" && s.pop() == "文" && s.pop() == "🌿", "LIFO");
+    s.clear();
+    q.clear();
+    int errors = 0;
+    try { s.pop(); } catch (StateError e) { errors++; }
+    try { q.dequeue(); } catch (StateError e) { errors++; }
+    verify(q.isEmpty() && s.isEmpty() && errors == 2, "empty queue and stack");
+    Queue<String?> nullable = Queue<String?>();
+    nullable.enqueue(null);
+    nullable.enqueue("next");
+    verify(nullable.dequeue() == null && nullable.dequeue() == "next", "nullable items");
+}
+
+final class Job {
+    int priority;
+    int serial;
+    Job(this.priority, this.serial);
+}
+
+int orderJobs(Job a, Job b) => a.priority - b.priority;
+
+void stableHeap() {
+    PriorityQueue<Job> jobs = PriorityQueue<Job>(orderJobs);
+    for (int i = 0; i < 128; i++) { jobs.enqueue(Job((i * 31) % 7, i)); }
+    List<Job> sorted = jobs.toList();
+    verify(sorted.length == 128 && jobs.length() == 128, "heap snapshot size");
+    int previous = -1;
+    int serial = -1;
+    for (int i = 0; i < sorted.length; i++) {
+        Job top = jobs.peek();
+        Job next = jobs.dequeue();
+        verify(next.serial == sorted[i].serial && next.serial == top.serial, "peek and snapshot");
+        verify(next.priority > previous || (next.priority == previous && next.serial > serial), "stable ties");
+        previous = next.priority;
+        serial = next.serial;
+    }
+    verify(jobs.isEmpty(), "drained heap");
+    int errors = 0;
+    try { jobs.peek(); } catch (StateError e) { errors++; }
+    try { jobs.dequeue(); } catch (StateError e) { errors++; }
+    verify(errors == 2 && jobs.isEmpty(), "empty priority queue");
+    jobs.enqueue(Job(5, 42));
+    jobs.clear();
+    jobs.enqueue(Job(1, 17));
+    verify(jobs.length() == 1 && jobs.dequeue().serial == 17, "heap reuse");
+}
+
+void numericHeap() {
+    PriorityQueue<int> high = PriorityQueue<int>(lambda (int a, int b) => b - a);
+    for (int size = 1; size <= 20; size++) {
+        List<int> input = [];
+        for (int i = 0; i < size; i++) {
+            int value = (i * 13 + size) % 11 - 5;
+            high.enqueue(value);
+            input.add(value);
+        }
+        List<int> sorted = input.sortedAscending();
+        for (int i = size - 1; i >= 0; i--) { verify(high.dequeue() == sorted[i], "max heap"); }
+    }
+    high.enqueue(7);
+    high.enqueue(5);
+    high.enqueue(9);
+    verify(high.dequeue() == 9, "interleaved dequeue");
+    high.enqueue(8);
+    verify(high.dequeue() == 8 && high.peek() == 7 && high.length() == 2, "interleaved enqueue");
+}
+
+/// Throw on a later comparison to test that a rejected operation is atomic.
+final class Reject {
+    static int after = -1;
+}
+
+int checkedOrder(int a, int b) {
+    if (Reject.after == 0) { throw StateError("comparator error"); }
+    if (Reject.after > 0) { Reject.after--; }
+    return a - b;
+}
+
+void comparatorFailure() {
+    PriorityQueue<int> q = PriorityQueue<int>(checkedOrder);
+    for (int i = 1; i <= 15; i++) { q.enqueue(i); }
+    int errors = 0;
+    Reject.after = 1;
+    try { q.enqueue(0); } catch (StateError e) { errors++; }
+    Reject.after = 2;
+    try { q.dequeue(); } catch (StateError e) { errors++; }
+    Reject.after = -1;
+    verify(errors == 2 && q.length() == 15, "comparator error propagation");
+    for (int i = 1; i <= 15; i++) { verify(q.dequeue() == i, "comparator error recovery"); }
+}
+
+int main() {
+    ringBuffer();
+    queuesAndStacks();
+    numericHeap();
+    stableHeap();
+    comparatorFailure();
+    print("collection-structures-ok");
+    return 0;
+}

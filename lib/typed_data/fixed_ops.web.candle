@@ -1,0 +1,242 @@
+import typed_data.native;
+
+export { FixedOps };
+
+/// Portable fixed arithmetic for WebAssembly. Every integer operation stays in
+/// Wasm i64 space, including unsigned division, formatting and range checks.
+final class FixedOps {
+    /// Keep the exact previous value of x++ even when rounding made x+1 == x.
+    static double previousFloat(double before, double after) => before;
+    private static int width(int kind) => 8 << ((kind - 1) >> 1);
+    private static int upper(int kind) => -1 >>> (64 - FixedOps.width(kind) + (kind & 1));
+    private static int lower(int kind) => (kind & 1) == 1 ? ~FixedOps.upper(kind) : 0;
+
+    private static int wrap(int value, int kind) {
+        int shift = 64 - FixedOps.width(kind);
+        if ((kind & 1) == 1) { return (value << shift) >> shift; }
+        return (value << shift) >>> shift;
+    }
+
+    private static int overflow(int value, bool above, int kind, int mode) {
+        if (mode == 1) { return FixedOps.wrap(value, kind); }
+        if (mode == 2) { return above ? FixedOps.upper(kind) : FixedOps.lower(kind); }
+        throw RangeError("Fixed-width integer overflow");
+    }
+
+    /// Convert signed and unsigned carriers; negative Uint64 bits represent
+    /// values greater than the maximum of every other integral type.
+    static int cast(int value, int src, int dst, int mode) {
+        if (src < 1 || src > 8 || dst < 1 || dst > 8 || mode < 0 || mode > 2) {
+            throw RangeError("Invalid integer conversion");
+        }
+        if (mode == 1) { return FixedOps.wrap(value, dst); }
+        if (dst == 8) {
+            if (value < 0 && src != 8) { return FixedOps.overflow(value, false, dst, mode); }
+            return value;
+        }
+        if ((src == 8 && value < 0) || value > FixedOps.upper(dst)) {
+            return FixedOps.overflow(value, true, dst, mode);
+        }
+        if (value < FixedOps.lower(dst)) { return FixedOps.overflow(value, false, dst, mode); }
+        return value;
+    }
+
+    static int compare(int a, int b, int kind) {
+        if (kind == 8 && (a < 0) != (b < 0)) { return a < 0 ? 1 : -1; }
+        if (a == b) { return 0; }
+        return a < b ? -1 : 1;
+    }
+
+    /// With an unsigned numerator larger than INT64_MAX, dividing its high 63
+    /// bits gives all but the last quotient bit. Recover that bit via residual.
+    private static int udiv(int a, int b) {
+        if (b < 0) { return a < 0 && a >= b ? 1 : 0; }
+        if (a >= 0) { return a / b; }
+        int q = ((a >>> 1) / b) << 1;
+        int r = a - q * b;
+        return r < 0 || r >= b ? q + 1 : q;
+    }
+
+    /// Resolve overflow before narrowing. The Web integer carrier itself has
+    /// Wasm's modulo 2^64 behavior, independent of JavaScript number precision.
+    static int calc(int a, int b, int kind, int op, int mode) {
+        if (kind < 1 || kind > 8 || mode < 0 || mode > 2 || op < 0 || op > 11) {
+            throw RangeError("Invalid fixed-width operation");
+        }
+        if (op == 7) { return a & b; }
+        if (op == 8) { return a | b; }
+        if (op == 9) { return a ^ b; }
+        if (op == 5 || op == 6 || op == 10) {
+            int width = FixedOps.width(kind);
+            if (b < 0 || b >= width) { throw RangeError("Invalid shift count"); }
+            if (op == 6) { return kind == 8 ? a >>> b : a >> b; }
+            if (op == 10) { return b == 0 ? a : (a & (-1 >>> (64 - width))) >>> b; }
+            int shifted = FixedOps.wrap(a << b, kind);
+            int original = kind == 8 ? shifted >>> b : shifted >> b;
+            if (original != a) { return FixedOps.overflow(shifted, a >= 0 || kind == 8, kind, mode); }
+            return shifted;
+        }
+        if (op == 3 || op == 4 || op == 11) {
+            if (b == 0) { throw RangeError("Division by zero"); }
+            if (kind == 8) {
+                int quotient = FixedOps.udiv(a, b);
+                return op == 4 ? a - quotient * b : quotient;
+            }
+            if (b == -1 && a == FixedOps.lower(kind) && a < 0) {
+                if (op == 4) { return 0; }
+                return FixedOps.overflow(a, true, kind, mode);
+            }
+            if (op == 4) { return a % b; }
+            return op == 3 ? a / b : a ~/ b;
+        }
+        int value = 0;
+        if (op == 0) { value = a + b; }
+        else if (op == 1) { value = a - b; }
+        else { value = a * b; }
+        if (mode == 1) { return FixedOps.wrap(value, kind); }
+        if (kind == 8) {
+            bool outside = false;
+            if (op == 0) { outside = FixedOps.compare(value, a, 8) < 0; }
+            else if (op == 1) { outside = FixedOps.compare(a, b, 8) < 0; }
+            else if (a != 0) { outside = FixedOps.compare(b, FixedOps.udiv(-1, a), 8) > 0; }
+            if (outside) { return FixedOps.overflow(value, op != 1, kind, mode); }
+            return value;
+        }
+        if (kind == 7) {
+            bool outside = false;
+            if (op == 0) { outside = ((a ^ value) & (b ^ value)) < 0; }
+            else if (op == 1) { outside = ((a ^ b) & (a ^ value)) < 0; }
+            else if (a != 0) {
+                outside = (a == -1 && b == FixedOps.lower(7)) || value / a != b;
+            }
+            if (outside) {
+                bool above = op == 2 ? (a < 0) == (b < 0) : a >= 0;
+                return FixedOps.overflow(value, above, kind, mode);
+            }
+            return value;
+        }
+        // A pair of Uint32 factors can use the entire unsigned 64-bit range.
+        return FixedOps.cast(value, kind == 6 && op == 2 ? 8 : 7, kind, mode);
+    }
+
+    static int? checked(int a, int b, int kind, int op) {
+        try { return FixedOps.calc(a, b, kind, op, 0); }
+        catch (RangeError problem) { return null; }
+    }
+
+    static String format(int value, int kind) {
+        if (kind == 8) { return td_unsigned(value); }
+        return value.toString();
+    }
+
+    static double toDouble(int value, int src) {
+        // Keep a sticky low bit to avoid rounding twice around binary64 ties.
+        if (src == 8 && value < 0) { return ((value >>> 1) | (value & 1)) * 2.0; }
+        return value.toDouble();
+    }
+
+    static int fromDouble(double value, int dst, int mode) {
+        if (dst < 1 || dst > 8 || mode < 0 || mode > 2 || !value.isFinite) {
+            throw RangeError("Invalid floating-point conversion");
+        }
+        int raw = FixedOps.floatBits(value, 12);
+        int exponent = ((raw >>> 52) & 2047) - 1023;
+        if (exponent < 0) { return 0; }
+        int significand = (raw & 4503599627370495) | 4503599627370496;
+        int magnitude = 0;
+        if (exponent < 52) { magnitude = significand >>> (52 - exponent); }
+        else if (exponent < 116) { magnitude = significand << (exponent - 52); }
+        int number = raw < 0 ? -magnitude : magnitude;
+        if (exponent > 63 || (raw < 0 && exponent == 63 && significand != 4503599627370496)) {
+            return FixedOps.overflow(number, raw >= 0, dst, mode);
+        }
+        return FixedOps.cast(number, raw < 0 ? 7 : 8, dst, mode);
+    }
+
+    /// Round directly from binary64 to binary16/bfloat16 with ties to even.
+    private static int narrow(int raw, int precision, int bias) {
+        int sign = (raw >>> 48) & 32768;
+        int exponent = ((raw >>> 52) & 2047) - 1023;
+        int tail = raw & 4503599627370495;
+        if (exponent > bias) {
+            int inf = sign | ((2 * bias + 1) << precision);
+            if (exponent == 1024 && tail != 0) {
+                return inf | (1 << (precision - 1)) | (tail >>> (52 - precision));
+            }
+            return inf;
+        }
+        int shift = 52 - precision;
+        if (exponent < 1 - bias) { shift = shift + 1 - bias - exponent; }
+        if (shift > 53) { return sign; }
+        int mantissa = tail | 4503599627370496;
+        int hi = mantissa >>> shift;
+        int lo = mantissa & ((1 << shift) - 1);
+        int half = 1 << (shift - 1);
+        if (lo > half || (lo == half && (hi & 1) == 1)) { hi++; }
+        int base = exponent + bias - 1;
+        if (base < 0) { base = 0; }
+        return sign | ((base << precision) + hi);
+    }
+
+    // The Wasm backend replaces these four bit casts with reinterpret
+    // instructions. The bodies keep portable builds independent of host APIs.
+    private static int raw32(double value) {
+        Object tmp = td_alloc(4);
+        td_put_f(tmp, 0, 4, 1, value);
+        return td_get_i(tmp, 0, 4, 1);
+    }
+
+    private static int raw64(double value) {
+        Object tmp = td_alloc(8);
+        td_put_f(tmp, 0, 8, 1, value);
+        return td_get_i(tmp, 0, 8, 1);
+    }
+
+    private static double from32(int value) {
+        Object tmp = td_alloc(4);
+        td_put_i(tmp, 0, 4, 1, value);
+        return td_get_f(tmp, 0, 4, 1);
+    }
+
+    private static double from64(int value) {
+        Object tmp = td_alloc(8);
+        td_put_i(tmp, 0, 8, 1, value);
+        return td_get_f(tmp, 0, 8, 1);
+    }
+
+    static int floatBits(double value, int kind) {
+        if (kind == 11) { return FixedOps.raw32(value); }
+        int raw = FixedOps.raw64(value);
+        if (kind == 9) { return FixedOps.narrow(raw, 10, 15); }
+        if (kind == 10) { return FixedOps.narrow(raw, 7, 127); }
+        return raw;
+    }
+
+    static double bitsFloat(int value, int kind) {
+        if (kind == 11) { return FixedOps.from32(value); }
+        int raw = value;
+        if (kind == 9 || kind == 10) {
+            int precision = kind == 9 ? 10 : 7;
+            int bias = kind == 9 ? 15 : 127;
+            int sign = (value & 32768) << 48;
+            int exponent = (value & 32767) >>> precision;
+            int tail = value & ((1 << precision) - 1);
+            if (exponent == 0) {
+                double magnitude = tail * FixedOps.from64((1024 - bias - precision) << 52);
+                return sign == 0 ? magnitude : -magnitude;
+            }
+            int fraction = tail << (52 - precision);
+            if (exponent == bias * 2 + 1) {
+                raw = sign | (2047 << 52) | fraction;
+                if (tail != 0) { raw = raw | (1 << 51); }
+            } else { raw = sign | ((exponent + 1023 - bias) << 52) | fraction; }
+        }
+        return FixedOps.from64(raw);
+    }
+
+    static double roundFloat(double value, int kind) {
+        if (kind == 12) { return value; }
+        if (kind == 11) { return td_f32(value); }
+        return FixedOps.bitsFloat(FixedOps.floatBits(value, kind), kind);
+    }
+}

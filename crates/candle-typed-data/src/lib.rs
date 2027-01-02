@@ -1,6 +1,10 @@
 //! Compact, fixed-size byte storage shared by Candle's native and interpreted backends.
 use std::io::Read;
 use std::sync::RwLock;
+pub mod panum;
+pub use panum::pt_tensor;
+mod fixed;
+pub use fixed::*;
 
 /// Bound a single allocation before converting a signed Candle length to usize.
 pub const LIMIT: usize = 512 * 1024 * 1024;
@@ -365,6 +369,14 @@ macro_rules! typed_data_abi {
     ($bind:ident) => {
         $bind! {
             candle_typed_data;
+            td_fx_calc(a:I,b:I,kind:I,op:I,mode:I)->I;
+            td_fx_cast(value:I,src:I,dst:I,mode:I)->I;
+            td_fx_from_f(value:D,dst:I,mode:I)->I;
+            td_fx_to_f(value:I,src:I)->D;
+            td_fx_compare(a:I,b:I,kind:I)->I;
+            td_fx_round(value:D,kind:I)->D;
+            td_fx_bits(value:D,kind:I)->I;
+            td_fx_float(value:I,kind:I)->D;
             td_alloc(n:I)->O;
             td_utf8(text:S)->O;
             td_text(bytes:O,at:I,len:I,strict:B)->S;

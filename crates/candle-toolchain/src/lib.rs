@@ -74,6 +74,16 @@ impl NativeToolchain {
         Ok(self.workspace_root.join("target/release").join(filename))
     }
 
+    /// The driver may add an ABI version not shown by clang --version.
+    /// Older drivers without this query can still compile target-neutral IR.
+    pub fn effective_triple(&self) -> Option<String> {
+        let result = Command::new(&self.clang).arg("-print-effective-triple").output().ok()?;
+        let triple = std::str::from_utf8(&result.stdout).ok()?.trim();
+        (result.status.success() && triple.contains('-')
+            && triple.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._+".contains(&b)))
+            .then(|| triple.to_owned())
+    }
+
     pub fn compile_llvm(
         &self,
         llvm: &Path,
@@ -257,6 +267,7 @@ fn add_host_link_args_with(command: &mut Command, host: &str, gui: bool) -> Resu
             "userenv.lib",
             "ws2_32.lib",
             "bcrypt.lib",
+            "crypt32.lib",
             "advapi32.lib",
             "dbghelp.lib",
         ] {

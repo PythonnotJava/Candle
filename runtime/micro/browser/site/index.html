@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="theme-color" content="#10151d" />
+    <meta name="referrer" content="no-referrer" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; connect-src 'self'; worker-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'"
+    />
+    <title>Candle Micro · 嵌入式工作台</title>
+    <link rel="icon" href="./mark.svg" />
+    <link rel="stylesheet" href="./style.css" />
+    <script type="module" src="./app.js"></script>
+  </head>
+  <body>
+    <header>
+      <div class="brand"><img src="./mark.svg" width="31" height="36" alt="" />Candle <b>Micro</b></div>
+      <div id="chip" class="select">
+        <i data-i="cpu"></i
+        ><select id="board" aria-label="编译目标">
+          <option value="esp32c3">ESP32-C3</option>
+          <option value="stm32f103c6">STM32F103C6</option>
+          <option value="stm32f103c8">STM32F103C8</option>
+        </select>
+      </div>
+      <span class="flex"></span>
+      <button id="build" title="Ctrl + Enter"><i data-i="check"></i>编译</button>
+      <button id="run" class="play"><i data-i="play"></i>仿真</button>
+      <button id="flash" class="main"><i data-i="bolt"></i>烧录运行</button>
+      <span class="divider"></span><button id="connect"><i data-i="usb"></i><span>连接串口</span></button>
+    </header>
+    <main>
+      <aside>
+        <div class="row">
+          <strong>工作区</strong><span class="flex"></span
+          ><button class="icon" id="folder" title="导入项目文件夹" aria-label="导入项目文件夹">
+            <i data-i="folder"></i></button
+          ><button class="icon" id="open" title="打开文件" aria-label="打开文件">
+            <i data-i="upload"></i>
+          </button>
+        </div>
+        <input hidden type="file" id="file" accept=".candle,.md" />
+        <input hidden type="file" id="directory" webkitdirectory multiple />
+        <div id="files"></div>
+        <div class="row title">案例库</div>
+        <div id="samples"></div>
+        <div class="flex"></div>
+        <div class="help">
+          <button id="guide"><i data-i="help"></i>快速上手</button
+          ><a href="./NOTICE.txt" target="_blank" rel="noopener">开源声明 ↗</a>
+        </div>
+      </aside>
+      <div id="workspace">
+        <section class="editor">
+          <nav>
+            <button id="sourceTab" class="tab active"><i data-i="code"></i>main.candle</button
+            ><button id="skillTab" class="tab"><i data-i="file"></i>SKILL.md</button
+            ><span class="flex"></span>
+            <button id="restore" class="icon" title="恢复示例" aria-label="恢复示例">
+              <i data-i="reset"></i>
+            </button>
+            <button id="save" class="icon" title="下载当前文件" aria-label="下载当前文件">
+              <i data-i="download"></i>
+            </button>
+          </nav>
+          <div id="area">
+            <pre id="nums"></pre>
+            <div class="viewport">
+              <pre id="paint" aria-hidden="true"></pre>
+              <textarea
+                id="code"
+                wrap="off"
+                spellcheck="false"
+                autocomplete="off"
+                autocapitalize="off"
+                aria-label="Candle 源码"
+              ></textarea>
+            </div>
+          </div>
+          <div class="line">
+            <span id="title"></span><span class="flex"></span><span id="caret"></span><span>UTF-8</span>
+          </div>
+        </section>
+        <section class="console">
+          <nav>
+            <strong><i data-i="term"></i>控制台</strong><span id="target" class="tag">本地</span
+            ><span class="flex"></span
+            ><button id="reset" title="复位 ESP32 串口设备"><i data-i="reset"></i>复位</button
+            ><button id="clear">清空</button
+            ><button class="icon" id="export" aria-label="导出日志" title="导出日志">
+              <i data-i="download"></i>
+            </button>
+          </nav>
+          <div id="log" role="log"></div>
+          <form id="send">
+            <span class="arrow">❯</span
+            ><input
+              id="input"
+              aria-label="发送数据"
+              placeholder="发送到串口或仿真器"
+              autocomplete="off"
+            /><select id="end" aria-label="行尾">
+              <option value="none">无换行</option>
+              <option>LF</option>
+              <option>CRLF</option>
+              <option>HEX</option></select
+            ><button aria-label="发送数据" title="发送"><i data-i="send"></i></button>
+          </form>
+        </section>
+      </div>
+      <section class="right">
+        <nav>
+          <strong><i data-i="cpu"></i>设备</strong><span class="flex"></span
+          ><span id="connection"><em></em>未连接</span>
+        </nav>
+        <div class="details">
+          <div id="device">
+            <div class="diagram" id="pcb" aria-hidden="true"></div>
+            <div class="profile"><b id="model"></b><span id="arch"></span><span id="platform"></span></div>
+          </div>
+          <div class="metrics">
+            <div class="row"><span>应用镜像</span><b id="size">待编译</b></div>
+            <div class="meter"><div id="bar"></div></div>
+            <div class="row"><span>程序代码</span><b id="payload">—</b></div>
+            <div class="row"><span>托管内存池</span><b id="memory">—</b></div>
+            <button id="binary" disabled><i data-i="download"></i>下载固件 .bin</button>
+          </div>
+          <div class="module">
+            <div class="row">
+              <strong>指令仿真</strong><span class="flex"></span><span id="simstate">停止</span>
+            </div>
+            <div id="inspect">在浏览器内执行目标机器码</div>
+            <div id="pixels" hidden></div>
+            <div id="pin"></div>
+            <div class="controls">
+              <button id="pause" disabled>暂停</button><button id="step" disabled>单步</button
+              ><button id="stop" disabled>停止</button>
+            </div>
+          </div>
+          <div class="module" id="tools">
+            <div class="row">
+              <strong>MCP 工具</strong><span class="flex"></span><span id="count"></span>
+            </div>
+            <p id="hint">仿真带 @register 的示例，或连接实板后编译与板上固件相同的源码，即可调用工具。</p>
+            <div id="toolUI" hidden>
+              <div id="actions"></div>
+              <select id="tool" aria-label="设备工具"></select>
+              <textarea id="params" aria-label="工具 JSON 参数" spellcheck="false" rows="2"></textarea>
+              <button id="invoke">调用工具</button>
+              <p id="desc"></p>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+    <footer>
+      <span class="badge"><em></em><span id="status">正在加载</span></span
+      ><span id="info"></span><span class="flex"></span><span id="persist">本地草稿</span
+      ><span class="engine">WASM · 本机编译</span>
+    </footer>
+    <dialog id="manual">
+      <h2>在浏览器中开发 Candle</h2>
+      <p>
+        选择目标板和示例，在编辑器中修改源码。按 Ctrl + Enter
+        编译，点击「仿真」可查看控制台、暂停、单步执行或调用 MCP。切换示例时分别保留本地草稿。
+      </p>
+      <p>
+        烧录需桌面版 Chrome 或 Edge，通过 HTTPS 或 localhost
+        打开。关闭其他串口工具，点击「连接串口」选择自己的开发板。确认选板、接线与备份后，再烧录运行。
+      </p>
+      <p>
+        ESP32-C3 使用 115200 串口监视。默认保留已有引导程序和数据分区。流水灯示例使用 GPIO8 和 60 颗
+        WS2812B，请按你的接线修改。首次选择空白芯片需额外确认。
+      </p>
+      <p>
+        STM32F103 需要支持串口 ROM 引导、可用的 USB 转 3.3 V 串口、USART1
+        和共地。进入系统存储器引导模式后再刷写，完成后将 BOOT0 置低并复位。不支持网页直连 ST-Link。
+      </p>
+      <p>
+        模拟器覆盖本编译器生成的指令、虚拟串口、GPIO 和灯带，硬件时序和模拟信号请实测。网页支持独立文件和以
+        main.candle 为入口的目录项目。
+      </p>
+      <form method="dialog"><button class="main">知道了</button></form>
+    </dialog>
+  </body>
+</html>

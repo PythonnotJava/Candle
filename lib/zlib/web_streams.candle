@@ -1,0 +1,184 @@
+import typed_data;
+import zlib.types;
+import zlib.web_deflate;
+import zlib.gzip;
+
+/// Shared wrapper validation, headers and trailer checks.
+final class WebCodec {
+    static void validate(bool encode, int format, int level, int strategy, int maximum, Uint8List? dict) {
+        if (format < 0 || format > 3 || (encode && format == 3)) { throw ZlibError("Invalid zlib format"); }
+        if (level < -1 || level > 9 || strategy < 0 || strategy > 4) { throw ZlibError("Invalid compression options"); }
+        if (maximum < 0) { throw ZlibError("Invalid maxOutputBytes"); }
+        if (dict != null && format == 1) { throw ZlibError("gzip does not allow a dictionary"); }
+        if (dict != null && dict!.length == 0) { throw ZlibError("Preset dictionary cannot be empty"); }
+    }
+
+    static void append(List<int> target, List<int> data) {
+        for (int i = 0; i < data.length; i++) { target.add(data[i]); }
+    }
+
+    static List<int> history(Uint8List? dictionary) {
+        if (dictionary == null) { return []; }
+        return dictionary!.toList();
+    }
+
+    static List<int> header(int format, int level, Uint8List? dictionary) {
+        if (format == 2) { return []; }
+        if (format == 1) { return WebGzip.header(level); }
+        int hint = level < 0 ? 2 : (level < 2 ? 0 : (level < 6 ? 1 : (level < 8 ? 2 : 3)));
+        int flags = hint * 64 + (dictionary != null ? 32 : 0);
+        flags += (31 - (30720 + flags) % 31) % 31;
+        List<int> out = [120, flags];
+        if (dictionary != null) { Bytes.writeBE(out, 2, WebDeflate.adler32(dictionary!.toList(), 1), 4); }
+        return out;
+    }
+
+    static List<int> decode(List<int> bytes, int format, int maximum, Uint8List? dict, bool partial) {
+        if (format == 3) { format = bytes.length >= 2 && bytes[0] == 31 && bytes[1] == 139 ? 1 : 0; }
+        if (format == 1 && dict != null) { throw ZlibError("gzip does not allow a dictionary"); }
+        if (format == 1 && !partial) { return WebGzip.decode(bytes, maximum); }
+        int at = 0;
+        int window = 32768;
+        List<int> history = [];
+        if (format == 1) {
+            at = WebGzip.payloadStart(bytes, 0);
+        } else if (format == 0) {
+            if (bytes.length < 2 || (bytes[0] & 15) != 8 || bytes[0] > 120 ||
+                (bytes[0] * 256 + bytes[1]) % 31 != 0) { throw ZlibError("Invalid zlib header"); }
+            at = 2;
+            window = 1 << ((bytes[0] >>> 4) + 8);
+            if ((bytes[1] & 32) != 0) {
+                if (dict == null || bytes.length < 6) { throw ZlibError("Missing zlib dictionary"); }
+                history = dict!.toList();
+                if (WebDeflate.adler32(history, 1) != Bytes.readBE(bytes, 2, 4)) {
+                    throw ZlibError("Incorrect zlib dictionary");
+                }
+                at = 6;
+            }
+        } else { history = WebCodec.history(dict); }
+        List<int> out = [];
+        int end = WebDeflate.decode(bytes, at, out, maximum, dictionary: history, allowSync: partial, window: window);
+        if (format == 0 && !partial) {
+            if (bytes.length - end != 4 || Bytes.readBE(bytes, end, 4) != WebDeflate.adler32(out, 1)) {
+                throw ZlibError("Invalid zlib trailer or Adler-32");
+            }
+        } else if (end != bytes.length) { throw ZlibError("Trailing DEFLATE data"); }
+        return out;
+    }
+}
+
+/// Web chunks are retained until a synchronization point or finish.
+class WebZlibStream {
+    int format;
+    Uint8List? dictionary = null;
+    List<int> buffer = [];
+    bool closed = false;
+
+    WebZlibStream(this.format, Uint8List? dict) {
+        if (dict != null) { this.dictionary = Uint8List.fromList(dict!.toList()); }
+    }
+
+    void check() { if (this.closed) { throw ZlibError("Stream closed"); } }
+    void close() { this.closed = true; this.buffer = []; this.dictionary = null; }
+    bool isClosed() => this.closed;
+}
+
+/// A flush writes an independent block and an empty stored synchronization marker.
+final class ZlibEncoder inherit WebZlibStream {
+    private int level;
+    private int strategy;
+    private bool started = false;
+    private int checksum = 1;
+    private int size = 0;
+
+    ZlibEncoder({int format = 0, int level = -1, int strategy = 0, Uint8List? dictionary = null})
+        : super(format, dictionary) {
+        WebCodec.validate(true, format, level, strategy, 0, dictionary);
+        this.level = level;
+        this.strategy = strategy;
+        if (format == 1) { this.checksum = 0; }
+    }
+
+    Uint8List add(Uint8List input) {
+        this.check();
+        WebCodec.append(this.buffer, input.toList());
+        return Uint8List(0);
+    }
+
+    private Uint8List output(bool last) {
+        this.check();
+        List<int> out = [];
+        if (!this.started) { out = WebCodec.header(this.format, this.level, this.dictionary); }
+        this.started = true;
+        this.size += this.buffer.length;
+        if (this.format == 1) { this.checksum = WebDeflate.crc32(this.buffer, 0, this.buffer.length, this.checksum); }
+        if (this.format == 0) { this.checksum = WebDeflate.adler32(this.buffer, this.checksum); }
+        WebCodec.append(out, WebDeflate.encode(this.buffer, this.level, this.strategy,
+            dictionary: WebCodec.history(this.dictionary), last: last));
+        if (!last) {
+            int keep = this.buffer.length.clamp(0, 32768);
+            this.dictionary = Uint8List.fromList(Bytes.slice(this.buffer, this.buffer.length - keep, this.buffer.length));
+        }
+        this.buffer = [];
+        if (last) {
+            if (this.format == 1) {
+                Bytes.writeLE(out, out.length, this.checksum, 4);
+                Bytes.writeLE(out, out.length, this.size & 4294967295, 4);
+            }
+            if (this.format == 0) { Bytes.writeBE(out, out.length, this.checksum, 4); }
+            this.close();
+        }
+        return Uint8List.fromList(out);
+    }
+
+    Uint8List finish({Uint8List? input = null}) {
+        if (input != null) { this.add(input!); }
+        return this.output(true);
+    }
+
+    Uint8List flush() => this.output(false);
+}
+
+/// Keep the compressed bytes to validate the entire stream at finish, including trailers.
+final class ZlibDecoder inherit WebZlibStream {
+    private int maximum;
+    private int emitted = 0;
+
+    ZlibDecoder({int format = 0, int maxOutputBytes = 67108864, Uint8List? dictionary = null})
+        : super(format, dictionary) {
+        WebCodec.validate(false, format, -1, 0, maxOutputBytes, dictionary);
+        this.maximum = maxOutputBytes;
+    }
+
+    private Uint8List take(List<int> output) {
+        List<int> tail = Bytes.slice(output, this.emitted, output.length);
+        this.emitted = output.length;
+        return Uint8List.fromList(tail);
+    }
+
+    Uint8List add(Uint8List input) {
+        this.check();
+        WebCodec.append(this.buffer, input.toList());
+        int n = this.buffer.length;
+        if (input.length > 0 && n >= 5 && Bytes.readLE(this.buffer, n - 4, 4) == 4294901760) {
+            // A marker may also occur in data. Only a complete block prefix can be returned.
+            try {
+                return this.take(WebCodec.decode(this.buffer, this.format, this.maximum, this.dictionary, true));
+            } catch (ZlibError partial) { return Uint8List(0); }
+        }
+        return Uint8List(0);
+    }
+
+    Uint8List finish({Uint8List? input = null}) {
+        this.check();
+        if (input != null) { WebCodec.append(this.buffer, input!.toList()); }
+        try {
+            List<int> result = WebCodec.decode(this.buffer, this.format, this.maximum, this.dictionary, false);
+            this.close();
+            return this.take(result);
+        } catch (ZlibError issue) {
+            this.close();
+            throw issue;
+        }
+    }
+}

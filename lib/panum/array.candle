@@ -1,3 +1,4 @@
 /// Public Panum array API. Both import paths share the same declarations.
 import panum.array_bootstrap;
-export { Array, DType, Slice };
+import panum.packed;
+export { Array, DType, Slice, Int8Tensor, Uint8Tensor, Int16Tensor, Uint16Tensor, Int32Tensor, Uint32Tensor, Int64Tensor, Uint64Tensor, Float16Tensor, BFloat16Tensor, Float32Tensor, Float64Tensor };

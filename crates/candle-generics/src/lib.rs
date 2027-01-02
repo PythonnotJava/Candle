@@ -14,10 +14,19 @@ pub struct MonomorphizeError {
 }
 
 pub fn monomorphize(unit: &CompilationUnit) -> Result<CompilationUnit, MonomorphizeError> {
-    Monomorphizer::new(unit).run()
+    monomorphize_with(unit, &HashMap::new(), &HashMap::new())
+}
+
+/// Bind SDK-provided specializations before synthesizing a generic layout.
+/// Keys are module-qualified by the linker, never raw source spellings.
+pub fn monomorphize_with(unit: &CompilationUnit, layouts: &HashMap<(String,String),String>,
+    scalars: &HashMap<String,String>) -> Result<CompilationUnit, MonomorphizeError> {
+    Monomorphizer::new(unit, layouts, scalars).run()
 }
 
 struct Monomorphizer<'a> {
+    layouts: &'a HashMap<(String,String),String>,
+    scalars: &'a HashMap<String,String>,
     source: &'a CompilationUnit,
     generic_classes: HashMap<String, &'a ClassDeclaration>,
     generic_functions: HashMap<String, &'a FunctionDeclaration>,
@@ -34,7 +43,8 @@ struct Monomorphizer<'a> {
 }
 
 impl<'a> Monomorphizer<'a> {
-    fn new(source: &'a CompilationUnit) -> Self {
+    fn new(source: &'a CompilationUnit, layouts: &'a HashMap<(String,String),String>,
+           scalars: &'a HashMap<String,String>) -> Self {
         let mut generic_classes = HashMap::new();
         let mut generic_functions = HashMap::new();
         for declaration in &source.declarations {
@@ -59,6 +69,8 @@ impl<'a> Monomorphizer<'a> {
             .collect::<HashSet<String>>();
         Self {
             source,
+            layouts,
+            scalars,
             generic_classes,
             generic_functions,
             concrete_names: HashMap::new(),
@@ -851,6 +863,22 @@ impl<'a> Monomorphizer<'a> {
     }
 
     fn enqueue(&mut self, name: &str, arguments: &[TypeRef], is_class: bool) -> String {
+        if is_class && !self.scalars.is_empty() {
+            if let [arg] = arguments {
+                if !arg.nullable {
+                    if let Some(layout) = self.layouts.get(&(name.to_owned(),arg.name.text.clone())) {
+                        return layout.clone();
+                    }
+                }
+            }
+            if is_prelude_generic(name) && arguments.iter().any(|t|self.scalars.contains_key(&t.name.text)) {
+                let mut lowered = arguments.to_vec();
+                for ty in &mut lowered {
+                    if let Some(s) = self.scalars.get(&ty.name.text) { ty.name.text = s.clone(); }
+                }
+                return self.enqueue(name,&lowered,true);
+            }
+        }
         let key = specialization_key(name, arguments);
         let concrete = self
             .concrete_names

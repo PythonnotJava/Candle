@@ -232,6 +232,9 @@ impl Emitter<'_> {
     }
 
     pub(super) fn finish(mut self) -> Result<Body, String> {
+        if let Some(body) = fixed::bit_cast(self.f) {
+            return Ok(body);
+        }
         self.resume()?;
         let n = self.f.blocks.len() as u32;
         let dispatch = n > 1
@@ -251,6 +254,7 @@ impl Emitter<'_> {
             self.op(W::LocalGet(self.pc));
             self.op(W::BrTable(Cow::Owned((0..n).collect()), n));
         }
+        let mut constants = HashMap::new();
         for (index, b) in self.f.blocks.iter().enumerate() {
             if b.id as usize != index {
                 return Err("non-contiguous CIR blocks".into());
@@ -258,7 +262,30 @@ impl Emitter<'_> {
             if dispatch {
                 self.op(W::End);
             }
+            let mut inlined = false;
             for i in &b.instructions {
+                if !self.link.fixed.is_empty() {
+                    let pure = std::mem::take(&mut inlined);
+                    match i {
+                        I::ConstInt { result, value } => {
+                            constants.insert(*result, *value);
+                        }
+                        I::ExceptionHas { result } if pure => {
+                            self.i32(0);
+                            self.set(*result);
+                            continue;
+                        }
+                        I::Call {
+                            function,
+                            arguments,
+                            result: Some(dst),
+                        } if self.fixed_call(function, arguments, *dst, &constants) => {
+                            inlined = true;
+                            continue;
+                        }
+                        _ => {}
+                    }
+                }
                 self.emit(i)?;
             }
             self.term(b.id, &b.terminator, n - b.id)?;

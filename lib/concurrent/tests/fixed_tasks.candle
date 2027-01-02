@@ -1,0 +1,35 @@
+import typed_data;
+import concurrent;
+
+void check(bool ok, String name) {
+    if (!ok) { throw StateError(name); }
+}
+
+Float16 five() { return Float16(5.25); }
+Future<BFloat16> seven() async { await Future.delayed(Duration()); return BFloat16(7.0); }
+
+Future<int> main() async {
+    List<Int8> bytes = [Int8(1), Int8(-8), Int8(30)];
+    List<Int8> more = [Int8(2)];
+    bytes.addAll(more);
+    check(bytes.lengthInBytes == 4 && bytes.sum() == 25, "packed append");
+    TaskPool<Int8> ints = TaskPool<Int8>(workers: 2);
+    TaskHandle<Int8> picked = ints.submit(lambda () => bytes[1]);
+    TaskHandle<Int8> other = ints.submit(lambda () => Int8(42));
+    check(ints.shutdown() == 2 && picked.result() == Int8(-8) && other.result() == Int8(42), "packed capture");
+    List<Float16> halves = [Float16(0.25), Float16(0.75)];
+    TaskPool<Float16> pool = TaskPool<Float16>(workers: 2);
+    TaskHandle<Float16> first = pool.submit(five);
+    TaskHandle<Float16> second = pool.submit(lambda () => Float16(0.5));
+    pool.shutdown();
+    halves.add(first.result());
+    halves.add(second.result());
+    check(halves.sum() == 6.75 && halves.lengthInBytes == 8, "packed results");
+    AsyncTaskPool<BFloat16> io = AsyncTaskPool<BFloat16>();
+    TaskHandle<BFloat16> entry = io.submit(seven);
+    BFloat16 value = await io.wait(entry);
+    check(value == BFloat16(7.0), "await result");
+    await io.shutdown();
+    print("Fixed TaskPool checks passed");
+    return 0;
+}

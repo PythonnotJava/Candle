@@ -1,0 +1,37 @@
+[package]
+name = "candlem_web"
+build = "build.rs"
+edition = "2021"
+version = "0.1.0"
+publish = false
+[lib]
+crate-type = ["cdylib"]
+[workspace]
+
+[dependencies]
+candle-ast = { path = "../../../../crates/candle-ast" }
+candle-bind = { path = "../../../../crates/candle-bind" }
+candle-cir = { path = "../../../../crates/candle-cir" }
+candle-codegen-llvm = { path = "../../../../crates/candle-codegen-llvm" }
+candle-diagnostics = { path = "../../../../crates/candle-diagnostics" }
+candle-generics = { path = "../../../../crates/candle-generics" }
+candle-lambda = { path = "../../../../crates/candle-lambda" }
+candle-lexer = { path = "../../../../crates/candle-lexer" }
+candle-parser = { path = "../../../../crates/candle-parser" }
+candle-modules = { path = "../../../../crates/candle-modules" }
+candle-semantic = { path = "../../../../crates/candle-semantic" }
+candle-source = { path = "../../../../crates/candle-source" }
+candle-types = { path = "../../../../crates/candle-types" }
+semver = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml_ng = "0.10"
+
+[profile.release]
+strip = true
+opt-level = "s"
+lto = "thin"
+panic = "abort"
+
+
+

@@ -12,6 +12,7 @@ mod tests {
             generator_resume: false,
             generator_close: false,
             generator_dispatch: vec![],
+            native_abi: Vec::new(),
             generator_reference_mask: 0,
             parameters: vec![],
             locals: vec![],
@@ -22,6 +23,23 @@ mod tests {
                 terminator: Terminator::Return(Some(0)),
             }],
         }
+    }
+
+    #[test]
+    fn native_build_uses_effective_driver_target() {
+        let module = Module {
+            types: vec![], statics: vec![], static_initializers: vec![],
+            functions: vec![int_function("main", vec![Instruction::ConstInt { result: 0, value: 0 }])],
+        };
+        let triple = "x86_64-pc-windows-msvc19.41.34123";
+        for (release, probes) in [(false, None), (true, None), (true, Some(ProbeMode::Calls))] {
+            let ir = emit_native_llvm(&module, "test", release, probes, Some(triple)).unwrap();
+            assert_eq!(ir.matches("target triple = ").count(), 1);
+            assert!(ir.contains(&format!("target triple = \"{triple}\"")));
+        }
+        assert!(!emit_llvm(&module, "test").unwrap().contains("target triple"));
+        assert!(emit_wasm_llvm(&module, "test", &[]).unwrap()
+            .contains("target triple = \"wasm32-unknown-emscripten\""));
     }
 
     #[test]
@@ -42,6 +60,74 @@ mod tests {
         assert!(roots::verified_wrappers(std::slice::from_ref(&f)).is_empty());
         f.blocks[2].terminator = Terminator::Jump(1);
         assert!(RootPlan::new(&f, &Default::default()).locals);
+    }
+
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn native_lists_keep_checks_without_rooting_terminal_accesses() {
+        let mut f = int_function("main", vec![
+            Instruction::ConstNull { result: 0 },
+            Instruction::ConstInt { result: 1, value: -1 },
+            Instruction::ListGet { result: 2, object: 0, index: 1 },
+            Instruction::ExceptionHas { result: 3 },
+        ]);
+        f.value_types = vec![CirType::Object(42), CirType::Int, CirType::Int, CirType::Bool];
+        f.blocks[0].terminator = Terminator::Branch { condition: 3, then_block: 2, else_block: 1 };
+        f.blocks.push(BasicBlock { id: 1, instructions: vec![], terminator: Terminator::Return(Some(2)) });
+        f.blocks.push(BasicBlock { id: 2, instructions: vec![], terminator: Terminator::ExceptionReturn });
+        assert!(!RootPlan::new(&f, &Default::default()).locals);
+        let mut module = Module {
+            types: vec![], statics: vec![], static_initializers: vec![], functions: vec![f],
+        };
+        let native = emit_native_llvm(&module, "test", true, None, None).unwrap();
+        assert!(native.contains("icmp ult i64 %v1, %list_len_2"));
+        assert!(native.contains("call i64 @candle_rt_list_get(ptr %v0, i64 %v1)"));
+        assert!(native.contains("load ptr, ptr %pending_slot"));
+        assert!(!native.contains("candle_rt_list_header_v1"));
+        let direct = emit_native_release_llvm(&module, "test", None).unwrap();
+        assert!(direct.contains("call void @candle_rt_list_header_v1()"));
+        assert!(direct.contains("icmp eq i8 %tag, 6"));
+        assert!(direct.contains("icmp ult i64 %v1, %list_len_2"));
+        assert!(direct.contains("call i64 @candle_rt_list_get(ptr %v0, i64 %v1)"));
+        assert!(direct.contains("load ptr, ptr %pending_slot"));
+        let debug = emit_native_llvm(&module, "test", false, None, None).unwrap();
+        let wasm = emit_wasm_llvm(&module, "test", &[]).unwrap();
+        for ir in [debug, wasm] {
+            assert!(!ir.contains("candle_rt_list_header_v1"));
+            assert!(!ir.contains("candle_rt_list_data"));
+            assert!(!ir.contains("candle_rt_exception_slot"));
+            assert!(ir.contains("call i64 @candle_rt_list_get(ptr %v0, i64 %v1)"));
+        }
+        module.functions[0].blocks[2].terminator = Terminator::Jump(1);
+        assert!(RootPlan::new(&module.functions[0], &Default::default()).locals);
+        let caught = emit_native_llvm(&module, "test", true, None, None).unwrap();
+        assert!(caught.contains("call i64 @__candle_list_get(ptr %v0, i64 %v1)"));
+    }
+
+    #[test]
+    fn list_leaf_requires_a_terminal_exception_edge_in_its_caller() {
+        let checked = |name: &str, read: Instruction| {
+            let mut f = int_function(name, vec![
+                Instruction::ConstNull { result: 0 },
+                Instruction::ConstInt { result: 1, value: 0 },
+                read, Instruction::ExceptionHas { result: 3 },
+            ]);
+            f.value_types = vec![CirType::Object(42), CirType::Int, CirType::Int, CirType::Bool];
+            f.blocks[0].terminator = Terminator::Branch { condition: 3, then_block: 2, else_block: 1 };
+            f.blocks.push(BasicBlock { id: 1, instructions: vec![], terminator: Terminator::Return(Some(2)) });
+            f.blocks.push(BasicBlock { id: 2, instructions: vec![], terminator: Terminator::ExceptionReturn });
+            f
+        };
+        let leaf = checked("leaf", Instruction::ListGet { result: 2, object: 0, index: 1 });
+        let mut caller = checked("outer", Instruction::Call {
+            result: Some(2), function: "leaf".into(), arguments: vec![],
+        });
+        let wrappers = HashSet::new();
+        let guarded = roots::verified_guarded_leaves(std::slice::from_ref(&leaf), &wrappers);
+        assert!(RootPlan::new(&caller, &wrappers).locals);
+        assert!(!RootPlan::with_guarded_calls(&caller, &wrappers, &guarded).locals);
+        caller.blocks[2].terminator = Terminator::Jump(1);
+        assert!(RootPlan::with_guarded_calls(&caller, &wrappers, &guarded).locals);
     }
 
     #[test]
@@ -236,6 +322,14 @@ mod tests {
         let cleanup = |slot: &str| ir.find(&format!("call void @candle_rt_gc_remove_root(ptr %{slot})")).unwrap();
         assert!(cleanup("local0") < cleanup("rootv3"));
         assert!(cleanup("rootv3") < cleanup("rootv0"));
+        #[cfg(target_pointer_width = "64")]
+        {
+            let batched = emit_native_release_llvm(&module, "store.candle", None).unwrap();
+            assert!(batched.contains("call void @candle_rt_gc_add_frame(ptr %root_frame, i64 4)"));
+            assert!(batched.contains("call void @candle_rt_gc_remove_frame(ptr %root_frame, i64 4)"));
+            assert!(batched.contains("store ptr %v0, ptr %rootv0"));
+            assert!(!batched.contains("call void @candle_rt_gc_add_root(ptr %rootv0)"));
+        }
     }
 
     #[test]
@@ -367,6 +461,7 @@ mod tests {
                 generator_resume: false,
                 generator_close: false,
                 generator_dispatch: vec![],
+                native_abi: Vec::new(),
                 generator_reference_mask: 0,
                 parameters: vec![],
                 locals: vec![],
@@ -440,6 +535,7 @@ mod tests {
                 generator_resume: false,
                 generator_close: false,
                 generator_dispatch: vec![],
+                native_abi: Vec::new(),
                 generator_reference_mask: 0,
                 parameters: vec![],
                 locals: vec![candle_cir::Local {
@@ -497,6 +593,7 @@ mod tests {
                     generator_resume: false,
                     generator_close: false,
                     generator_dispatch: vec![],
+                    native_abi: Vec::new(),
                     generator_reference_mask: 0,
                     parameters: vec![],
                     locals: vec![],
@@ -522,6 +619,7 @@ mod tests {
                     generator_resume: true,
                     generator_close: false,
                     generator_dispatch: vec![],
+                    native_abi: Vec::new(),
                     generator_reference_mask: 0,
                     parameters: vec![candle_cir::Parameter {
                         name: "__generator".into(),
@@ -581,6 +679,7 @@ mod tests {
                     generator_resume: false,
                     generator_close: false,
                     generator_dispatch: vec![],
+                    native_abi: Vec::new(),
                     generator_reference_mask: 0,
                     parameters: vec![],
                     locals: vec![],
@@ -608,6 +707,7 @@ mod tests {
                     generator_resume: false,
                     generator_close: false,
                     generator_dispatch: vec![],
+                    native_abi: Vec::new(),
                     generator_reference_mask: 1,
                     parameters: vec![candle_cir::Parameter {
                         name: "__future".into(),
@@ -691,6 +791,7 @@ mod tests {
                 generator_resume: false,
                 generator_close: false,
                 generator_dispatch: vec![],
+                native_abi: Vec::new(),
                 generator_reference_mask: 0,
                 parameters: vec![],
                 locals: vec![],
@@ -726,6 +827,7 @@ mod tests {
                 generator_resume: stream,
                 generator_close: false,
                 generator_dispatch: vec![],
+                native_abi: Vec::new(),
                 generator_reference_mask: 1,
                 parameters: vec![candle_cir::Parameter {
                     name: if stream {

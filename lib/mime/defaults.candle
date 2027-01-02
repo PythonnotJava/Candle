@@ -1,0 +1,7 @@
+import mime.catalog;
+
+/// Native workers can read the shared catalog concurrently after startup.
+final class MimeDefaults {
+    private static final MimeCatalog shared = MimeCatalog();
+    static MimeCatalog catalog() => MimeDefaults.shared;
+}

@@ -1,0 +1,14 @@
+import typed_data;
+int main() {
+    Uint8List a = Uint8List(8);
+    a[0]=17;
+    a[1]=34;
+    ByteData d = ByteData.view(a.buffer);
+    if(d.getUint16(0, endian: Endian.big)!=4386){return 1;}
+    if(d.getUint16(0, endian: Endian.little)!=8721){return 2;}
+    Uint8 x = Uint8(240);
+    Uint8 y = Uint8(10);
+    if ((x+y).toInt() != 250) { return 3; }
+    print("typed-data-ok");
+    return 0;
+}

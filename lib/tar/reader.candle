@@ -1,0 +1,207 @@
+import typed_data;
+import zlib;
+import tar.types;
+import tar.pax;
+
+/// Validate a complete tar archive and retain packed views of its members.
+final class TarArchive {
+    /// Members in physical order, excluding auxiliary extension headers.
+    List<TarEntry> entries = [];
+    /// True when an outer gzip layer was detected.
+    bool compressed = false;
+
+    /// Duplicate names are legal in tar. Resolve them to the last occurrence.
+    TarEntry? entry(String name) {
+        for (int i = this.entries.length - 1; i >= 0; i--) {
+            TarEntry item = this.entries[i];
+            if (item.name == name || (item.isDirectory() && item.name == name + "/")) { return item; }
+        }
+        return null;
+    }
+
+    bool has(String name) => this.entry(name) != null;
+    int length() => this.entries.length;
+    List<String> names() {
+        List<String> names = [];
+        for (TarEntry item in this.entries) { names.add(item.name); }
+        return names;
+    }
+
+    private TarEntry require(String name) {
+        TarEntry? item = this.entry(name);
+        if (item == null) { throw TarError("Tar entry not found: " + name); }
+        return item!;
+    }
+
+    List<int> read(String name) => this.require(name).read();
+    Uint8List readPacked(String name) => this.require(name).readPacked();
+    String text(String name, {bool strict = true}) => this.require(name).text(strict: strict);
+
+    /// Snapshot uncompressed inputs. Decompression already creates private storage.
+    static TarArchive open(Uint8List bytes, int maxEntries, int maxOutputBytes, int maxMetadataBytes,
+            {bool copy = true}) {
+        TarChecks.budget(maxOutputBytes);
+        if (maxEntries < 0 || maxMetadataBytes < 0) { throw TarError("Invalid tar limits"); }
+        TarArchive archive = TarArchive();
+        Uint8List raw = bytes;
+        if (bytes.length >= 2 && bytes[0] == 31 && bytes[1] == 139) {
+            archive.compressed = true;
+            try { raw = Zlib.gunzip(bytes, maxOutputBytes: maxOutputBytes); }
+            catch (ZlibError error) { throw TarError("Invalid gzip archive: " + error.message); }
+        } else {
+            if (bytes.length > maxOutputBytes) { throw TarError("Tar exceeds maxOutputBytes"); }
+            if (copy) { raw = bytes.sublist(0, bytes.length); }
+        }
+        archive.parse(raw, maxEntries, maxMetadataBytes);
+        return archive;
+    }
+
+    private static String field(Uint8List bytes, int at, int width) {
+        int end = at;
+        when (end < at + width && bytes[end] != 0) { end++; }
+        return TarPax.text(bytes, at, end);
+    }
+
+    /// Accept space-padded historical octal and GNU base-256 integer fields.
+    private static int number(Uint8List bytes, int at, int width) {
+        int stop = at + width;
+        int value = 0;
+        if (bytes[at] == 128 || bytes[at] == 255) {
+            value = bytes[at] == 255 ? -1 : 0;
+            for (int i = at + 1; i < stop; i++) {
+                if (value > 36028797018963967 || value < -36028797018963968) {
+                    throw TarError("Tar integer overflow", offset: at);
+                }
+                value = value * 256 + bytes[i];
+            }
+            return value;
+        }
+        int pos = at;
+        when (pos < stop && (bytes[pos] == 32 || bytes[pos] == 0)) { pos++; }
+        when (pos < stop && bytes[pos] >= 48 && bytes[pos] <= 55) {
+            value = value * 8 + bytes[pos] - 48;
+            pos++;
+        }
+        when (pos < stop && (bytes[pos] == 32 || bytes[pos] == 0)) { pos++; }
+        if (pos != stop) { throw TarError("Invalid tar octal number", offset: at); }
+        return value;
+    }
+
+    /// The eight checksum bytes count as spaces. Some old writers summed signed bytes.
+    private static void checksum(Uint8List bytes, int at, int sum) {
+        int start = at + 148;
+        int expected = TarArchive.number(bytes, start, 8);
+        int actual = sum + 256;
+        for (int i = start; i < start + 8; i++) { actual -= bytes[i]; }
+        if (actual == expected) { return; }
+        for (int i = at; i < at + 512; i++) {
+            if ((i < start || i >= start + 8) && bytes[i] >= 128) { actual -= 256; }
+        }
+        if (actual != expected) { throw TarError("Tar header checksum mismatch", offset: at); }
+    }
+
+    private static int extendedNumber(TarPax pax, String key, Uint8List bytes, int at, int width) {
+        String overrideValue = pax.get(key, "");
+        if (!overrideValue.isEmpty) { return TarPax.decimal(overrideValue, false); }
+        return TarArchive.number(bytes, at, width);
+    }
+
+    private static TarMetadata attributes(Uint8List bytes, int at, TarPax pax, bool v7) {
+        TarMetadata info = TarMetadata();
+        info.uid = TarArchive.extendedNumber(pax, "uid", bytes, at + 108, 8);
+        info.gid = TarArchive.extendedNumber(pax, "gid", bytes, at + 116, 8);
+        info.timestamp = pax.get("mtime", "");
+        if (info.timestamp.isEmpty) {
+            info.mtime = TarArchive.number(bytes, at + 136, 12);
+            info.timestamp = info.mtime.toString();
+        } else { info.mtime = TarPax.decimal(info.timestamp, true); }
+        info.user = pax.get("uname", "");
+        info.group = pax.get("gname", "");
+        if (!v7 && info.user.isEmpty) { info.user = TarArchive.field(bytes, at + 265, 32); }
+        if (!v7 && info.group.isEmpty) { info.group = TarArchive.field(bytes, at + 297, 32); }
+        return info;
+    }
+
+    /// Decode a long GNU record or a local/global POSIX header.
+    private static void extension(Uint8List bytes, int start, int end, int flag, TarPax pax) {
+        if (flag == 120 || flag == 103) {
+            pax.parse(bytes, start, end, flag == 103);
+        } else {
+            if (end > start && bytes[end - 1] == 0) { end--; }
+            if (end <= start || end - start > 16384) { throw TarError("Invalid GNU long name", offset: start); }
+            pax.set(flag == 76 ? "path" : "linkpath", TarPax.text(bytes, start, end), false);
+            pax.pending = true;
+        }
+    }
+
+    private static String kind(int flag, String name, int at) {
+        if (flag == 53 || (flag == 0 && name.endsWith("/"))) { return "directory"; }
+        if (flag == 0 || flag == 48 || flag == 55) { return "file"; }
+        if (flag == 49) { return "hardlink"; }
+        if (flag == 50) { return "symlink"; }
+        throw TarError("Unsupported tar member type " + flag.toString(), offset: at);
+    }
+
+    private void parse(Uint8List bytes, int maxEntries, int maxMetadataBytes) {
+        if (bytes.length < 1024 || bytes.length % 512 != 0) { throw TarError("Incomplete tar block"); }
+        int at = 0;
+        int extensions = 0;
+        TarPax pax = TarPax();
+        when (at < bytes.length) {
+            int start = at + 512;
+            int sum = Uint8List.sublistView(bytes, start: at, end: start).sum();
+            if (sum == 0) {
+                if (pax.pending) { throw TarError("Missing member after extended header", offset: at); }
+                if (bytes.length - at < 1024 || Uint8List.sublistView(bytes, start: start).sum() != 0) {
+                    throw TarError("Missing second end block or nonzero trailer", offset: at);
+                }
+                return;
+            }
+            TarArchive.checksum(bytes, at, sum);
+            String magic = TarArchive.field(bytes, at + 257, 6);
+            bool v7 = magic.isEmpty;
+            if (!v7 && magic != "ustar" && magic != "ustar ") {
+                throw TarError("Unknown tar header format", offset: at);
+            }
+            int flag = bytes[at + 156];
+            bool auxiliary = flag == 120 || flag == 103 || flag == 76 || flag == 75;
+            int size = auxiliary ? TarArchive.number(bytes, at + 124, 12) :
+                TarArchive.extendedNumber(pax, "size", bytes, at + 124, 12);
+            if (size < 0 || size > bytes.length - start) {
+                throw TarError("Truncated or invalid tar payload", offset: at);
+            }
+            if (auxiliary) {
+                extensions += 512 + TarChecks.padded(size);
+                if (extensions > maxMetadataBytes) { throw TarError("Tar exceeds maxMetadataBytes", offset: at); }
+                TarArchive.extension(bytes, start, start + size, flag, pax);
+            } else {
+                if (this.entries.length >= maxEntries) { throw TarError("Tar exceeds maxEntries", offset: at); }
+                String name = pax.get("path", "");
+                if (name.isEmpty) {
+                    name = TarArchive.field(bytes, at, 100);
+                    if (magic == "ustar") {
+                        String prefix = TarArchive.field(bytes, at + 345, 155);
+                        if (!prefix.isEmpty) { name = prefix + "/" + name; }
+                    }
+                }
+                String kind = TarArchive.kind(flag, name, at);
+                if (kind != "file" && size != 0) { throw TarError("Data on tar directory or link", offset: at); }
+                name = TarChecks.path(name, kind == "directory");
+                String target = "";
+                if (kind == "symlink" || kind == "hardlink") {
+                    target = pax.get("linkpath", "");
+                    if (target.isEmpty) { target = TarArchive.field(bytes, at + 157, 100); }
+                    target = TarChecks.link(name, target, kind == "symlink");
+                }
+                int mode = TarArchive.number(bytes, at + 100, 8);
+                if (mode < 0) { throw TarError("Invalid tar mode", offset: at); }
+                TarMetadata metadata = TarArchive.attributes(bytes, at, pax, v7);
+                Uint8List data = Uint8List.sublistView(bytes, start: start, end: start + size);
+                this.entries.add(TarEntry(name, kind, target, mode, metadata, at, data));
+                pax.nextEntry();
+            }
+            at = start + TarChecks.padded(size);
+        }
+        throw TarError("Missing tar end blocks", offset: at);
+    }
+}

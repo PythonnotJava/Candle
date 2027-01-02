@@ -79,6 +79,19 @@ int main() { print("PROGRAM_STARTED"); print(resultNumber()); return 0; }
         Assert-Launcher @('deps','installed/main.candle') 'cannot verify' -Reject
         Write-Manifest installed installed '  dependencies: {packaged: "^0.1.0"}'
         Assert-Launcher @('deps','installed/main.candle') 'packaged \(0.1.0\)'
+        Write-Fixture 'client/main.candle' 'import alpha; int main() { print(alphaValue()); return 0; }'
+        Write-Fixture 'vendor/alpha/lib/alpha.candle' 'import zeta; int alphaValue() => zetaValue();'
+        Write-Fixture 'other/zeta/lib/zeta.candle' 'int zetaValue() => 43;'
+        Write-Manifest client client '  dependencies: {alpha: "../vendor/alpha", zeta: "../other/zeta"}'
+        Write-Manifest vendor/alpha alpha '  dependencies: {zeta: "^0.1.1"}'
+        Write-Manifest other/zeta zeta '  version: "0.1.1"'
+        Assert-Launcher @('run','client/main.candle','--backend','interpreter') '43'
+        Write-Manifest other/zeta zeta '  version: "0.1.0"'
+        Assert-Launcher @('deps','client/main.candle') 'installed package version is 0.1.0' -Reject
+        Write-Manifest client client '  dependencies: {alpha: "../vendor/alpha"}'
+        Write-Fixture 'vendor/zeta/lib/zeta.candle' 'int zetaValue() => 44;'
+        Write-Manifest vendor/zeta zeta '  version: "0.1.1"'
+        Assert-Launcher @('run','client/main.candle','--backend','interpreter') '44'
         $run = @('run', 'demo/src/main.candle', '--backend', 'interpreter')
         Assert-Launcher @('deps', 'plain project/main.candle') 'No third-party'
         Assert-Launcher @('run', 'plain project/main.candle', '--backend', 'interpreter') '7'

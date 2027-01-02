@@ -1,0 +1,118 @@
+import path;
+
+void expect(String actual, String expected, String name) {
+    if (actual != expected) { throw StateError(name + " expected " + expected + " but got " + actual); }
+}
+
+void check(bool expr, String label) {
+    if (!expr) { throw StateError("path regression: " + label); }
+}
+
+void windowsCases() {
+    PathContext w = Path.windows;
+    expect(w.normalize("C:/folder\\..\\x\\\\test.txt"), "C:\\x\\test.txt", "drive root");
+    expect(w.normalize("D:\\..\\..\\root"), "D:\\root", "no drive escape");
+    expect(w.normalize("D:..\\file"), "D:..\\file", "drive relative");
+    expect(w.join("C:\\base", "\\rooted"), "C:\\rooted", "keep current drive");
+    expect(w.join("C:\\base", "D:\\data"), "D:\\data", "new drive");
+    expect(w.absolute("C:relative", base:"c:\\data"), "c:\\data\\relative", "drive-relative resolution");
+    expect(w.joinAll(["C:\\", "a", "..", "b"]), "C:\\b", "components");
+    expect(w.normalize("\\\\server\\share\\a\\..\\..\\b"), "\\\\server\\share\\b", "UNC");
+    expect(w.rootPrefix("\\\\server\\share\\folder"), "\\\\server\\share\\", "UNC volume");
+    expect(w.join("\\\\server\\share\\a","\\b"), "\\\\server\\share\\b", "UNC rooted path");
+    expect(w.normalize("\\\\?\\UNC\\host\\share\\dir\\.."), "\\\\?\\UNC\\host\\share\\", "extended share");
+    expect(w.normalize("\\\\?\\C:\\dir\\.."), "\\\\?\\C:\\", "extended drive");
+    expect(w.relative("D:\\one", from:"C:\\base"), "D:\\one", "other drive");
+    expect(w.relative("c:\\A\\B", from:"C:\\a\\sub"), "..\\B", "case insensitive");
+    expect(w.dirname("C:\\single"), "C:\\", "drive dirname");
+    expect(w.basename("C:\\"), "", "drive basename");
+    check(w.isAbsolute("C:/") && !w.isAbsolute("C:a") && !w.isAbsolute("\\a") && w.isRooted("\\a"), "rooted vs drive");
+    check(w.isWithin("C:\\data","c:/Data/in") && !w.isWithin("C:\\data","C:\\database"), "segment containment");
+    check(w.equals("C:\\Root\\one\\..","c:/root/"), "Windows equality");
+    check(w.isRoot("C:/a/..") && !w.isRoot("C:") && w.isRoot("//host/share"), "Windows volume roots");
+    expect(w.commonPath(["C:/Lib/a", "c:/lib/b", "c:/lib"]), "C:\\Lib", "case insensitive prefix");
+    expect(w.commonPath(["C:/Lib/a", "D:/Lib/b"]), "", "incompatible roots");
+    expect(w.split("\\\\s\\share\\foo\\bar").joinWith("|"), "\\\\s\\share\\|foo|bar", "split UNC");
+}
+
+void posixCases() {
+    PathContext p = Path.posix;
+    expect(p.normalize(""), ".", "empty");
+    expect(p.normalize("a/../.././.."), "../..", "relative parent");
+    expect(p.normalize("/a/../../../x"), "/x", "absolute parent");
+    expect(p.normalize("a//b/./c/"), "a/b/c", "redundant separators");
+    expect(p.join("/a", "/b"), "/b", "absolute override");
+    expect(p.joinAll(["/a","b","..","c"]), "/a/c", "joinAll");
+    expect(p.basename("dir/filename/"), "filename", "basename");
+    expect(p.basename("dir\\file.txt"), "dir\\file.txt", "POSIX backslash");
+    expect(p.dirname("/"), "/", "root parent");
+    expect(p.dirname("a"), ".", "single");
+    expect(p.extension(".profile"), "", "dotfile");
+    expect(p.extension(".profile.txt"), ".txt", "hidden name");
+    expect(p.extension("archive.tar.gz", levels:2), ".tar.gz", "compound extension");
+    expect(p.basenameWithoutExtension("lib/archive.tar.gz"), "archive.tar", "stem");
+    expect(p.setExtension("/dir.name/.env","json"), "/dir.name/.env.json", "set extension");
+    expect(p.withoutExtension("lib/f.a.b", levels:2), "lib/f", "strip two");
+    expect(p.absolute("../file", base:"/foo/bar"), "/foo/file", "explicit base");
+    expect(p.relative("/a/b", from:"/a/b"), ".", "same target");
+    expect(p.relative("/a/b", from:"/c/d"), "../../a/b", "sibling");
+    check(!p.equals("/a", "/A") && p.equals("a/..", "."), "POSIX equality");
+    check(!p.isWithin(".", "../foo") && !p.isWithin("/a","/a") && !p.isWithin("/a","/a/../b"), "strict descendant");
+    check(p.isWithin("/", "/tmp") && p.isWithin(".", "child"), "inside");
+    expect(p.commonPath(["/a/lib/v1", "/a/library/v2"]), "/a", "whole component prefix");
+    expect(p.commonPath(["a/b", "c/d"]), ".", "relative prefix");
+    expect(p.commonPath(["/a", "/b"]), "/", "root prefix");
+    expect(p.commonPath([]), "", "empty paths");
+}
+
+void urlCases() {
+    PathContext u = Path.url;
+    expect(u.normalize("https://host/a/b/../c?q=../#logo"), "https://host/a/c?q=../#logo", "opaque suffix");
+    expect(u.join("https://host/base", "/assets"), "https://host/assets", "site root");
+    expect(u.join("https://host/base","a.js"), "https://host/base/a.js", "directory join");
+    expect(u.resolve("https://host/a/home.html","../assets/app.js"), "https://host/assets/app.js", "URL reference");
+    expect(u.resolve("https://host/a/b?q=1#frag","?lang=中"), "https://host/a/b?lang=中", "query only");
+    expect(u.resolve("https://host/a/b?q=1#frag","#new"), "https://host/a/b?q=1#new", "fragment only");
+    expect(u.resolve("https://host/a/", "//cdn.net/file.js"), "https://cdn.net/file.js", "network reference");
+    expect(u.resolve("https://host/a/", "http://other/b"), "http://other/b", "absolute URL");
+    expect(u.extension("https://cdn.net/logo.png?x=a.js#f"), ".png", "URL extension");
+    expect(u.setExtension("https://cdn.net/logo.png?x=a.js#f","webp"), "https://cdn.net/logo.webp?x=a.js#f", "keep suffix");
+    expect(u.relative("https://host/a/file?q=1",from:"https://host/a"), "file?q=1", "relative URL");
+    expect(u.basename("https://test.net"), "", "authority");
+    expect(u.normalize("https://test.net/a%2Fb"), "https://test.net/a%2Fb", "encoded separator preserved");
+    expect(u.normalize("https://host//a///b/"), "https://host//a///b/", "URL empty segments");
+    expect(u.resolve("https://host/a//b", "x"), "https://host/a//x", "empty directory segment");
+    expect(u.resolve("https://host/a/b", "%2e"), "https://host/a/", "encoded dot");
+    expect(u.normalize("https://host/a/b/%2E%2e"), "https://host/a/", "encoded parent");
+    expect(u.normalize("https://host/%2eenv/a%2eb"), "https://host/%2eenv/a%2eb", "literal escapes");
+    expect(u.normalize("https://host/a//../b"), "https://host/a/b", "parent after empty segment");
+    check(!u.isWithin("https://host/a","https://host/a/.%2e/out"), "escaped parent");
+    check(u.equals("https://HOST/a", "https://host/a") &&
+        !u.equals("https://User@host/a", "https://user@host/a"), "case sensitive user info");
+    check(!u.isWithin("https://host/a","https://other/a/file"), "different origins");
+    expect(u.commonPath(["https://host/a/one?x", "https://HOST/a/two#y"]), "https://host/a", "URL prefix");
+}
+
+void uriCases() {
+    expect(Path.posix.toUri("/home/甲 1#%.txt"), "file:///home/%E7%94%B2%201%23%25.txt", "UTF-8");
+    expect(Path.posix.fromUri("file:///home/a+b%2520"), "/home/a+b%20", "decode once");
+    expect(Path.windows.toUri("C:\\x y\\file"), "file:///C:/x%20y/file", "drive URI");
+    expect(Path.windows.fromUri("file:///C:/x%20y/file"), "C:\\x y\\file", "Windows roundtrip");
+    expect(Path.windows.toUri("\\\\server\\share\\a b"), "file://server/share/a%20b", "UNC URI");
+    expect(Path.windows.fromUri("file://server/share/f"), "\\\\server\\share\\f", "UNC from URI");
+    List<String> bad = ["file:///tmp/%", "file:///tmp/%0Z", "file:///tmp/%00","file:///tmp/%2F","file:///tmp/%FF","file://host/file","https://host/x"];
+    for (int i = 0; i < bad.length; i++) {
+        bool failed = false;
+        try { Path.posix.fromUri(bad[i]); } catch (PathError problem) { failed = true; }
+        check(failed,"invalid URI " + bad[i]);
+    }
+}
+
+int main() {
+    windowsCases();
+    posixCases();
+    urlCases();
+    uriCases();
+    print("path-ok " + Path.current.style);
+    return 0;
+}

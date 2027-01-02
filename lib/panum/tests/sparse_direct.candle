@@ -1,0 +1,198 @@
+import panum.linalg;
+
+void confirm(bool ok, String msg){
+    if(!ok){throw StateError(msg);}
+}
+
+void closeArray(Array<double> x,Array<double> y){
+    confirm(x.size==y.size,"incompatible test sizes");
+    for(int i=0;i<x.size;i++){
+        double err=(x._get_flat(i)-y._get_flat(i)).abs();
+        if(!(err<=1e-10*(1.0+y._get_flat(i).abs()))){
+            print(i);print(x._get_flat(i));print(y._get_flat(i));
+            throw StateError("inaccurate result");
+        }
+    }
+}
+
+void formats(){
+    SparseCOO co=SparseCOO(3,5);
+    co.add(0,1,2.0);co.add(0,1,4.0);co.add(0,4,-2.0);
+    co.add(1,0,1.0);co.add(1,2,3.0);co.add(2,4,3.0);
+    co.add(2,0,2.0);co.add(2,0,-2.0);
+    SparseMatrix a=co.toCSR();
+    confirm(a.nnz()==5,"duplicates/cancellation");
+    SparseBSR bs=a.toBSR(2);
+    confirm(bs.blocks()==4,"BSR padding");
+    Array<double> x=Array<double>.from_list([1.0,2.0,3.0,4.0,5.0]);
+    Array<double> y=Array<double>.from_list([2.0,10.0,15.0]);
+    closeArray(a.toCSC().matVec(x),y);
+    List<double> vx=[1.0,2.0,3.0,4.0,5.0];
+    List<double> vy=[0.0,0.0,0.0];
+    a.matVecInto(vx,vy);
+    closeArray(Array<double>.from_list(vy),y);
+    a.toCSC().matVecInto(vy,vx,transposed:true);
+    closeArray(Array<double>.from_list(vx),a.transpose().matVec(y));
+    closeArray(co.toCSC().toCSR().matVec(x),y);
+    closeArray(a.toCOO().toCSR().matVec(x),y);
+    closeArray(bs.matVec(x),y);
+    closeArray(bs.toCSR().matVec(x),y);
+    Array<double> batch=Array<double>.zeros([5,6]);
+    for(int i=0;i<30;i++){batch._set_flat(i,(i~/6+1)*(i%6+1)*1.0);}
+    Array<double> out=a.matMul(batch,grainSize:1);
+    for(int i=0;i<18;i++){
+        confirm(out._get_flat(i)==y._get_flat(i~/6)*(i%6+1),"batch matmul");
+    }
+    SparseMatrix t=SparseMatrix.fromCOO(3,3,[0,1,1,2],[0,1,0,2],[1.0,3.0,4.0,5.0]);
+    closeArray(t.solveTriangular(t.matVec(y)),y);
+    closeArray(t.transpose().solveTriangular(t.transpose().matVec(y),lower:false),y);
+}
+
+void factors(){
+    SparseMatrix a=SparseMatrix.fromCOO(3,3,[0,0,1,1,2,2,2],[1,2,0,2,0,1,2],[3.0,2.0,6.0,2.0,1.0,8.0,4.0]);
+    Array<double> y=Array<double>.from_list([2.0,10.0,15.0]);
+    SparseLU f=SparseLU.factor(a);
+    closeArray(f.solve(a.matVec(y)),y);
+    closeArray(f.solveTranspose(a.transpose().matVec(y)),y);
+    closeArray(f.refine(a,a.matVec(y),tolerance:0.0),y);
+    f.replaceColumn(1,[3.0,1.0,-2.0]);
+    SparseMatrix b=SparseMatrix.fromCOO(3,3,[0,0,1,1,1,2,2,2],[1,2,0,1,2,0,1,2],[3.0,2.0,6.0,1.0,2.0,1.0,-2.0,4.0]);
+    closeArray(f.solve(b.matVec(y)),y);
+    closeArray(f.solveTranspose(b.transpose().matVec(y)),y);
+    Array<double> batch=Array<double>.zeros([3,20]);
+    for(int i=0;i<60;i++){batch._set_flat(i,(i+1)*1.0);}
+    closeArray(f.solve(b.matMul(batch),grainSize:2),batch);
+    f.rollback(0);
+    closeArray(f.solve(a.matVec(y)),y);
+    f.updateSparse(1,[2,1],[4.0,2.0]);
+    closeArray(f.solve(a.matVec(Array<double>.from_list([2.0,20.0,55.0]))),y);
+    f.rollback(0);
+    closeArray(f.solveTranspose(a.transpose().matVec(y)),y);
+    SparseMatrix s=SparseMatrix.fromCOO(3,3,[0,0,1,1,1,2,2],[0,1,0,1,2,1,2],[4.0,2.0,2.0,7.0,1.0,1.0,6.0]);
+    closeArray(SparseLDLT.factor(s).solve(s.matVec(y)),y);
+    closeArray(s.cg(s.matVec(y)),y);
+    closeArray(s.cg(Array<double>.zeros([3])),Array<double>.zeros([3]));
+    SparseCholesky c=SparseCholesky.factor(s);
+    closeArray(c.solve(s.matVec(y)),y);
+    closeArray(c.lower().matVec(c.lower().transpose().matVec(y)),s.matVec(y));
+}
+
+void leastSquares(){
+    SparseMatrix a=SparseMatrix.fromCOO(4,2,[0,1,2,2,3],[1,0,1,0,0],[1.0,1.0,1.0,1.0,2.0]);
+    SparseQR f=SparseQR.factor(a);
+    Array<double> y=Array<double>.from_list([2.0,-3.0]);
+    closeArray(f.solve(a.matVec(y)),y);
+    Array<double> rhs=Array<double>.from_list([1.0,2.0,3.0,-1.0]);
+    closeArray(a.transpose().matVec(a.matVec(f.solve(rhs)).sub(rhs)),Array<double>.zeros([2]));
+    closeArray(f.applyQ(f.applyTranspose(rhs)),rhs);
+    Array<double> q=f.applyTranspose(a.matVec(y));
+    Array<double> r=f.upper().matVec(y);
+    closeArray(q,Array<double>.from_list([r._get_flat(0),r._get_flat(1),0.0,0.0]));
+}
+
+// Permuted diagonal dominance forces row exchanges and guarantees rank.
+void mixedSystems(){
+    int state=91;
+    for(int n=1;n<=41;n+=4){
+        SparseBuilder b=SparseBuilder(n,n);
+        SparseBuilder square=SparseBuilder(n,n);
+        Array<double> y=Array<double>.zeros([n]);
+        for(int i=0;i<n;i++){
+            int r=(n-1-i+n~/3)%n;
+            b.add(r,i,20.0);
+            square.add(r,i,20.0);
+            for(int k=0;k<4;k++){
+                state=state*48271%2147483647;
+                int j=state%n;
+                double v=((state~/n)%13-6)*0.25;
+                b.add(r,j,v);
+                square.add(r,j,v);
+            }
+            y._set_flat(i,(state%77-30)*0.25);
+        }
+        SparseMatrix a=b.build();
+        SparseCSC c=a.toCSC();
+        SparseLU f=SparseLU.fromCSC(c);
+        Array<double> rhs=a.matVec(y);
+        closeArray(f.solve(rhs),y);
+        closeArray(f.solveTranspose(a.transpose().matVec(y)),y);
+        Array<double> permuted=Array<double>.zeros([n]);
+        List<int> piv=f.permutation();
+        for(int i=0;i<n;i++){permuted._set_flat(i,rhs._get_flat(piv[i]));}
+        closeArray(f.lower().matVec(f.upper().matVec(y)),permuted);
+        closeArray(SparseQR.factor(a).solve(rhs),y);
+        for(int k=0;k<n;k++){
+            int r=(n-1-k+n~/3)%n;
+            f.replaceColumn(k,sparseColumn(c,k,r));
+            square.add(r,k,2.0);
+        }
+        SparseMatrix changed=square.build();
+        confirm(f.updates()==n,"missing eta updates");
+        closeArray(f.solve(changed.matVec(y)),y);
+        closeArray(f.solveTranspose(changed.transpose().matVec(y)),y);
+        closeArray(f.refine(changed,changed.matVec(y),tolerance:0.0),y);
+    }
+}
+
+List<double> sparseColumn(SparseCSC a,int k,int r){
+    List<double> col=[];
+    for(int i=0;i<a.rows;i++){col.add(0.0);}
+    for(int p=a.columnStart(k);p<a.columnStart(k+1);p++){col[a.rowAt(p)]=a.valueAt(p);}
+    col[r]=col[r]+2.0;
+    return col;
+}
+
+void rejectedInputs(){
+    int errors=0;
+    SparseMatrix singular=SparseMatrix.fromCOO(2,2,[1,1],[0,1],[1.0,1.0]);
+    try{SparseLU.factor(singular);}catch(MathRangeError e){errors++;}
+    try{SparseQR.factor(singular);}catch(MathRangeError e){errors++;}
+    try{SparseLDLT.factor(singular);}catch(MathRangeError e){errors++;}
+    try{singular.toBSR(0);}catch(MathRangeError e){errors++;}
+    SparseMatrix indef=SparseMatrix.fromCOO(2,2,[0,0,1,1],[0,1,0,1],[1.0,1.0,1.0,-1.0]);
+    Array<double> x=Array<double>.from_list([1.0,2.0]);
+    closeArray(SparseLDLT.factor(indef).solve(indef.matVec(x)),x);
+    try{SparseCholesky.factor(indef);}catch(MathRangeError e){errors++;}
+    try{indef.solveTriangular(x);}catch(MathRangeError e){errors++;}
+    SparseLU f=SparseLU.factor(indef);
+    try{f.update(0,[0.0,1.0]);}catch(MathRangeError e){errors++;}
+    closeArray(f.solve(indef.matVec(x)),x);
+    try{f.updateSparse(0,[0,1,0],[1.0,1.0,2.0]);}catch(MathRangeError e){errors++;}
+    confirm(errors==8 && f.updates()==0,"failure to reject invalid input");
+}
+
+void symmetricPatterns(){
+    for(int n=2;n<=59;n+=7){
+        SparseBuilder b=SparseBuilder(n,n);
+        Array<double> expected=Array<double>.zeros([n,4]);
+        for(int i=0;i<n;i++){
+            b.add(i,i,5.0);
+            if(i+1<n){b.add(i,i+1,-1.0);b.add(i+1,i,-1.0);}
+            if(i+7<n){b.add(i,i+7,-0.5);b.add(i+7,i,-0.5);}
+            for(int j=0;j<4;j++){expected._set_flat(i*4+j,0.25*((3*i+j)%19-8));}
+        }
+        SparseMatrix a=b.build();
+        Array<double> rhs=a.matMul(expected,grainSize:3);
+        closeArray(a.matMul(expected,grainSize:n),rhs);
+        SparseLDLT f=SparseLDLT.factor(a);
+        closeArray(f.solve(rhs,grainSize:1),expected);
+        SparseCholesky c=SparseCholesky.factor(a);
+        closeArray(c.solve(rhs),expected);
+        SparseMatrix l=c.lower();
+        closeArray(l.matMul(l.transpose().matMul(expected)),rhs);
+        Array<double> v=Array<double>.zeros([n]);
+        for(int i=0;i<n;i++){v._set_flat(i,expected._get_flat(4*i));}
+        closeArray(a.cg(a.matVec(v),tol:1e-13),v);
+    }
+}
+
+int main(){
+    symmetricPatterns();
+    mixedSystems();
+    rejectedInputs();
+    leastSquares();
+    factors();
+    formats();
+    print("Sparse direct checks passed");
+    return 0;
+}

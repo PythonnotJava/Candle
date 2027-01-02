@@ -335,6 +335,14 @@ pub extern "C" fn candle_rt_double_floordiv(left: f64, right: f64) -> f64 {
 pub extern "C" fn candle_rt_exception_has() -> bool {
     PENDING_EXCEPTION.with(|slot| !slot.value.get().is_null())
 }
+
+/// Stable for this thread's lifetime. Generated code reads the slot in
+/// the current native invocation only and never stores its address in a
+/// coroutine frame or managed object. Root registration remains lazy.
+#[unsafe(no_mangle)]
+pub extern "C" fn candle_rt_exception_slot() -> *const *mut CandleObject {
+    PENDING_EXCEPTION.with(|slot| slot.value.as_ptr().cast_const())
+}
 #[unsafe(no_mangle)]
 pub extern "C" fn candle_rt_exception_matches(
     value: *mut CandleObject,
@@ -607,8 +615,7 @@ fn set_typed_exception(type_id: u32, message: &str) {
     );
     // The message has no root until we publish its owner. Finish the pair
     // under the same lock, without an intervening stress collection.
-    let mut fields = Slots::zeroed(1);
-    fields[0] = message as usize as u64;
+    let fields = InstanceFields::from([FieldWord::new(message as usize as u64)]);
     let object = heap.allocate_in_batch(
         ObjectPayload::Instance {
             fields,
@@ -752,7 +759,7 @@ pub extern "C" fn candle_rt_list_new(
 ) -> *mut CandleObject {
     heap().lock().expect("Candle heap lock poisoned").allocate(
         ObjectPayload::List {
-            elements: Vec::new(),
+            elements: Vec::new().into(),
             elements_are_references,
         },
         type_id,
@@ -768,13 +775,44 @@ pub extern "C" fn candle_rt_list_length(value: *mut CandleObject) -> i64 {
         _ => 0,
     }
 }
+
+// Ephemeral element pointers for native LLVM. Obtain them after the index
+// check, never across a call that might resize the list. Keep the read and
+// write paths separate. Only resizing requires exclusive access to the
+// entire list. Writes require exclusive access to the addressed element.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn candle_rt_list_data(value: *const CandleObject) -> *const u64 {
+    match unsafe { value.as_ref() }.map(|object| &object.payload) {
+        Some(ObjectPayload::List { elements, .. }) => elements.as_ptr(),
+        _ => ptr::null(),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn candle_rt_list_data_mut(value: *mut CandleObject) -> *mut u64 {
+    match unsafe { value.as_ref() }.map(|object| &object.payload) {
+        Some(ObjectPayload::List { elements, .. }) => elements.base,
+        _ => ptr::null_mut(),
+    }
+}
+// Large list buffers live outside the managed object headers. Charge only
+// capacity growth, without locking the heap or running GC during a push.
+static LIST_GROWTH: AtomicUsize = AtomicUsize::new(0);
+const LIST_GC_THRESHOLD: usize = 128 * 1024 * 1024;
+
 #[unsafe(no_mangle)]
 pub extern "C" fn candle_rt_list_add(value: *mut CandleObject, element: u64) {
     if value.is_null() {
         return;
     }
     if let ObjectPayload::List { elements, .. } = &mut unsafe { &mut *value }.payload {
+        let old = elements.capacity();
         elements.push(element);
+        let capacity = elements.capacity();
+        if capacity != old && capacity >= 512 {
+            let charged = if old < 512 { capacity } else { capacity - old };
+            LIST_GROWTH.fetch_add(charged * std::mem::size_of::<u64>(), Ordering::Relaxed);
+        }
     }
 }
 #[unsafe(no_mangle)]
@@ -802,14 +840,11 @@ pub extern "C" fn candle_rt_list_set(value: *mut CandleObject, index: i64, eleme
     if value.is_null() || index < 0 {
         return false;
     }
-    match &mut unsafe { &mut *value }.payload {
-        ObjectPayload::List { elements, .. } => {
-            if let Some(slot) = elements.get_mut(index as usize) {
-                *slot = element;
-                true
-            } else {
-                false
-            }
+    match &unsafe { &*value }.payload {
+        ObjectPayload::List { elements, .. } if (index as usize) < elements.len() => {
+            // SAFETY: the caller owns this slot and the list is not resized.
+            unsafe { elements.base.add(index as usize).write(element) };
+            true
         }
         _ => false,
     }
@@ -1060,7 +1095,7 @@ pub extern "C" fn candle_rt_set_to_list(type_id: u32, set: *mut CandleObject) ->
         ObjectPayload::Set {
             elements,
             elements_are_references,
-        } => (elements.clone(), *elements_are_references),
+        } => (ListWords::from(elements.clone()), *elements_are_references),
         _ => return ptr::null_mut(),
     };
     heap().lock().expect("heap poisoned").allocate(

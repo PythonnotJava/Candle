@@ -433,25 +433,57 @@ impl<'src> Lexer<'src> {
         });
     }
 
-    fn scan_number(&mut self, start: usize) {
+    fn scan_decimal_digits(&mut self) {
         while self
             .peek_char()
             .is_some_and(|ch| ch.is_ascii_digit() || ch == '_')
         {
             self.advance_char();
         }
+    }
 
+    fn scan_number(&mut self, start: usize) {
+        self.scan_decimal_digits();
         let mut kind = TokenKind::Integer;
         if self.peek_char() == Some('.')
             && self.peek_next_char().is_some_and(|ch| ch.is_ascii_digit())
         {
             kind = TokenKind::Float;
             self.advance_char();
-            while self
-                .peek_char()
-                .is_some_and(|ch| ch.is_ascii_digit() || ch == '_')
-            {
+            self.scan_decimal_digits();
+        }
+
+        if matches!(self.peek_char(), Some('e' | 'E')) {
+            let mantissa = self.span(start);
+            self.advance_char();
+            if matches!(self.peek_char(), Some('+' | '-')) {
                 self.advance_char();
+            }
+            let digits = self.cursor;
+            self.scan_decimal_digits();
+            let literal = &self.source.as_bytes()[start..self.cursor];
+            if self.cursor == digits || literal[digits - start..].iter().all(|&b| b == b'_') {
+                self.diagnostics.push(Diagnostic::error(
+                    "L0003",
+                    self.span(start),
+                    "expected decimal digits after floating-point exponent marker or sign",
+                ));
+                // Consume the broken exponent but give the parser only the
+                // mantissa, avoiding a second conversion error on the same span.
+                self.tokens.push(Token { kind: TokenKind::Float, span: mantissa });
+                return;
+            }
+            kind = TokenKind::Float;
+            if literal.ends_with(b"_")
+                || literal.windows(3).any(|w| {
+                    w[1] == b'_' && !(w[0].is_ascii_digit() && w[2].is_ascii_digit())
+                })
+            {
+                self.diagnostics.push(Diagnostic::error(
+                    "L0003",
+                    self.span(start),
+                    "digit separators must occur between decimal digits",
+                ));
             }
         }
 
@@ -671,6 +703,25 @@ mod tests {
             .into_iter()
             .map(|token| token.kind)
             .collect()
+    }
+
+    #[test]
+    fn scientific_literals_include_only_the_exponent_sign() {
+        use TokenKind::*;
+        assert_eq!(
+            kinds("1e100 2E+3-1.2e-6 + 1_000.0_1E1_0 7.exp()"),
+            vec![Float, Float, Minus, Float, Plus, Float, Integer, Dot, Identifier,
+                 LeftParen, RightParen, Eof]
+        );
+    }
+
+    #[test]
+    fn malformed_exponents_are_diagnosed() {
+        for source in ["1e", "2E-", "1e+", "1_e2", "1e_2", "4.0E+_1", "2e3_", "9e1__2"] {
+            let tokens = lex(FileId(0), source);
+            assert_eq!(tokens.diagnostics.len(), 1, "{source}");
+            assert_eq!(tokens.diagnostics[0].code, Some("L0003"));
+        }
     }
 
     #[test]

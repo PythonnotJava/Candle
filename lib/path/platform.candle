@@ -1,0 +1,4 @@
+/// Native host selection. Explicit PathContext instances never use environment state.
+final class PathPlatform {
+    static String style() => getenv("OS") == "Windows_NT" ? "windows" : "posix";
+}

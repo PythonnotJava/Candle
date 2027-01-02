@@ -1,0 +1,88 @@
+import mime.media_type;
+import path.names;
+import mime.defaults;
+
+/// An independent overlay for one application or request handler.
+/// Configure it before sharing with workers. There is no process-wide mutable registry.
+final class MimeRegistry {
+    private Map<String, String> overrides = Map<String, String>();
+    private List<String> keys = [];
+    private int levels = 1;
+
+    private static String clean(String ext) {
+        String key = ext.trim().toLowerCase();
+        if (key.startsWith(".")) { return key.substring(1, key.length); }
+        return key;
+    }
+
+    /// Register a bare MIME type. A compound suffix takes priority over shorter matches.
+    void register(String extension, String mediaType) {
+        String ext = MimeRegistry.clean(extension);
+        List<String> parts = ext.split('.');
+        if (ext.isEmpty || ext.length > 255 || ext.startsWith(".") || ext.endsWith(".") || ext.contains("..")) {
+            throw MimeFormatError("Invalid extension");
+        }
+        for (int i = 0; i < ext.length; i++) {
+            int code = ord(ext[i]);
+            if (!PathNames.letter(code) && !(code >= 48 && code <= 57) &&
+                !"+-._".contains(ext.charAt(i))) { throw MimeFormatError("Invalid extension"); }
+        }
+        MediaType parsed = MediaType.parse(mediaType);
+        if (parsed.parameterNames().length != 0) { throw MimeFormatError("Register a bare media type"); }
+        if (!this.overrides.containsKey(ext)) { this.keys.add(ext); }
+        this.overrides[ext] = parsed.mimeType;
+        if (parts.length > this.levels) { this.levels = parts.length; }
+    }
+
+    private String find(String ext) {
+        if (this.overrides.containsKey(ext)) { return this.overrides[ext]; }
+        return MimeDefaults.catalog().find(ext);
+    }
+
+    String fromExtension(String extension, {String fallback = "application/octet-stream"}) {
+        String result = this.find(MimeRegistry.clean(extension));
+        return result.isEmpty ? fallback : result;
+    }
+
+    /// Paths may use either separator. For literal file names, keep query/fragment characters.
+    String lookup(String path, {String fallback = "application/octet-stream", bool literal = false}) {
+        int end = literal ? path.length : PathNames.suffixAt(path);
+        if (end < 2) { return fallback; }
+        int first = end;
+        when (first > 0 && ord(path[first - 1]) != 47 && ord(path[first - 1]) != 92) { first--; }
+        if (!literal && first >= 2 && path.substring(first - 2, first) == "//" &&
+            (first == 2 || ord(path[first - 3]) == 58)) { return fallback; }
+        String name = path.substring(first, end).toLowerCase();
+        int at = PathNames.extensionAt(name, this.levels);
+        when (at + 1 < name.length) {
+            String result = this.find(name.substring(at + 1, name.length));
+            if (!result.isEmpty) { return result; }
+            at = name.indexOfFrom(".", at + 1);
+            if (at < 0) { break; }
+        }
+        return fallback;
+    }
+
+    /// Return fresh results, skipping built-in names reassigned in this registry.
+    List<String> extensions(String mediaType) {
+        MediaType? parsed = MediaType.tryParse(mediaType);
+        if (parsed == null) { return []; }
+        String media = parsed!.mimeType;
+        List<String> original = MimeDefaults.catalog().namesFor(media);
+        List<String> names = [];
+        for (int i = 0; i < original.length; i++) {
+            String ext = original[i];
+            if (!this.overrides.containsKey(ext) || this.overrides[ext] == media) { names.add(ext); }
+        }
+        for (int i = 0; i < this.keys.length; i++) {
+            String ext = this.keys[i];
+            if (this.overrides[ext] == media && original.indexOfText(ext) < 0) { names.add(ext); }
+        }
+        return names;
+    }
+
+    String extension(String mediaType) {
+        List<String> names = this.extensions(mediaType);
+        return names.length == 0 ? "" : names[0];
+    }
+}

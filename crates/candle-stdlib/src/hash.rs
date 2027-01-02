@@ -1,7 +1,4 @@
-//! SHA-256 / SHA-1 / MD5 digests, plus UUID and a small PRNG.
-//!
-//! Only std + `sha2` here: an agent needs digests for API signing, cache keys
-//! and request de-duplication, and random ids for request tracing.
+//! Legacy string digests, OS-backed UUIDs and a separately seeded simulation RNG.
 
 use sha2::Digest as _;
 
@@ -52,13 +49,9 @@ fn sha256_raw(input: &[u8]) -> [u8; 32] {
 /// RFC 4122 v4 UUID from the operating system's random source.
 pub fn uuid_v4() -> String {
     let mut bytes = [0u8; 16];
-    let mut filled = false;
-    if let Ok(mut file) = std::fs::File::open("/dev/urandom") {
-        use std::io::Read as _;
-        filled = file.read_exact(&mut bytes).is_ok();
-    }
-    if !filled {
-        bytes = fallback_random();
+    // Never substitute simulation output on Windows or after an OS failure.
+    if getrandom::getrandom(&mut bytes).is_err() {
+        return String::new();
     }
     bytes[6] = (bytes[6] & 0x0f) | 0x40;
     bytes[8] = (bytes[8] & 0x3f) | 0x80;
@@ -73,8 +66,7 @@ thread_local! {
     static RNG: std::cell::Cell<u64> = std::cell::Cell::new(0);
 }
 
-/// xorshift64* — deterministic after seeding, used when no OS entropy is
-/// available and for `randomInt`.
+/// Deterministic simulation output, independent of the OS random source.
 fn next_random() -> u64 {
     RNG.with(|cell| {
         let mut state = cell.get();
@@ -93,14 +85,6 @@ fn next_random() -> u64 {
     })
 }
 
-fn fallback_random() -> [u8; 16] {
-    let mut out = [0u8; 16];
-    for chunk in out.chunks_mut(8) {
-        let value = next_random().to_le_bytes();
-        chunk.copy_from_slice(&value[..chunk.len()]);
-    }
-    out
-}
 
 /// Uniform integer in `0..bound`. `bound <= 0` yields 0.
 pub fn random_int(bound: i64) -> i64 {
