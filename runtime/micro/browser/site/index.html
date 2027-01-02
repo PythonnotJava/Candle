@@ -12,26 +12,26 @@
     <title>Candle Micro · 嵌入式工作台</title>
     <link rel="icon" href="./mark.svg" />
     <link rel="stylesheet" href="./style.css" />
-    <script type="module" src="./app.js"></script>
+    <script type="module" src="./app.js?init=2"></script>
   </head>
   <body>
     <header>
       <div class="brand"><img src="./mark.svg" width="31" height="36" alt="" />Candle <b>Micro</b></div>
       <div id="chip" class="select">
         <i data-i="cpu"></i
-        ><select id="board" aria-label="编译目标">
+        ><select id="board" aria-label="编译目标" disabled>
           <option value="esp32c3">ESP32-C3</option>
           <option value="stm32f103c6">STM32F103C6</option>
           <option value="stm32f103c8">STM32F103C8</option>
         </select>
       </div>
       <span class="flex"></span>
-      <button id="build" title="Ctrl + Enter"><i data-i="check"></i>编译</button>
-      <button id="run" class="play"><i data-i="play"></i>仿真</button>
-      <button id="flash" class="main"><i data-i="bolt"></i>烧录运行</button>
-      <span class="divider"></span><button id="connect"><i data-i="usb"></i><span>连接串口</span></button>
+      <button id="build" title="Ctrl + Enter" disabled><i data-i="check"></i>编译</button>
+      <button id="run" class="play" disabled><i data-i="play"></i>仿真</button>
+      <button id="flash" class="main" disabled><i data-i="bolt"></i>烧录运行</button>
+      <span class="divider"></span><button id="connect" disabled><i data-i="usb"></i><span>连接串口</span></button>
     </header>
-    <main>
+    <main inert>
       <aside>
         <div class="row">
           <strong>工作区</strong><span class="flex"></span

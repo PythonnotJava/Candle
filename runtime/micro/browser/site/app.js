@@ -95,8 +95,9 @@ function button(parent, label, icon, fn, active = false) {
   return b;
 }
 function update() {
-  const locked = busy || connecting;
-  for (const id of ["run", "build", "board", "open", "folder"]) $(id).disabled = locked;
+  const locked = !doc || !board || busy || connecting;
+  for (const id of ["run", "build", "open", "folder"]) $(id).disabled = locked;
+  select.disabled = !doc || busy || connecting;
   $("restore").hidden = !samples?.[which];
   $("restore").disabled = locked;
   $("flash").disabled = locked || !navigator.serial;
@@ -212,6 +213,7 @@ function edit() {
 }
 async function configure() {
   const id = select.value;
+  board = null;
   stopSim();
   invalidate();
   const res = await fetch("./" + id + ".json");
@@ -540,6 +542,7 @@ async function reset() {
 }
 async function init() {
   decorate();
+  update();
   samples = { hello: initial, ...(await (await fetch("./examples.json")).json()) };
   for (const [k, [label, ico]] of Object.entries(names))
     button($("samples"), label, ico, () => choose(k)).dataset.sample = k;
@@ -547,6 +550,7 @@ async function init() {
   if (load("board")) select.value = load("board");
   await configure();
   choose(samples[previous] || (previous === "project" && load("doc:project")) ? previous : "hello");
+  document.querySelector("main").inert = false;
   $("status").textContent = "就绪";
   log("本机编译就绪 · Ctrl + Enter 编译，点击仿真即可运行。", "SYS", "good");
   if (!navigator.serial) log("此浏览器可编译和仿真。实板连接需要桌面 Chrome 或 Edge 及 HTTPS。", "USB");

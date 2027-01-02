@@ -14,15 +14,40 @@ with sync_playwright() as p:
         lambda m: print("console", m.text[:145]) if m.type == "error" else None,
     )
     url = os.getenv("TEST_URL", "http://127.0.0.1:8087/site/")
+    # Reject actual external traffic. A hosting provider may insert a script
+    # whose request is blocked by the workbench CSP before it reaches the network.
+    external = set()
     page.on(
         "request",
         lambda r: (
-            unexpected.append(r.url)
-            if r.method != "GET" or not r.url.startswith(url)
-            else None
+            external.add(r) if r.method != "GET" or not r.url.startswith(url) else None
         ),
     )
+
+    def failed(r):
+        if (
+            r in external
+            and r.failure == "csp"
+            and r.method == "GET"
+            and r.resource_type == "script"
+        ):
+            print("External script blocked by CSP", r.url)
+            external.remove(r)
+        else:
+            unexpected.append((r.url, r.failure))
+
+    page.on("requestfailed", failed)
+    loading = []
+    page.route("**/examples.json", lambda route: loading.append(route))
     page.goto(url)
+    for _ in range(100):
+        if loading:
+            break
+        page.wait_for_timeout(30)
+    assert loading and page.is_disabled("#run") and page.is_disabled("#flash")
+    page.keyboard.press("Control+Enter")
+    assert not page.locator("#log").inner_text().strip()
+    loading[0].continue_()
     page.wait_for_function('()=>document.querySelector("#status").textContent==="就绪"')
 
     def run(key, expected):
@@ -144,6 +169,7 @@ with sync_playwright() as p:
         page.set_viewport_size({"width": 390, "height": 810})
         page.wait_for_timeout(200)
         assert page.evaluate("document.body.scrollWidth") == 390
+        assert not external, [r.url for r in external]
         assert not unexpected, unexpected
         print("UI checks passed")
     finally:
